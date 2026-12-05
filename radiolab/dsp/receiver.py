@@ -216,6 +216,8 @@ class Receiver:
         wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS") else ("USB", "LSB", "CW")
         if self.digi_kind == "ACARS":                         # ACARS : en modulation d'amplitude
             wanted = ("AM",)
+        if self.digi_kind == "HFDL":                          # HFDL : en bande latérale supérieure seulement
+            wanted = ("USB",)
         if self.digi_kind == "SSTV":                          # la SSTV existe aussi en FM (station spatiale, relais)
             wanted += ("NFM",)
         if self.mode == "TETRA":

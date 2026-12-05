@@ -1021,6 +1021,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("APRS / packet VHF 1200 bauds (en NFM)", "APRS1200"),
                            ("AIS : navires (en NFM, 161,975 ou 162,025 MHz)", "AIS"),
                            ("ACARS : avions (en AM, 131,725 MHz)", "ACARS"),
+                           ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
                            ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"), ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"), ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("Olivia (ébauche, non vérifiée)", "OLIVIA"), ("Contestia (ébauche, non vérifiée)", "CONTESTIA"), ("JT65 (ébauche, non vérifiée)", "JT65"), ("DMR (numérique)", "DMR"), ("D-STAR (numérique)", "DSTAR"), ("C4FM (Yaesu)", "C4FM"), ("M17 (libre)", "M17"), ("Golay (24,12)", "GOLAY"),

@@ -6,7 +6,7 @@ de [RadioLab 0.15](https://github.com/EricDark-cyber/RadioLab)** (package `radio
 spectre + cascade cliquables, zoom, plan de bandes coloré, scanner, VFO B, TimeShift,
 AM synchrone, anti-bruit NB/NR/ANF, rigctl Hamlib sur 127.0.0.1:4532 pour Gpredict/WSJT-X,
 décodeurs : FT8/FT4, JS8Call, JT65, M17, D-STAR, NAVTEX, METAR, WSPR, PSK31/63, RTTY,
-morse, packet AX.25/APRS, SSTV, fax météo, Hellschreiber, ADS-B/ModeS+CPR, AIS, ACARS,
+morse, packet AX.25/APRS, SSTV, fax météo, Hellschreiber, ADS-B/ModeS+CPR, AIS, ACARS, HFDL,
 POCSAG/DCS, CTCSS, RDS, TETRA, SIGMET, DCF77/Allouis…).
 
 Le **Airspy R2 est piloté en ctypes directement sur `airspy.dll`** (fournie à la racine du
@@ -168,6 +168,28 @@ directement depuis l'audio démodulé :
 Le décodeur (package `pyphantom/ft8/`) suit la norme WSJT-X : 79 symboles de 0,16 s,
 8 tons espacés de 6,25 Hz, synchro Costas, décodage LDPC(174,91) par propagation de
 croyance, CRC-14 puis dépaquetage du message de 77 bits.
+
+## HFDL : les avions en ondes courtes
+
+Au-dessus des océans, les avions échangent avec une quinzaine de stations au sol : connexions,
+positions, messages ACARS. Chaque station annonce toutes les 32 secondes les fréquences qu'elle
+écoute, ce qui donne un signal régulier pour essayer.
+
+1. Mode **USB**, filtre par défaut (100 à 2800 Hz).
+2. Fréquence affichée = celle des listes, par exemple pour l'Europe de l'Ouest :
+   **Shannon** 11384, 10081, 8942, 8843, 6532, 5547, 3455, 2998 kHz ; **Reykjavik** 17985, 15025,
+   11184, 8977, 6712, 5720, 3900 kHz ; **Canaries** 21955, 17928, 13303, 11348, 8948, 6529 kHz.
+   De jour, essayez plutôt 8 à 13 MHz ; de nuit, 3 à 6,5 MHz.
+3. Panneau « Décodeurs » → **HFDL**. Le signal ressemble à de courtes salves de souffle de 2 secondes.
+   Un calage à ±100 Hz suffit : le décodeur mesure et corrige le décalage.
+
+Chaque ligne affichée a passé son contrôle (CRC-16) : `HFDL  avion 3944E8 → Shannon (Irlande)
+compte rendu de performances  vol AFR066  48.8566°N 12.3456°O  13:37:42 UTC  [600 bit/s, +14 dB]`.
+
+Le décodeur (`radiolab/dsp/hfdl.py`) traite les quatre débits (300 à 1800 bit/s), les salves
+simples et doubles, et corrige les échos des ondes courtes. Son générateur de signaux d'essai a
+été contrôlé avec le décodeur libre `dumphfdl`, qui lit sans erreur les salves qu'il fabrique.
+La table des stations est la version 52 ; les fréquences changent parfois.
 
 ## Décodeurs audio (panneau « Décodeurs »)
 
