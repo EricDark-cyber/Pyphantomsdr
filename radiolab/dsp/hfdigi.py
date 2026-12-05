@@ -291,7 +291,7 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162")
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162")
 
 
 def _audio_decoder(dec, emit):
@@ -329,6 +329,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True):
     if kind == "ACARS":                           # avions : audio AM
         from .acars import ACARSDecoder, format_acars
         return ACARSDecoder(fs, lambda m: emit(format_acars(m) + "\n"))
+    if kind == "HFDL":                            # avions en ondes courtes : audio BLU supérieure, calcul dans un fil à part
+        from .hfdl import HFDLDecoder, format_hfdl
+        return HFDLDecoder(fs, lambda m: emit(format_hfdl(m) + "\n"))
     if kind == "NAVTEX":                          # le sens des deux fréquences est trouvé automatiquement
         from .navtex import NAVTEXDecoder
         return _audio_decoder(NAVTEXDecoder(fs, center, emit), emit)

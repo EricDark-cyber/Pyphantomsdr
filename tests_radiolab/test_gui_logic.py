@@ -855,6 +855,11 @@ def test_avions_navires_in_gui(window):
     win.acars_on.setChecked(False)
 
     r.rx.set_mode("USB")
+    win.digi_kind.setCurrentIndex(kinds.index("HFDL"))        # HFDL : dans le menu, en bande latérale supérieure
+    assert "en USB" in labels["HFDL"] and type(r.rx.digi).__name__ == "HFDLDecoder"
+    r.rx.digi_text.append("HFDL  avion 3944E8 → Shannon (Irlande)  compte rendu de performances  vol AFR066\n")
+    win.update_info()
+    assert "vol AFR066" in win.digi_out.text_ and "HFDL" in win.digi_title.text_
     win.digi_kind.setCurrentIndex(kinds.index("FT8"))
     win._log_ft8 = lambda *a, **k: None
     win.ft8_list.verticalScrollBar = lambda: type("SB", (), {"value": lambda self: 0, "maximum": lambda self: 0})()
