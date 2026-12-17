@@ -130,6 +130,14 @@ class Label(Widget):
     def setText(self, t): self.text_ = t
 
 
+class LineEdit(Widget):
+    def __init__(self, text="", *a, **k):
+        self.text_, self.editingFinished, self.textChanged = str(text), Signal(), Signal()
+    def text(self): return self.text_
+    def setText(self, t):
+        self.text_ = str(t); self.textChanged.emit(self.text_)
+
+
 class TextEdit(Widget):
     def __init__(self, *a, **k): self.text_ = ""
     def setPlainText(self, t): self.text_ = t
@@ -179,7 +187,8 @@ class InputDialog:
 def install():
     qtw = types.SimpleNamespace(
         QMainWindow=MainWindowBase, QSpinBox=Valued, QDoubleSpinBox=DoubleValued, QSlider=Valued, QPushButton=Button, QCheckBox=Button,
-        QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QFileDialog=FileDialog, QMessageBox=MessageBox,
+        QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QLineEdit=LineEdit,
+        QFileDialog=FileDialog, QMessageBox=MessageBox,
         QInputDialog=InputDialog)
     qtw_mod = types.ModuleType("PySide6.QtWidgets")
     qtw_mod.__getattr__ = lambda name: getattr(qtw, name) if hasattr(qtw, name) else Widget

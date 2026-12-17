@@ -877,3 +877,168 @@ def test_avions_navires_in_gui(window):
     assert win.adsb_list.count() == 1 and "KLM1023" in win.adsb_list.rows[0]
     win.adsb_on.setChecked(False)
     assert win.adsb is None and r.iq_tap is None
+
+
+def test_compteurs_in_gui(window):
+    """Volet « Compteurs » : seules les trames de MON compteur arrivent dans le tableau ; le lecteur
+    suit le débit et la fréquence centrale ; rien sans identité de compteur."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import make_wmbus_demo as demo
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 868_950_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    win.meter_on.setChecked(True)                             # réception arrêtée : rien à lire
+    assert win.meter is None and "Démarrer" in win.meter_status.text_
+    win.meter_on.setChecked(False)
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(2_500_000.0)
+    r.center_hz = r.vfo_hz = 868_950_000.0
+    win.meter_on.setChecked(True)                             # pas d'identité : pas de lecteur
+    assert win.meter is None and r.iq_taps == [] and "Indiquer" in win.meter_status.text_
+    win.meter_on.setChecked(False)
+    win.meter_id.setText("pas un compteur")
+    win.meter_on.setChecked(True)
+    assert win.meter is None and "non reconnue" in win.meter_status.text_
+    win.meter_on.setChecked(False)
+
+    win.meter_id.setText("K24MB 004711")
+    win.meter_on.setChecked(True)
+    assert win.meter is not None and r.iq_taps == [win.meter.feed] and r.iq_tap is None
+    assert "K24MB 004711" in win.meter_title.text_ and win.cfg["meter_id"] == "K24MB 004711"
+    sig = demo.capture(2)                                     # 8 salves : 2 de mon compteur, 6 d'autres émetteurs fictifs
+    for i in range(0, len(sig), 65536):
+        for tap in r.iq_taps:
+            tap(sig[i:i + 65536])
+    r.iq_taps[0](np.zeros(65536, dtype=np.complex64))
+    win.meter.decoder.wait()
+    win._ticks = 10
+    win.update_meters()
+    assert len(win.meter_rows) == 2 and all(row["label"] == "K24MB 004711" for row in win.meter_rows)
+    assert "2 trame(s) de mon compteur" in win.meter_status.text_ and "6 d'autres émetteurs ignorée(s)" in win.meter_status.text_
+    cells = gui.meter_cells(win.meter_rows[0])
+    assert len(cells) == len(gui.METER_COLUMNS) and cells[1] == "T1" and cells[4] == "K24MB 004711"
+    assert cells[2] == "-12 dBFS" and cells[5] == "—" and "wmbusmeters" in cells[6]
+    detail = gui.meter_detail(win.meter_rows[0])
+    assert "1844304C67486E41B405A2" in detail and "Commande : wmbusmeters --format=json" in detail and "auto 416e4867 NOKEY" in detail
+    shown = repr(win.meter_rows) + win.meter_status.text_ + detail
+    assert "12345678" not in shown and "87654321" not in shown and "C19XA" not in shown      # rien des autres émetteurs
+    win.on_meter_select(); win.on_meter_copy("hex"); win.on_meter_copy("command")
+    clear = dict(win.meter_rows[0], index_m3=64.123, source="RadioLab", content="clair")
+    assert gui.meter_cells(clear)[5:] == ["64,123 m³", "en clair"]
+    assert gui.meter_cells(dict(clear, source="wmbusmeters", content="propriétaire"))[6] == "lu par wmbusmeters"
+    assert gui.meter_cells(dict(clear, index_m3=None, content="chiffré"))[5:] == ["—", "chiffrée : arrêt"]
+
+    first = win.meter
+    r.center_hz = 867_000_000.0                               # récepteur accordé ailleurs : 868,95 MHz hors bande
+    win.update_meters()
+    assert win.meter is None and r.iq_taps == [] and "n'est pas dans la bande" in win.meter_status.text_
+    r.center_hz = 868_625_000.0                               # de nouveau dans la bande : le lecteur repart
+    win.update_meters()
+    assert win.meter is not None and win.meter is not first and r.iq_taps == [win.meter.feed]
+    assert win.meter.decoder.offset_hz == 325_000.0
+    win.on_meter_tune()
+    assert win.freq.value() == 868_950_000
+    win.on_meter_clear()
+    assert win.meter_rows == []
+    win.meter_on.setChecked(False)
+    assert win.meter is None and r.iq_taps == []
+
+
+def test_trouver_mon_compteur_in_gui(window):
+    """Numéro inconnu : la recherche propose l'émetteur le plus fort, sans jamais montrer les autres,
+    et l'utilisateur confirme avant que l'identité soit retenue."""
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+    import make_wmbus_demo as demo
+    from radiolab.dsp import wmbus as w
+    win = window
+    r = win.radio
+
+    def scene(levels, repeats=4):
+        rng = np.random.default_rng(5)
+        parts = [np.zeros(5000, dtype=np.complex64)]
+        for _ in range(repeats):
+            for (mode, frame, _, offset), amplitude in zip(demo.frames(), levels):
+                chips = w.chips_t1(frame) if mode == "T1" else w.chips_c1(frame, mode[-1])
+                parts.append(w.modulate(chips, 2_500_000, offset_hz=offset, amplitude=amplitude, tail=0.002))
+        sig = np.concatenate(parts)
+        return (sig + (rng.normal(size=len(sig)) + 1j * rng.normal(size=len(sig))) * 0.004).astype(np.complex64)
+
+    def play(sig):
+        for i in range(0, len(sig), 65536):
+            for tap in list(r.iq_taps):
+                tap(sig[i:i + 65536])
+        r.iq_taps[0](np.zeros(65536, dtype=np.complex64))
+        win.finder.decoder.wait()
+        win._ticks = 10
+        win.update_finder()
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 868_950_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    win.meter_find.setChecked(True)                           # réception arrêtée : la recherche ne part pas
+    assert win.finder is None and not win.meter_find.isChecked() and "Démarrer" in win.meter_status.text_
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(2_500_000.0)
+    r.center_hz = r.vfo_hz = 868_950_000.0
+    r.running = True
+    assert not win.meter_use.isEnabled()
+
+    win.meter_find.setChecked(True)                           # personne ne se détache : rien n'est proposé
+    assert win.finder is not None and r.iq_taps == [win.finder.feed] and "antenne contre" in win.meter_status.text_
+    win.finder.listen_s = 0.03                                # essai : 30 ms d'écoute au lieu de 90 s
+    play(scene((0.25, 0.06, 0.12, 0.10)))
+    assert win.finder is not None and win._found is None and not win.meter_use.isEnabled()
+    assert "presque aussi fort" in win.meter_status.text_
+    for hidden in ("K24MB", "416e4867", "C19XA", "12345678", "87654321"):
+        assert hidden not in win.meter_status.text_
+    win._finder_end = 0.0                                     # délai dépassé : la recherche s'arrête d'elle-même
+    win.update_finder()
+    assert win.finder is None and not win.meter_find.isChecked() and r.iq_taps == [] and "Recherche arrêtée après" in win.meter_status.text_
+
+    win.meter_id.setText("12345678")                          # une identité déjà saisie, qui n'est pas la bonne
+    win.meter_find.setChecked(True)
+    win.finder.listen_s = 0.03
+    play(scene((0.5, 0.05, 0.03, 0.04)))                      # mon compteur, 20 dB au-dessus des autres
+    assert win.finder is None and not win.meter_find.isChecked() and r.iq_taps == []
+    assert win._found["identity"] == "K24MB 004711" and win.meter_use.isEnabled()
+    text = win.meter_status.text_
+    assert "Émetteur le plus fort : K24MB 004711" in text and "proposition" in text and "PAS l'identité saisie (12345678)" in text
+    assert "C19XA" not in text and "87654321" not in text
+    assert win.meter_id.text() == "12345678" and "meter_id" not in win.cfg     # rien n'est retenu sans confirmation
+    win.on_meter_use()
+    assert win.meter_id.text() == "K24MB 004711" and not win.meter_use.isEnabled() and win._found is None
+    assert "Identité retenue : K24MB 004711" in win.meter_status.text_ and "éloignant l'antenne" in win.meter_status.text_
+
+    win.meter_on.setChecked(True)                             # la lecture utilise l'identité confirmée
+    assert win.meter is not None and win.meter.meter.name == "K24MB 004711" and win.cfg["meter_id"] == "K24MB 004711"
+    win.meter_find.setChecked(True)                           # recherche et lecture ne tournent pas ensemble
+    assert win.finder is not None and win.meter is None and not win.meter_on.isChecked() and r.iq_taps == [win.finder.feed]
+    r.center_hz = 868_625_000.0                               # fréquence modifiée pendant la recherche : arrêt
+    win.update_finder()
+    assert win.finder is None and "fréquence centrale ont changé" in win.meter_status.text_
+    win.meter_find.setChecked(True)
+    win.meter_on.setChecked(True)
+    assert win.finder is None and not win.meter_find.isChecked() and win.meter is not None
+    win.meter_on.setChecked(False)
+    r.center_hz = 867_000_000.0                               # 868,95 MHz hors bande : refus clair
+    win.meter_find.setChecked(True)
+    assert win.finder is None and not win.meter_find.isChecked() and "n'est pas dans la bande" in win.meter_status.text_
+    r.running = False
+

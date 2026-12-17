@@ -84,6 +84,7 @@ class Radio:
         self.lost_blocks = 0
         self.zoom_div = 0                           # réduction de débit de la loupe du spectre (0 = loupe inactive)
         self.iq_tap = None                          # fonction appelée avec chaque bloc I/Q (ADS-B)
+        self.iq_taps = []                           # autres fonctions appelées avec chaque bloc I/Q (compteurs)
         self.last_block = None
         self.ring = collections.deque()                   # derniers blocs I/Q, pour l'analyse fine du spectre
         self.ring_len = 0
@@ -287,8 +288,7 @@ class Radio:
                         back = int(self.delay_s * self.sample_rate / max(len(block), 1))
                         block = self.history[max(len(self.history) - 1 - back, 0)]
                 self.last_block = block
-                tap = self.iq_tap
-                if tap is not None:
+                for tap in ([self.iq_tap] if self.iq_tap is not None else []) + list(self.iq_taps):
                     try:
                         tap(block)
                     except Exception:
