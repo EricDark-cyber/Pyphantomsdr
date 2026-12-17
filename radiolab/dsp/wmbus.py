@@ -288,6 +288,8 @@ class WMBusDecoder:
         self.bursts = 0          # salves examinées
         self.unreadable = 0      # salves sans trame lisible (autre chose qu'un compteur, ou trop faible)
         self.dropped = 0         # blocs I/Q perdus (ordinateur trop lent)
+        self.burst_level_db = self.burst_snr_db = None       # niveau (dBFS) et rapport signal/bruit de la salve en cours d'examen
+        self.burst_time_s = 0.0                              # son instant, en secondes depuis le début du signal
         self.messages = collections.deque(maxlen=100)
         self._queue = None
         self._thread = None
@@ -437,6 +439,9 @@ class WMBusDecoder:
             self.unreadable += 1
             return
         level_db = 10 * np.log10(max(power, 1e-20))
+        snr_db = 10 * np.log10(max(power / self.floor - 1.0, 1e-3))
+        # Niveau et instant de la salve en cours d'examen : la fonction `accept` peut les lire (recherche du compteur le plus fort)
+        self.burst_level_db, self.burst_snr_db, self.burst_time_s = float(level_db), float(snr_db), start / fs2
         pre = x[i0 + int(3 * spc):i0 + int(33 * spc)]
         tries = (float(np.median(pre)),                                        # milieu du préambule alterné
                  0.5 * float(np.percentile(x[i0:i1], 5) + np.percentile(x[i0:i1], 95)))
@@ -456,9 +461,8 @@ class WMBusDecoder:
         if ok and self.confirm is not None and not self.confirm(frame):
             self.others += 1                                 # second contrôle, la trame entière étant connue
             return
-        snr = power / self.floor - 1.0
         msg = {"mode": mode, "format": fmt, "frame": frame, "crc_ok": bool(ok),
-               "level_db": round(float(level_db), 1), "snr_db": round(float(10 * np.log10(max(snr, 1e-3))), 1),
+               "level_db": round(float(level_db), 1), "snr_db": round(float(snr_db), 1),
                "offset_hz": int(round(dc)), "deviation_hz": int(round(level)), "chip_rate": int(round(fs2 / T)),
                "inverted": bool(inverted), "time_s": float(start * self.D / self.fs)}
         if ok:

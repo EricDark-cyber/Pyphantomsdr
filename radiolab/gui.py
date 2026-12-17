@@ -195,6 +195,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_rows = []                                   # relevés affichés (ceux de mon compteur seulement)
         self._meter_key = ()                                   # réglages (identité, débit, fréquence centrale) du lecteur en service
         self._meter_text = ("", "")                            # identité du compteur et commande wmbusmeters validées
+        self.finder = None                                     # recherche du compteur par le signal le plus fort, ou None
+        self._finder_end = 0.0                                 # instant où la recherche s'arrête d'elle-même
+        self._finder_key = None                                # (débit, fréquence centrale) au lancement de la recherche
+        self._found = None                                     # identité proposée par la recherche, à confirmer
         self.trace = TraceMemory()                             # moyenne et crêtes de la courbe du spectre
         self._band_set = False                                 # vrai pendant que le programme déplace lui-même la zone du filtre
         self._player_set = False
@@ -1086,6 +1090,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_id.editingFinished.connect(self.on_meter_edit)
         self.meter_tune = QtWidgets.QPushButton("Accorder sur 868,95 MHz")
         self.meter_tune.clicked.connect(lambda *_: self.on_meter_tune())
+        self.meter_find = QtWidgets.QPushButton("Trouver mon compteur (signal le plus fort)")
+        self.meter_find.setCheckable(True)
+        self.meter_find.setToolTip("Numéro radio inconnu : poser l'antenne CONTRE son compteur, baisser le gain, puis cliquer.  RadioLab ne retient que\n"
+                                   "l'émetteur le plus fort et ne l'annonce qu'après 90 secondes d'écoute, s'il se détache nettement\n"
+                                   "(entendu 3 fois, 10 dB de plus que tout autre).  Aucun autre émetteur n'est affiché ni gardé.")
+        self.meter_find.toggled.connect(self.on_meter_find)
+        self.meter_use = QtWidgets.QPushButton("Utiliser cette identité")
+        self.meter_use.setEnabled(False)
+        self.meter_use.clicked.connect(lambda *_: self.on_meter_use())
         self.meter_program = QtWidgets.QLineEdit(str(cfg.get("wmbusmeters", "")))
         self.meter_program.setPlaceholderText("facultatif : wmbusmeters, ou wsl wmbusmeters")
         self.meter_program.editingFinished.connect(self.on_meter_edit)
@@ -1097,6 +1110,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                 "en-tête : ni affichées ni gardées. Une trame chiffrée n'est pas déchiffrée.")
         hint.setWordWrap(True)
         form.addRow("Mon compteur", self.meter_id); form.addRow(self.meter_on); form.addRow(self.meter_tune)
+        form.addRow(self.meter_find); form.addRow(self.meter_use)
         form.addRow("wmbusmeters", self.meter_program); form.addRow(self.meter_status); form.addRow(hint)
 
         # ---- onglet Décodage
@@ -2464,6 +2478,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._show_adsb(msg)
             except Exception:
                 pass
+        if self.finder is not None:                           # Compteurs : recherche par le signal le plus fort
+            self.update_finder()
         # Compteurs : relevés de mon compteur
         if self.meter_on.isChecked():
             try:
@@ -2845,8 +2861,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._meter_stop()
         self.meter_panel.setVisible(bool(on))
         if not on:
-            self.meter_status.setText("—")
+            if self.finder is None:
+                self.meter_status.setText("—")
             return
+        if self.meter_find.isChecked():                       # la lecture remplace la recherche
+            self.meter_find.setChecked(False)
         self.on_meter_edit()
         self._meter_sync()
 
@@ -2886,6 +2905,76 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_status.setText("À l'écoute de %s." % identity.describe())
         self.meter.start()
         self.radio.iq_taps.append(self.meter.feed)
+
+    FINDER_SECONDS = 300.0                                    # la recherche s'arrête d'elle-même après ce délai
+
+    def on_meter_find(self, on):
+        """Numéro radio inconnu : cherche l'émetteur le plus fort, antenne posée contre son compteur."""
+        self._finder_stop()
+        if not on:
+            return
+        if self.meter_on.isChecked():                         # la recherche remplace la lecture
+            self.meter_on.setChecked(False)
+        self._found = None
+        self.meter_use.setEnabled(False)
+        try:
+            if not self.ready() or not self.radio.running:
+                raise ValueError("Démarrer d'abord la réception, accordée sur 868,95 MHz.")
+            self.finder = meters.MeterFinder(self.radio.sample_rate, self.radio.center_hz)
+        except ValueError as e:
+            self.meter_status.setText(str(e))
+            self.meter_find.setChecked(False)
+            return
+        self._finder_end = time.monotonic() + self.FINDER_SECONDS
+        self._finder_key = (self.radio.sample_rate, self.radio.center_hz)
+        self.finder.start()
+        self.radio.iq_taps.append(self.finder.feed)
+        self.meter_status.setText("Recherche : poser l'antenne contre son compteur, baisser le gain, et patienter une minute et "
+                                  "demie au moins.")
+
+    def _finder_stop(self):
+        if self.finder is not None:
+            if self.finder.feed in self.radio.iq_taps:
+                self.radio.iq_taps.remove(self.finder.feed)
+            self.finder.stop()
+            self.finder = None
+
+    def update_finder(self):
+        f = self.finder
+        if f.found is not None:                               # un émetteur se détache nettement : proposition à confirmer
+            self._found = f.found
+            self.meter_use.setEnabled(True)
+            typed = str(self.meter_id.text()).strip()
+            same = ""
+            if typed:
+                try:
+                    same = (" C'est l'identité déjà saisie." if meters.Meter(typed).radio_id == meters.Meter(f.found["identity"]).radio_id
+                            else " Ce n'est PAS l'identité saisie (%s)." % typed)
+                except ValueError:
+                    same = ""
+            self.meter_status.setText(f.describe() + "." + same + " C'est une proposition : la comparer avec l'inscription du "
+                                      "cadran ou du module, puis cliquer « Utiliser cette identité ».")
+            self.meter_find.setChecked(False)
+        elif (self.radio.sample_rate, self.radio.center_hz) != self._finder_key:
+            self.meter_status.setText("Recherche arrêtée : le débit ou la fréquence centrale ont changé. La relancer.")
+            self.meter_find.setChecked(False)
+        elif time.monotonic() > self._finder_end:
+            self.meter_status.setText("Recherche arrêtée après %d s sans émetteur assez net. %s" % (self.FINDER_SECONDS, f.status()))
+            self.meter_find.setChecked(False)
+        elif self._ticks % 10 == 0:
+            self.meter_status.setText(f.status())
+
+    def on_meter_use(self):
+        """L'utilisateur confirme que l'émetteur proposé est son compteur : son identité va dans le champ."""
+        if self._found is None:
+            return
+        self.meter_id.setText(self._found["identity"])
+        self.on_meter_edit()
+        self.meter_use.setEnabled(False)
+        self.meter_status.setText("Identité retenue : %s. Cocher « Lire mon compteur », puis vérifier : en éloignant l'antenne "
+                                  "d'un mètre, le niveau doit chuter nettement. S'il ne bouge pas, ce n'est pas votre compteur : "
+                                  "effacer cette identité." % self._found["identity"])
+        self._found = None
 
     def on_meter_tune(self):
         """Accorde le récepteur sur 868,95 MHz, reçu directement par l'Airspy (sans SpyVerter)."""
@@ -2977,6 +3066,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.cat is not None:
             self.cat.close()
         self._meter_stop()
+        self._finder_stop()
         self.cfg["vfo_hz"] = self.freq.value()
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()

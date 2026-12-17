@@ -18,6 +18,8 @@ L'identité du compteur (classe Meter)
                      cette inscription dans leur adresse radio : on la retrouve donc sans tâtonner.
     "12345678"       sinon, les 8 chiffres (ou lettres A à F) de l'identifiant radio, souvent imprimé
                      sur le module ; c'est aussi l'écriture attendue par wmbusmeters.
+Numéro inconnu ?  La classe MeterFinder le propose : antenne posée contre son compteur, elle ne
+retient que l'émetteur le plus fort et ne l'annonce que s'il se détache nettement des autres.
 
 Ce que RadioLab lit, et ce qu'il laisse à wmbusmeters
 -----------------------------------------------------
@@ -32,6 +34,7 @@ Ce que RadioLab lit, et ce qu'il laisse à wmbusmeters
 Sans interface graphique
 ------------------------
     python -m radiolab.wmbus identifiant "K24MB 004711"
+    python -m radiolab.wmbus chercher capture_IQ.wav        (numéro inconnu : l'émetteur le plus fort, antenne contre le compteur)
     python -m radiolab.wmbus lire capture_IQ.wav --compteur "K24MB 004711"
     python -m radiolab.wmbus convertir capture_IQ.wav capture.cu8      (format rtl_sdr, pour rtl_wmbus)
 """
@@ -528,6 +531,131 @@ class MeterReader:
         reading["note"] = "wmbusmeters : " + ", ".join("%s = %s" % kv for kv in keep.items())
 
 
+class MeterFinder:
+    """Trouver l'identité de MON compteur par le signal le plus fort, quand son numéro radio est inconnu.
+
+    L'antenne est posée CONTRE son compteur : il est alors, de loin, l'émetteur le mieux reçu.
+      - De chaque salve on ne lit que l'en-tête (10 octets : fabricant et adresse) et on mesure le niveau.
+      - On ne retient qu'UN émetteur à la fois : le plus fort.  Des autres il ne reste qu'un nombre, le
+        meilleur niveau entendu ; leur adresse n'est ni gardée ni affichée.
+      - Rien n'est annoncé avant 90 secondes d'écoute (le temps, pour chaque compteur du voisinage, d'émettre
+        au moins une fois : sinon le premier entendu passerait pour le plus fort), ni tant que le plus fort ne
+        se détache pas : entendu au moins 3 fois, 20 dB de signal/bruit, 10 dB de plus que tout autre émetteur
+        (ou, s'il est le seul entendu, 30 dB de signal/bruit).
+    Conseil : baisser le gain du récepteur.  Les compteurs lointains disparaissent alors, celui qui touche
+    l'antenne reste très fort, et le récepteur ne sature pas.
+      - Dès que c'est le cas, sa trame (et elle seule) est lue en entier pour connaître son identité exacte ;
+        la recherche s'arrête alors et plus rien n'est lu.
+    Le résultat (`found`) est une PROPOSITION.  Si son propre compteur est resté muet pendant l'écoute, le plus
+    fort est celui d'un voisin : il faut donc vérifier (inscription du cadran ou du module ; ou bien éloigner
+    l'antenne d'un mètre : le niveau de son compteur chute alors nettement, pas celui d'un voisin).
+
+        f = MeterFinder(fs, centre_hz)
+        f.start() ; f.feed(iq) ; ... ; f.stop()      # ou f.process(iq) ; f.flush()
+        f.found      # None, ou un dictionnaire : identity (à donner à Meter), label, id, manufacturer,
+                     # type_name, content, level_db, snr_db, count, margin_db
+        f.status()   # où en est la recherche (sans aucune identité tant que rien n'est sûr)
+    """
+    MIN_COUNT, MIN_SNR_DB, MARGIN_DB, LISTEN_S = 3, 20.0, 10.0, 90.0
+    ALONE_SNR_DB = 30.0              # signal/bruit exigé quand aucun autre émetteur ne permet de comparer
+
+    def __init__(self, fs, center_hz, listen_s=None):
+        self.decoder = WMBusDecoder(fs, center_hz, self._header, self._frame)
+        self.listen_s = self.LISTEN_S if listen_s is None else float(listen_s)
+        self.key = None                  # fabricant et adresse (8 octets) de l'émetteur le plus fort, lui seul
+        self.levels, self.snrs = [], []  # ses niveaux (dBFS) et ses rapports signal/bruit (dB)
+        self.other_db = None             # meilleur niveau de tous les autres émetteurs : un nombre, pas d'identité
+        self.heard = 0                   # en-têtes valides entendus, tous émetteurs confondus
+        self.found = None
+
+    def start(self):
+        self.decoder.start()
+
+    def stop(self):
+        self.decoder.stop()
+
+    def feed(self, iq):
+        self.decoder.feed(iq)
+
+    def process(self, iq):
+        self.decoder.process(iq)
+
+    def flush(self):
+        self.decoder.flush()
+
+    @property
+    def elapsed(self):
+        """Durée de signal déjà examinée, en secondes."""
+        return max(self.decoder.base / self.decoder.fs2, self.decoder.burst_time_s)
+
+    def _level(self):
+        return float(np.mean(self.levels)) if self.levels else None
+
+    def _stands_out(self):
+        """Le plus fort se détache-t-il assez pour être annoncé ?  Rend "" ou la raison de l'attente."""
+        if len(self.levels) < self.MIN_COUNT:
+            return "il faut l'entendre %d fois (un compteur émet toutes les 8 à 30 secondes)" % self.MIN_COUNT
+        if self.elapsed < self.listen_s:
+            return "encore %d s d'écoute, le temps que chaque compteur du voisinage ait pu émettre" % math.ceil(self.listen_s - self.elapsed)
+        snr = float(np.mean(self.snrs))
+        if snr < self.MIN_SNR_DB or (self.other_db is None and snr < self.ALONE_SNR_DB):
+            return "signal trop faible pour être celui d'un compteur tout proche : poser l'antenne contre le compteur"
+        if self.other_db is not None and self._level() - self.other_db < self.MARGIN_DB:
+            return ("un autre émetteur est presque aussi fort (écart de %.0f dB seulement) : poser l'antenne contre le compteur%s"
+                    % (self._level() - self.other_db, " et réduire le gain, le récepteur sature" if self._level() > -3.0 else ""))
+        return ""
+
+    def _header(self, header):
+        """Appelée par le démodulateur avec l'en-tête de chaque salve.  Vrai : lire cette trame en entier."""
+        if self.found is not None:
+            return False                             # recherche terminée : plus rien n'est lu
+        level, snr = self.decoder.burst_level_db, self.decoder.burst_snr_db
+        key = bytes(header[2:10])
+        self.heard += 1
+        if key != self.key:
+            mine = self._level()
+            if mine is not None and level <= mine:   # un émetteur plus faible : on n'en garde que le niveau
+                self.other_db = level if self.other_db is None else max(self.other_db, level)
+                return False
+            if mine is not None:                     # un émetteur plus fort prend la place ; de l'ancien, seul le niveau reste
+                self.other_db = mine if self.other_db is None else max(self.other_db, mine)
+            self.key, self.levels, self.snrs = key, [], []
+        self.levels.append(level)
+        self.snrs.append(snr)
+        return self._stands_out() == ""
+
+    def _frame(self, msg):
+        """La trame entière de l'émetteur qui se détache : on n'en tire que son identité."""
+        if not msg["crc_ok"] or self.found is not None:
+            return                                   # abîmée : on attend la suivante
+        info = interpret(msg["frame"])
+        self.found = {"identity": info["label"] or info["id"], "label": info["label"], "id": info["id"],
+                      "manufacturer": info["manufacturer"], "type_name": info["type_name"], "content": info["content"],
+                      "level_db": round(self._level(), 1), "snr_db": round(float(np.mean(self.snrs)), 1), "count": len(self.levels),
+                      "margin_db": None if self.other_db is None else round(self._level() - self.other_db, 1)}
+
+    def describe(self):
+        """Le résultat en une phrase (chaîne vide tant que rien n'est sûr)."""
+        f = self.found
+        if f is None:
+            return ""
+        name = "%s (identifiant radio %s)" % (f["label"], f["id"]) if f["label"] else "identifiant radio %s" % f["id"]
+        apart = ("seul émetteur entendu, sans point de comparaison" if f["margin_db"] is None
+                 else "%.0f dB au-dessus de tout autre émetteur" % f["margin_db"])
+        kind = {"clair": "données en clair", "chiffré": "trames chiffrées", "propriétaire": "trames au format du fabricant"}.get(f["content"], "")
+        return "Émetteur le plus fort : %s, fabricant %s, %s%s ; %.0f dBFS, signal/bruit %.0f dB, entendu %d fois, %s" % (
+            name, f["manufacturer"], f["type_name"], ", " + kind if kind else "", f["level_db"], f["snr_db"], f["count"], apart)
+
+    def status(self):
+        if self.found is not None:
+            return self.describe()
+        if not self.levels:
+            return "Recherche (%d s) : aucun compteur entendu pour l'instant. Poser l'antenne contre le compteur et patienter." % self.elapsed
+        return "Recherche (%d s) : %d salve(s) de compteurs entendue(s) ; la plus forte à %.0f dBFS, signal/bruit %.0f dB, %d fois. Pas encore annoncée : %s." % (
+            self.elapsed, self.heard, self._level(), float(np.mean(self.snrs)), len(self.levels),
+            self._stands_out() or "elle se détache, on attend sa prochaine émission pour lire son identité")
+
+
 def format_reading(r):
     """Un relevé sur une ligne, pour la console."""
     index = "index %.3f m³ (%s)" % (r["index_m3"], r["source"]) if r["index_m3"] is not None else r["content"]
@@ -569,6 +697,27 @@ def read_file(path, meter, sample_rate=None, center=None, program="", progress=N
             time.sleep(0.05)
         time.sleep(0.2)
     return list(reader.readings), reader
+
+
+def find_in_file(path, sample_rate=None, center=None, progress=None, listen_s=None):
+    """Cherche l'émetteur le plus fort d'un enregistrement de 2 à 3 minutes fait antenne contre SON compteur.
+
+    Rend le chercheur (MeterFinder) : son attribut `found` porte la proposition, `status()` l'explication.
+    """
+    src = _open(path, sample_rate, center)
+    finder = MeterFinder(src.sample_rate, src.center_hz or F_TC, listen_s)
+    done = 0
+    while finder.found is None:
+        block = src.read_block()
+        if block is None:
+            break
+        finder.process(block)
+        done += len(block)
+        if progress is not None:
+            progress(done / max(src.frames, 1))
+    finder.flush()
+    src.close()
+    return finder
 
 
 class Resampler:
@@ -674,6 +823,11 @@ def main(argv=None):
     a.add_argument("--debit", type=float, help="débit d'un fichier .cf32 (sans en-tête), en échantillons par seconde")
     a.add_argument("--centre", type=float, help="fréquence centrale de l'enregistrement, en Hz (sinon lue dans le nom du fichier)")
     a.add_argument("--wmbusmeters", default="", help="commande qui lance wmbusmeters (ex. \"wsl wmbusmeters\") pour interpréter les trames Diehl")
+    a = sub.add_parser("chercher", help="propose l'identité de l'émetteur le plus fort (enregistrement de 2 à 3 min, antenne contre SON compteur)")
+    a.add_argument("fichier")
+    a.add_argument("--debit", type=float)
+    a.add_argument("--centre", type=float)
+    a.add_argument("--ecoute", type=float, help="durée d'écoute avant toute annonce, en secondes (90 par défaut)")
     a = sub.add_parser("convertir", help="convertit un enregistrement au format rtl_sdr (1,6 MS/s, 8 bits) pour rtl_wmbus")
     a.add_argument("fichier")
     a.add_argument("sortie")
@@ -695,6 +849,13 @@ def main(argv=None):
                 print("adresse radio attendue (6 octets) : %s" % m.address.hex(" ").upper())
             print("pour wmbusmeters : wmbusmeters --format=json <trame> MonCompteur auto %s NOKEY" % m.radio_id)
             return 0
+        if args.action == "chercher":
+            finder = find_in_file(args.fichier, args.debit, args.centre, progress, args.ecoute)
+            print("\r" + finder.status())
+            if finder.found is not None:
+                print("C'est une proposition : à comparer avec l'inscription du cadran ou du module. Si c'est bien votre compteur :")
+                print("    python -m radiolab.wmbus lire %s --compteur \"%s\"" % (args.fichier, finder.found["identity"]))
+            return 0
         if args.action == "convertir":
             print("\r" + to_rtlsdr(args.fichier, args.sortie, args.debit, args.centre, progress))
             return 0
@@ -714,7 +875,7 @@ def main(argv=None):
         return 2
 
 
-__all__ = ["Meter", "MeterReader", "interpret", "parse_records", "label_address", "address_label", "frame_id", "diehl_layout",
+__all__ = ["Meter", "MeterReader", "MeterFinder", "find_in_file", "interpret", "parse_records", "label_address", "address_label", "frame_id", "diehl_layout",
            "manufacturer_letters", "wmbusmeters_command", "run_wmbusmeters", "read_file", "to_rtlsdr", "Resampler", "format_reading"]
 
 if __name__ == "__main__":

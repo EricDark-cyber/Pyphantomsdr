@@ -280,6 +280,123 @@ def test_meter_filter():
         meters.MeterReader(FS, w.F_TC, None)                 # pas de lecteur sans identité de compteur
 
 
+# ------------------------------------- numéro inconnu : le signal le plus fort
+def scene(levels, repeats=4, noise=0.004, seed=20):
+    """Les quatre compteurs fictifs de la démonstration, chacun à son amplitude (0 : absent), `repeats` fois.
+
+    Un tour des quatre dure 25 ms : les essais raccourcissent donc la durée d'écoute (90 s en vrai).
+    """
+    rng = np.random.default_rng(seed)
+    parts = [np.zeros(5000, dtype=np.complex64)]
+    for _ in range(repeats):
+        for (mode, frame, _, offset), amplitude in zip(demo.frames(), levels):
+            if amplitude:
+                chips = w.chips_t1(frame) if mode == "T1" else w.chips_c1(frame, mode[-1])
+                parts.append(w.modulate(chips, FS, offset_hz=offset, amplitude=amplitude, tail=0.002))
+    sig = np.concatenate(parts)
+    return (sig + (rng.normal(size=len(sig)) + 1j * rng.normal(size=len(sig))) * noise).astype(np.complex64)
+
+
+def search(sig, listen_s=0.03):
+    finder = meters.MeterFinder(FS, w.F_TC, listen_s)
+    for i in range(0, len(sig), 65536):
+        finder.process(sig[i:i + 65536])
+    finder.flush()
+    return finder
+
+
+def test_finder_announces_only_a_clear_winner():
+    others = [meters.frame_id(f) for _, f, _, _ in demo.frames()[1:]] + [demo.NEIGHBOUR, "C19XA"]
+    f = search(scene((0.5, 0.05, 0.03, 0.04)))               # mon compteur, antenne tout contre : 20 dB au-dessus des autres
+    assert f.found["identity"] == demo.MINE and f.found["id"] == "416e4867" and f.found["count"] == 3
+    assert f.found["margin_db"] == pytest.approx(20.0, abs=1.0) and f.found["snr_db"] > 40 and f.found["content"] == "propriétaire"
+    assert demo.MINE in f.describe() and "20 dB au-dessus de tout autre" in f.describe() and f.status() == f.describe()
+    assert meters.Meter(f.found["identity"]).radio_id == "416e4867"            # utilisable tel quel comme identité
+    kept = repr(vars(f)) + f.status() + repr(f.decoder.take())
+    assert not any(o in kept for o in others)                # des autres émetteurs, seul un niveau est resté
+    assert f.other_db == pytest.approx(-26.0, abs=1.0) and f.key == demo.frames()[0][1][2:10]
+
+    f = search(scene((0.25, 0.06, 0.12, 0.10)))              # écart de 6 dB seulement : rien n'est annoncé
+    assert f.found is None and f.describe() == "" and "presque aussi fort" in f.status() and "6 dB" in f.status()
+    assert demo.MINE not in f.status() and "416e4867" not in f.status() and not any(o in f.status() for o in others)
+    f = search(scene((0.99, 0.0, 0.7, 0.0)))                 # tout sature : conseil de réduire le gain
+    assert f.found is None and "réduire le gain" in f.status()
+
+    f = search(scene((0.0, 0.05, 0.0, 0.0), repeats=8, noise=0.02))          # un seul émetteur, faible (un voisin lointain) : rien non plus
+    assert f.found is None and "trop faible" in f.status() and len(f.levels) == 8 and not any(o in f.status() for o in others)
+
+    f = search(scene((0.3, 0.0, 0.0, 0.0), repeats=2))       # entendu deux fois seulement : on attend
+    assert f.found is None and "3 fois" in f.status()
+    f.levels.append(f.levels[-1]); f.snrs.append(f.snrs[-1]); f.listen_s = 0.0     # prêt, mais sa trame entière n'est pas encore lue
+    assert f.found is None and "prochaine émission" in f.status() and demo.MINE not in f.status()
+    f = search(scene((0.3, 0.0, 0.0, 0.0), repeats=8))       # seul et fort, assez longtemps : annoncé, mais sans comparaison possible
+    assert f.found["identity"] == demo.MINE and f.found["margin_db"] is None and "sans point de comparaison" in f.describe()
+
+    rng = np.random.default_rng(23)
+    f = search((rng.normal(size=300000) + 1j * rng.normal(size=300000)).astype(np.complex64) * 0.01)
+    assert f.found is None and "aucun compteur entendu" in f.status()
+
+
+def test_finder_waits_before_announcing():
+    """Sans durée d'écoute, le premier compteur entendu passerait pour le plus fort : d'où 90 secondes d'attente."""
+    assert meters.MeterFinder(FS, w.F_TC).listen_s == 90.0
+    sig = scene((0.5, 0.05, 0.03, 0.04))
+    f = search(sig, listen_s=None)                           # réglage normal, capture de 0,1 s : bien trop tôt pour conclure
+    assert f.found is None and len(f.levels) == 4 and "encore 90 s d'écoute" in f.status() and demo.MINE not in f.status()
+    assert 0.08 < f.elapsed < 0.12
+    # un voisin entendu plusieurs fois AVANT la première émission de mon compteur, bien plus fort que lui
+    first = scene((0.0, 0.05, 0.0, 0.0), repeats=5, seed=21)
+    later = scene((0.5, 0.05, 0.0, 0.0), repeats=4, seed=22)
+    f = search(np.concatenate([first, later]), listen_s=0.045)
+    assert f.found["identity"] == demo.MINE and f.found["margin_db"] == pytest.approx(20.0, abs=1.0)
+    assert f.key == demo.frames()[0][1][2:10] and demo.NEIGHBOUR not in f.describe()
+    # mon compteur muet pendant toute l'écoute, un voisin seul : il faut qu'il soit très fort (30 dB) pour être proposé...
+    f = search(first, listen_s=0.01)
+    assert f.found is None and 26 < float(np.mean(f.snrs)) < 30 and "trop faible" in f.status() and demo.NEIGHBOUR not in f.status()
+    # ... limite connue : un voisin seul ET très fort est proposé ; d'où la vérification demandée à l'utilisateur
+    f = search(scene((0.0, 0.2, 0.0, 0.0), repeats=5, seed=21), listen_s=0.01)
+    assert f.found["identity"] == demo.NEIGHBOUR and "sans point de comparaison" in f.describe()
+
+
+def test_finder_other_kinds():
+    f = search(scene((0.02, 0.02, 0.5, 0.03)))               # un compteur à identifiant ordinaire, données en clair
+    assert f.found["identity"] == "12345678" and f.found["label"] == "" and f.found["content"] == "clair"
+    assert "identifiant radio 12345678" in f.describe() and "données en clair" in f.describe()
+    f = search(scene((0.02, 0.02, 0.03, 0.5)))               # chiffré : l'adresse reste en clair, on sait au moins qui il est
+    assert f.found["identity"] == "87654321" and f.found["content"] == "chiffré" and "trames chiffrées" in f.describe()
+
+
+def test_finder_reads_headers_only(monkeypatch):
+    """Pendant la recherche : 12 octets au plus par salve, sauf LA trame de l'émetteur qui se détache."""
+    asked = []
+    for name in ("_read_t1", "_read_c1"):
+        original = getattr(w.WMBusDecoder, name)
+        monkeypatch.setattr(w.WMBusDecoder, name, staticmethod(lambda chips, start, n, f=original: asked.append(n) or f(chips, start, n)))
+    f = search(scene((0.25, 0.06, 0.12, 0.10)))              # personne ne se détache : en-têtes seulement
+    assert f.found is None and f.heard == 16 and max(asked) <= 12
+    asked.clear()
+    f = search(scene((0.5, 0.05, 0.03, 0.04), repeats=6))
+    full = w.length_a(demo.frames()[0][1][0])
+    assert f.found is not None and sorted(set(asked)) == [10, 12, full] and asked.count(full) == 1
+    assert f.heard == 9                                      # deux tours de quatre, puis mon compteur une troisième fois
+
+
+def test_find_in_file_and_command(tmp_path, capsys):
+    from radiolab.audio import WavWriter
+    path = tmp_path / "contre_mon_compteur_868950000Hz_IQ.wav"
+    wav = WavWriter(str(path), FS, iq=True)
+    wav.write(scene((0.5, 0.05, 0.03, 0.04)))
+    wav.close()
+    assert meters.find_in_file(str(path), listen_s=0.03).found["identity"] == demo.MINE
+    assert meters.find_in_file(str(path)).found is None      # 0,1 s d'enregistrement : pas assez pour conclure
+    assert meters.main(["chercher", str(path), "--ecoute", "0.03"]) == 0
+    out = capsys.readouterr().out
+    assert "Émetteur le plus fort : K24MB 004711" in out and '--compteur "K24MB 004711"' in out and "12345678" not in out
+    assert meters.main(["chercher", DATA, "--ecoute", "0"]) == 0             # fichier de démonstration : personne ne se détache
+    out = capsys.readouterr().out
+    assert "Pas encore annoncée" in out and "K24MB" not in out and "--compteur" not in out
+
+
 # ------------------------------------------------------- interprétation
 def test_known_clear_frame():
     frame = bytes.fromhex(KNOWN)

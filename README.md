@@ -220,6 +220,18 @@ Mode d'emploi :
    reçoit une ligne par trame de son compteur : heure, mode (T1, C1 A ou B), niveau, rapport
    signal/bruit, compteur, index, état. Un clic sur une ligne montre la trame en hexadécimal.
 
+**Numéro radio inconnu ?** Si le tableau reste vide alors que le nombre « ignorées » monte, le
+module émet un autre numéro que l'inscription du cadran. Posez l'antenne **contre** le compteur,
+baissez le gain, cliquez « Trouver mon compteur (signal le plus fort) » et patientez une minute et
+demie. RadioLab ne lit alors que l'en-tête des salves, ne retient qu'un émetteur à la fois — le plus
+fort — et ne l'annonce que s'il se détache : entendu 3 fois, 10 dB au-dessus de tout autre (ou
+30 dB de signal/bruit s'il est le seul entendu). Les autres émetteurs ne sont ni affichés ni
+gardés. Le résultat est une **proposition** : si votre compteur est resté muet pendant l'écoute,
+le plus fort est celui d'un voisin. Comparez-la donc au numéro imprimé sur le module avant de
+cliquer « Utiliser cette identité » ; puis, la lecture lancée, éloignez l'antenne d'un mètre : le
+niveau de votre compteur doit chuter nettement, pas celui d'un voisin. Sur un enregistrement de 2 à
+3 minutes : `python -m radiolab.wmbus chercher capture.wav`.
+
 Selon le compteur, la colonne « État » dit :
 
 | État | Ce que fait RadioLab |
