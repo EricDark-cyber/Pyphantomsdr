@@ -296,7 +296,9 @@ def interpret(frame):
     """
     frame = bytes(frame)
     if len(frame) < 11:
-        return {"content": "inconnu", "note": "trame trop courte", "id": "", "index_m3": None, "records": []}
+        return {"manufacturer": "", "id": "", "c_field": None, "ci": None, "layout": "ordinaire", "label": "", "content": "inconnu",
+                "security": "", "records": [], "index_m3": None, "note": "trame trop courte", "version": None, "type": None,
+                "type_name": ""}
     layout = diehl_layout(frame)
     info = {"manufacturer": manufacturer_letters(frame), "id": frame_id(frame), "c_field": frame[1], "ci": frame[10],
             "layout": layout or "ordinaire", "label": "", "content": "inconnu", "security": "", "records": [],

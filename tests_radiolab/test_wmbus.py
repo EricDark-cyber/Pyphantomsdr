@@ -301,6 +301,8 @@ def test_records_variants():
     assert rec[2]["quantity"] == "volume" and rec[2]["tariff"] == 1 and rec[2]["storage"] == 0
     assert rec[3]["quantity"] == "données du fabricant" and len(rec) == 4
     assert meters.parse_records(b"\x04") == [] and meters.parse_records(bytes.fromhex("0413FF")) == []    # tronqué : rien d'inventé
+    short = meters.interpret(bytes.fromhex("0944824978563412"))
+    assert short["content"] == "inconnu" and short["index_m3"] is None and set(short) == set(meters.interpret(bytes.fromhex(KNOWN)))
     # l'index retenu est le volume actuel, pas celui d'un tarif ou d'une mémoire
     frame = w.build_frame("RLB", bytes.fromhex("785634120107"), bytes.fromhex("78 4413 01000000 841013 02000000 0413 39300000".replace(" ", "")))
     assert meters.interpret(frame)["index_m3"] == pytest.approx(12.345)
@@ -494,13 +496,15 @@ def test_radio_feeds_the_meter_reader():
     radio.iq_taps.append(reader.feed)
     reader.start()
     radio.start()
-    time.sleep(0.6)
+    total, end = (os.path.getsize(DATA) - 44) // 4, time.time() + 20
+    while sum(seen) < total and time.time() < end:           # le fichier dure 27 ms ; on laisse le temps à une machine lente
+        time.sleep(0.05)
     radio.stop()
     reader.decoder.wait()
     reader.stop()
     reader.flush()
     radio.close()
     readings = reader.take()
-    assert sum(seen) == (os.path.getsize(DATA) - 44) // 4 and radio.error is None
+    assert sum(seen) == total and radio.error is None
     assert len(readings) == 1 and readings[0]["label"] == demo.MINE and reader.others == 3
     assert len(readings[0]["time"]) == 8 and readings[0]["time"][2] == ":"       # heure de réception
