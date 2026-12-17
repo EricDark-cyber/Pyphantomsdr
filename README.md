@@ -7,6 +7,7 @@ spectre + cascade cliquables, zoom, plan de bandes coloré, scanner, VFO B, Time
 AM synchrone, anti-bruit NB/NR/ANF, rigctl Hamlib sur 127.0.0.1:4532 pour Gpredict/WSJT-X,
 décodeurs : FT8/FT4, JS8Call, JT65, M17, D-STAR, NAVTEX, METAR, WSPR, PSK31/63, RTTY,
 morse, packet AX.25/APRS, SSTV, fax météo, Hellschreiber, ADS-B/ModeS+CPR, AIS, ACARS, HFDL,
+lecture de son propre compteur d'eau (wireless M-Bus),
 POCSAG/DCS, CTCSS, RDS, TETRA, SIGMET, DCF77/Allouis…).
 
 Le **Airspy R2 est piloté en ctypes directement sur `airspy.dll`** (fournie à la racine du
@@ -38,7 +39,8 @@ pyphantom/
 ├── tests/test_filters.py  # tests des filtres en flux (équivalence morcelé / d'un coup)
 ├── tests/test_ft8.py      # tests du décodeur FT8 (aller-retour audio 8-FSK complet)
 ├── tests/test_decoders.py # tests des décodeurs (CRC, CPR, AIS, POCSAG/DCS, CTCSS, ADS-B...)
-└── tools/make_demo_iq.py  # génère un fichier IQ de démonstration
+├── tools/make_demo_iq.py  # génère un fichier IQ de démonstration
+└── tools/make_wmbus_demo.py  # capture de démonstration « Compteurs » (compteurs fictifs)
 ```
 
 ## Installation sous Windows
@@ -190,6 +192,75 @@ Le décodeur (`radiolab/dsp/hfdl.py`) traite les quatre débits (300 à 1800 bit
 simples et doubles, et corrige les échos des ondes courtes. Son générateur de signaux d'essai a
 été contrôlé avec le décodeur libre `dumphfdl`, qui lit sans erreur les salves qu'il fabrique.
 La table des stations est la version 52 ; les fréquences changent parfois.
+
+## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
+
+Un compteur « radio » (eau, chaleur, gaz) envoie tout seul son index, toutes les 8 à 30 secondes,
+en salves de quelques millisecondes sur 868,95 MHz (norme EN 13757-4, modes T1 et C1). La section
+**Compteurs** sert à contrôler l'index de **son propre** compteur, pour information (aucune
+valeur de preuve). Trois règles sont tenues par le programme lui-même :
+
+- **un seul compteur** : on indique le sien ; toute trame d'un autre émetteur est abandonnée dès
+  ses 10 premiers octets (l'adresse, toujours en clair). Elle n'est ni lue en entier, ni affichée,
+  ni gardée ; seul un nombre « ignorées » avance ;
+- **écoute seule** : aucune émission, rien à ouvrir ni à brancher sur le compteur ;
+- **pas de contournement** : une trame chiffrée (AES) est signalée, et on s'arrête là.
+
+Mode d'emploi :
+
+1. Antenne branchée **directement sur l'Airspy** (pas à travers le SpyVerter), case SpyVerter
+   décochée, bias-tee coupé, **2,5 MS/s sans décimation**. À 868 MHz un simple brin de 8,5 cm fait
+   une antenne quart d'onde ; posez-la près du compteur.
+2. Section « Compteurs » : écrire l'identité de son compteur. Pour un compteur Diehl / Sappel à
+   module IZAR, c'est l'inscription du cadran : une lettre, l'année, deux lettres, puis le numéro à
+   6 chiffres (exemple inventé : `K24MB 004711`). Ces compteurs émettent cette inscription dans
+   leur adresse, on la reconnaît donc sans tâtonner. Sinon, donner les 8 caractères de
+   l'identifiant radio imprimé sur le module.
+3. « Accorder sur 868,95 MHz », puis cocher « Lire mon compteur ». Le tableau au-dessus du spectre
+   reçoit une ligne par trame de son compteur : heure, mode (T1, C1 A ou B), niveau, rapport
+   signal/bruit, compteur, index, état. Un clic sur une ligne montre la trame en hexadécimal.
+
+Selon le compteur, la colonne « État » dit :
+
+| État | Ce que fait RadioLab |
+|---|---|
+| en clair | lit l'index et la date (enregistrements de la norme EN 13757-3) |
+| format Diehl | ne l'interprète pas ; donne la trame contrôlée et la commande `wmbusmeters` toute prête |
+| chiffrée : arrêt | rien de plus : la clé appartient au gestionnaire du compteur |
+| abîmée | un contrôle (CRC) est faux : rapprocher l'antenne |
+
+Les modules IZAR R3/R4 utilisent un format propre à Diehl, que le logiciel libre
+[wmbusmeters](https://github.com/wmbusmeters/wmbusmeters) sait lire. Collez-lui la commande
+copiée, par exemple `wmbusmeters --format=json 1944…  MonCompteur auto 416e4867 NOKEY`, et lisez
+`total_m3`. Si wmbusmeters est installé (sous Windows : dans WSL), écrivez `wsl wmbusmeters` dans
+le champ « wmbusmeters » : RadioLab lui passe alors lui-même les trames de son compteur — jamais
+une trame chiffrée — et remplit la colonne « Index ».
+
+Sans interface, sur un enregistrement I/Q (5 minutes au plus en WAV à 2,5 MS/s : le format
+s'arrête à 4 Go, soit 6 min 40 s ; au-delà, enregistrer en `.cf32` et ajouter `--debit 2500000`) :
+
+```bat
+python -m radiolab.wmbus identifiant "K24MB 004711"
+python -m radiolab.wmbus lire RadioLab_..._868950000Hz_IQ.wav --compteur "K24MB 004711"
+python -m radiolab.wmbus convertir RadioLab_..._868950000Hz_IQ.wav capture.cu8
+```
+
+La troisième commande produit le format de `rtl_sdr` (1,6 MS/s, 8 bits) pour la chaîne
+[rtl_wmbus](https://github.com/xaelsouth/rtl-wmbus) puis wmbusmeters (sous Linux ou WSL) :
+`cat capture.cu8 | rtl_wmbus | wmbusmeters --format=json stdin:rtlwmbus MonCompteur auto 416e4867 NOKEY`.
+Attention : un enregistrement brut contient tout ce qui a été capté, voisins compris. Donnez
+toujours l'identifiant de son compteur à wmbusmeters, et effacez l'enregistrement après usage.
+
+Pour essayer sans récepteur : `python tools/make_wmbus_demo.py demo_868950000Hz_IQ.wav` fabrique
+une capture avec quatre compteurs **fictifs** (`K24MB 004711`, un voisin, `12345678` en clair avec
+un index de 64,123 m³, `87654321` chiffré).
+
+Le démodulateur (`radiolab/dsp/wmbus.py`) tolère ±50 kHz de décalage et un rythme de 90 à 110 kHz
+en T1. Son générateur de signaux a été contrôlé avec `rtl_wmbus`, qui relit à l'identique les
+salves T1, C1 format A et C1 format B qu'il fabrique ; sur les enregistrements d'exemple publiés
+avec `rtl_wmbus`, RadioLab retrouve toutes les trames que celui-ci décode. Non traité : le mode
+S1 (868,3 MHz). Écouter des émissions qui ne vous sont pas destinées peut être interdit : cette
+section est faite pour son compteur, et lui seul.
 
 ## Décodeurs audio (panneau « Décodeurs »)
 
