@@ -29,13 +29,26 @@ class Any(metaclass=_Meta):
     def __int__(self): return 0
     def __index__(self): return 0
     def __bool__(self): return True
+    def __lt__(self, other): return False
+    def __le__(self, other): return False
+    def __gt__(self, other): return False
+    def __ge__(self, other): return False
 
 
 class Signal:
-    def __init__(self): self.slots = []
+    def __init__(self, *a, **k): self.slots = []
     def connect(self, f): self.slots.append(f)
     def emit(self, *a):
         for f in list(self.slots): f(*a)
+
+
+class QThread:
+    """Faux QThread : start() ne lance pas de fil (les tests appellent run()/stop() à la main)."""
+    def __init__(self, parent=None): self._running = False
+    def start(self): self._running = True
+    def wait(self, ms=None): self._running = False; return True
+    def msleep(self, ms): pass
+    def isRunning(self): return self._running
 
 
 class Callable(Any):
@@ -100,6 +113,8 @@ class Combo(Widget):
     def addItem(self, label, data=None):
         self.items.append((label, data))
         if self._i < 0: self.setCurrentIndex(0)
+    def addItems(self, labels):
+        for t in labels: self.addItem(t)
     def clear(self): self.items, self._i = [], -1
     def currentIndex(self): return self._i
     def setCurrentIndex(self, i):
@@ -111,6 +126,12 @@ class Combo(Widget):
     def setItemData(self, i, value, role=None): pass
     def currentData(self): return self.items[self._i][1] if 0 <= self._i < len(self.items) else None
     def findData(self, d): return next((i for i, it in enumerate(self.items) if it[1] == d), -1)
+    def findText(self, t): return next((i for i, it in enumerate(self.items) if it[0] == t), -1)
+    def setCurrentText(self, t):
+        i = self.findText(t)
+        if i >= 0:
+            self.setCurrentIndex(i)
+    def itemText(self, i): return self.items[i][0] if 0 <= i < len(self.items) else ""
 
 
 class ViewBox(Widget):
@@ -193,6 +214,8 @@ def install():
     qtw_mod = types.ModuleType("PySide6.QtWidgets")
     qtw_mod.__getattr__ = lambda name: getattr(qtw, name) if hasattr(qtw, name) else Widget
     qtc_mod = types.ModuleType("PySide6.QtCore")
+    qtc_mod.Signal = Signal
+    qtc_mod.QThread = QThread
     qtc_mod.__getattr__ = lambda name: Any()
     pyside = types.ModuleType("PySide6")
     qtg_mod = types.ModuleType("PySide6.QtGui")
