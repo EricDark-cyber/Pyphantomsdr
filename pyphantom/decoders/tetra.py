@@ -21,13 +21,9 @@ _STEPS = np.array([np.pi / 4, 3 * np.pi / 4, -3 * np.pi / 4, -np.pi / 4])   # sa
 _BITS = ((0, 0), (0, 1), (1, 1), (1, 0))                                      # 00->+45, 01->+135, 11->-135, 10->-45
 
 
-def _seq(n, seed):
-    return np.random.default_rng(seed).integers(0, 2, n).astype(np.int8)
-
-
-TRAIN_NORMAL_1 = _seq(22, 11)
-TRAIN_NORMAL_2 = _seq(22, 21)
-TRAIN_SYNC = _seq(38, 31)
+TRAIN_NORMAL_1 = np.array([1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0], dtype=np.int8)
+TRAIN_NORMAL_2 = np.array([0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1], dtype=np.int8)
+TRAIN_SYNC = np.array([1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1], dtype=np.int8)
 
 
 def _lfsr(n, state=0x1ACE):
@@ -127,8 +123,9 @@ def _encode_bsc(bits):
     return np.array(coded, dtype=np.int8)
 
 
-def _viterbi(coded, n_in):
-    """Viterbi 16 états (K=5) sur le flux codé ; retourne (bits décodés, distance)."""
+def _viterbi(coded, n_in, soft=False):
+    """Viterbi 16 etats (K=5) ; soft=True prend des LLR (positif = bit 0)."""
+    coded = np.asarray(coded)
     g1_idx, g2_idx = [], []
     pos = 0
     for t in range(n_in):
@@ -137,7 +134,7 @@ def _viterbi(coded, n_in):
             g2_idx.append(pos); pos += 1
         else:
             g2_idx.append(-1)
-    INF = 1e9
+    INF = 1e12 if soft else 1e9
     pm = [INF] * 16
     pm[0] = 0.0
     decisions = []
@@ -156,9 +153,15 @@ def _viterbi(coded, n_in):
                 continue
             for b in (0, 1):
                 g1 = b ^ h0 ^ h3
-                cost = base + (int(coded[i1]) != g1)
-                if i2 >= 0:
-                    cost += (int(coded[i2]) != (b ^ h1 ^ h2 ^ h3))
+                g2 = b ^ h1 ^ h2 ^ h3
+                if soft:
+                    cost = base + (float(coded[i1]) - (1.0 if g1 == 0 else -1.0)) ** 2
+                    if i2 >= 0:
+                        cost += (float(coded[i2]) - (1.0 if g2 == 0 else -1.0)) ** 2
+                else:
+                    cost = base + (int(coded[i1]) != g1)
+                    if i2 >= 0:
+                        cost += (int(coded[i2]) != g2)
                 ns = ((state << 1) | b) & 0xF
                 if cost < npm[ns]:
                     npm[ns] = cost
@@ -167,12 +170,13 @@ def _viterbi(coded, n_in):
         decisions.append(dec)
     end = int(np.argmin(pm))
     bits = []
-    s = end
+    st = end
     for t in range(n_in - 1, -1, -1):
-        bits.append(s & 1)
-        s = decisions[t][s]
+        bits.append(st & 1)
+        st = decisions[t][st]
     bits.reverse()
-    return np.array(bits, dtype=np.int8), int(round(pm[end]))
+    dist = float(pm[end]) if soft else int(round(pm[end]))
+    return np.array(bits, dtype=np.int8), dist
 
 
 def decode_bsch(block):
@@ -194,6 +198,28 @@ def decode_bsch(block):
         "mcc": _get(dec, 31, 10),
         "mnc": _get(dec, 41, 14),
         "corrected": dist,
+    }
+
+
+
+def decode_bsch_soft(llr):
+    """Decode un BSCH avec LLR soft (positif = bit 0) ; meme champs que decode_bsch."""
+    llr = np.asarray(llr, dtype=np.float64).flatten()
+    if len(llr) != BSCH_LEN:
+        return None
+    sign = np.where(BSCH_SCRAMBLING == 0, 1.0, -1.0)
+    coded = (llr * sign)[BSCH_ORDER]
+    dec, dist = _viterbi(coded, 80, soft=True)
+    if not crc16_ok(dec[:76]):
+        return None
+    return {
+        "colour": _get(dec, 4, 6),
+        "timeslot": _get(dec, 10, 2) + 1,
+        "frame": _get(dec, 12, 5),
+        "multiframe": _get(dec, 17, 6),
+        "mcc": _get(dec, 31, 10),
+        "mnc": _get(dec, 41, 14),
+        "corrected": int(round(dist)),
     }
 
 
@@ -225,6 +251,12 @@ class TetraDecoder:
         self.counts = {"normale 1": 0, "normale 2": 0, "synchro": 0}
         self.quality = 0.0
         self.freq_error_hz = 0.0
+        self._cfo_phase = 0.0
+        self._soft_all = np.zeros(0, dtype=np.float32)
+        self.slot_counts = {1: 0, 2: 0, 3: 0, 4: 0}
+        self.burst_index = 0
+        self.current_slot = None
+        self.last_pdu = None
         self.bsch_ok = 0
         self.bsch_bad = 0
         self.cell = {}
@@ -248,6 +280,8 @@ class TetraDecoder:
             self._all_bits = self._all_bits[drop:]
             if self._next_train is not None:
                 self._next_train -= drop
+            if len(self._soft_all) > len(self._all_bits):
+                self._soft_all = self._soft_all[-len(self._all_bits):]
 
     def process(self, z):
         if z is None or len(z) == 0:
@@ -277,29 +311,39 @@ class TetraDecoder:
             self._sym_pos = phi
             self._prev = None
         new = []
+        soft = []
         while self._sym_pos + self.sps <= n:
             i = min(int(round(self._sym_pos)), n - 1)
-            s = self.y[i]
+            smp = self.y[i]
             if self._prev is not None:
-                dc = s * np.conj(self._prev)
-                d = float(np.angle(dc))
+                dc = smp * np.conj(self._prev)
+                d_raw = float(np.angle(dc))
+                d = _wrap(d_raw - self._cfo_phase)
                 k = int(np.argmin(np.abs(_wrap(d - _STEPS))))
-                self._res.append(float(_wrap(d - _STEPS[k])))
+                res = float(_wrap(d - _STEPS[k]))
+                self._res.append(res)
                 new.append(_BITS[k][0])
                 new.append(_BITS[k][1])
-                self._p4.append(dc ** 4)          # (s_k conj s_{k-1})^4 = e^{j(pi + 4 delta)}
-            self._prev = s
+                conf = max(0.0, 1.0 - abs(res) / (np.pi / 4))
+                mag = 4.0 * conf
+                soft.append(mag if _BITS[k][0] == 0 else -mag)
+                soft.append(mag if _BITS[k][1] == 0 else -mag)
+                self._p4.append(dc ** 4)
+            self._prev = smp
             self._sym_pos += self.sps
         if new:
+            soft = np.asarray(soft, dtype=np.float32)
+            self._soft_all = np.concatenate([self._soft_all, soft]) if len(self._soft_all) else soft
             self._bits(np.array(new, dtype=np.int8))
         if len(self._res) > 200:
-            delta = 0.0
+            target = 0.0
             if len(self._p4) > 200:
                 p4 = np.mean(np.asarray(self._p4[-20000:], dtype=np.complex128))
-                delta = _wrap(float(np.angle(p4)) - np.pi) / 4.0
-                self.freq_error_hz = float(delta / (2 * np.pi) * self.baud)
+                target = _wrap(float(np.angle(p4)) - np.pi) / 4.0
+                self._cfo_phase = _wrap(self._cfo_phase + 0.5 * _wrap(target - self._cfo_phase))
+                self.freq_error_hz = float(self._cfo_phase / (2 * np.pi) * self.baud)
             r = np.asarray(self._res[-20000:])
-            self.quality = float(np.clip(1 - np.mean(np.abs(_wrap(r - delta))) / (np.pi / 4), 0, 1))
+            self.quality = float(np.clip(1 - np.mean(np.abs(r)) / (np.pi / 4), 0, 1))
         if len(self._res) > 100000:
             self._res = self._res[-50000:]
         if len(self._p4) > 100000:
@@ -401,13 +445,22 @@ class TetraDecoder:
                     kind = None
             if kind:
                 self.counts[kind] += 1
+                self.burst_index += 1
+                slot = (self.burst_index % 4) + 1
+                self.current_slot = slot
+                self.slot_counts[slot] = self.slot_counts.get(slot, 0) + 1
+                self.last_pdu = {"kind": kind, "slot": slot, "bits": int(BURST_BITS)}
                 if not self.locked and sum(self.counts.values()) >= 3:
                     self.locked = True
                     self._emit("Porteuse TETRA verrouillée (%d salves)" % sum(self.counts.values()))
                 if kind == "synchro":
                     bs = p - SYNC_TRAIN_START + BSCH_START
                     if bs >= 0 and bs + BSCH_LEN <= n:
-                        info = decode_bsch(b[bs:bs + BSCH_LEN])
+                        info = None
+                        if len(self._soft_all) >= bs + BSCH_LEN:
+                            info = decode_bsch_soft(self._soft_all[bs:bs + BSCH_LEN])
+                        if info is None:
+                            info = decode_bsch(b[bs:bs + BSCH_LEN])
                         if info is None:
                             self.bsch_bad += 1
                         else:

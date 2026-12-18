@@ -7,7 +7,7 @@ from radiolab.dsp.receiver import Receiver
 from radiolab.sources.iqfile import IQFileSource
 from radiolab.dsp.tetra import (TetraDecoder, rrc_taps, bits_to_phase_steps, TRAIN_NORMAL_1, TRAIN_NORMAL_2,
                                 TRAIN_SYNC, NORMAL_TRAIN_START, SYNC_TRAIN_START, BURST_BITS, BSCH_SCRAMBLING,
-                                BSCH_ORDER, decode_bsch, crc16_ok)
+                                BSCH_ORDER, decode_bsch, decode_bsch_soft, crc16_ok)
 
 SPS = 16
 FS = 18000 * SPS                      # 288 kHz
@@ -107,6 +107,7 @@ def test_bursts_are_found_and_counted():
     for name in ("normale 1", "normale 2", "synchro"):
         assert abs(dec.counts[name] - kinds.count(name)) <= 0.08 * kinds.count(name) + 2, (name, dec.counts)
     assert "Porteuse TETRA" in dec.status() and "Porteuse TETRA" in "".join(rx.digi_text)
+    assert sum(dec.slot_counts.values()) == sum(dec.counts.values()) and dec.current_slot in (1, 2, 3, 4)
     assert len(rx.process(np.zeros(20000, dtype=np.complex64))) > 0        # le flux audio (muet) continue
 
 
@@ -205,3 +206,28 @@ def test_real_tetra_recordings():
             locked += 1
         src.close()
     assert locked >= 1, "aucun verrou TETRA sur les enregistrements fournis"
+
+
+def test_soft_bsch_corrects_errors():
+    block = encode_bsch(208, 1234, 43, timeslot=3, frame=17, multiframe=42)
+    llr = (1.0 - 2.0 * block.astype(np.float64)) * 4.0     # positif = bit 0
+    noisy = llr.copy()
+    for i in (5, 47, 99):
+        noisy[i] = -noisy[i]                                 # 3 symboles faux
+    info = decode_bsch_soft(noisy)
+    assert info is not None and info["mnc"] == 1234 and info["mcc"] == 208
+
+
+def test_training_sequences_are_en300392():
+    assert TRAIN_NORMAL_1.tolist() == [1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0]
+    assert TRAIN_NORMAL_2.tolist() == [0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1]
+    assert TRAIN_SYNC.tolist() == [1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1]
+
+
+def test_receiver_can_switch_tetra_versions():
+    rx = Receiver(FS); rx.set_mode("TETRA")
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
+    rx.set_tetra_improved(True)
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra_improved"
+    rx.set_tetra_improved(False)
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
