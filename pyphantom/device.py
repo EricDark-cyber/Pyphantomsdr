@@ -1,6 +1,17 @@
-"""Sources SDR : materiel via SoapySDR (Windows : PothosSDR) ou fichier IQ .cf32."""
+"""Sources SDR : Airspy R2 natif (airspy.dll embarquee), SoapySDR (PothosSDR, optionnel,
+uniquement sur demande explicite) ou fichier IQ .cf32.
+
+IMPORTANT (Windows) : on n'importe JAMAIS SoapySDR/PothosSDR au demarrage et on ne
+modifie JAMAIS le PATH global. Charger SoapySDR fait entrer uhd.dll de PothosSDR dans le
+processus ; si le dossier bin de PothosSDR est aussi dans le PATH, cela entre en conflit
+avec libusb-1.0.dll (erreur au lancement de PyPhantom.exe : \u00ab point d'entree
+libusb_set_option introuvable dans ... uhd.dll \u00bb). Les DLL de l'Airspy
+(libusb-1.0.dll, pthreadVC2.dll...) sont donc chargees EN PREMIER, par chemin absolu,
+pour verrouiller ces noms de DLL dans le processus avant tout chargement PothosSDR.
+"""
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import time
@@ -9,14 +20,79 @@ import numpy as np
 
 POTHOS_ROOTS = (r"C:\Program Files\PothosSDR", r"C:\Program Files (x86)\PothosSDR")
 
+# DLL de l'Airspy R2 embarquees a cote de l'exe (ou dans _internal pour PyInstaller)
+AIRSPY_DEP_DLL_NAMES = ("libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll", "libwinpthread-1.dll")
+AIRSPY_RATES = [2_500_000, 10_000_000]
+
+
+def _app_dirs() -> list:
+    """Dossiers ou chercher airspy.dll et ses dependances (exe, _internal PyInstaller, depot)."""
+    dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)          # PyInstaller : dossier _internal
+    if meipass:
+        dirs.append(meipass)
+    try:
+        dirs.append(os.path.dirname(os.path.abspath(sys.argv[0] or ".")))
+    except Exception:
+        pass
+    try:
+        dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
+    except Exception:
+        pass
+    dirs.append(os.getcwd())
+    dirs.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # racine du depot
+    out, seen = [], set()
+    for d in dirs:
+        if d and d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def preload_airspy_deps() -> list:
+    """Charge libusb-1.0.dll / pthread... par CHEMIN ABSOLU (d'abord ceux de l'app) pour
+    que ces noms de DLL soient deja lies a nos copies dans le processus, avant tout
+    chargement eventuel de PothosSDR/uhd. Retourne la liste des DLL chargees."""
+    loaded = []
+    if sys.platform != "win32":
+        return loaded
+    for d in _app_dirs():
+        try:
+            os.add_dll_directory(d)
+        except Exception:
+            pass
+        for name in AIRSPY_DEP_DLL_NAMES:
+            p = os.path.join(d, name)
+            if os.path.isfile(p):
+                try:
+                    ctypes.CDLL(p)                     # chemin absolu -> dependances resolues depuis d
+                    loaded.append(p)
+                except OSError:
+                    pass
+    return loaded
+
+
+def airspy_available(dll_path=None) -> bool:
+    """True si la bibliotheque airspy.dll est chargeable (le dongle lui-meme peut etre absent)."""
+    try:
+        from radiolab.sources.airspy import load_library
+        preload_airspy_deps()
+        load_library(dll_path)
+        return True
+    except Exception:
+        return False
+
 
 def _try_pothos_paths() -> None:
+    # NE PAS prependre le dossier bin de PothosSDR au PATH global : cela laisserait
+    # uhd.dll / libusb-1.0.dll de PothosSDR entrer en conflit avec celles de l'Airspy
+    # (erreur "libusb_set_option introuvable dans uhd.dll" au lancement de l'exe).
+    # On se contente d'ajouter le dossier via add_dll_directory, et uniquement quand
+    # l'utilisateur demande explicitement la liste des recepteurs SoapySDR.
     for root in POTHOS_ROOTS:
         bin_dir = os.path.join(root, "bin")
         if not os.path.isdir(bin_dir):
             continue
-        if bin_dir.lower() not in os.environ.get("PATH", "").lower():
-            os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
         try:
             os.add_dll_directory(bin_dir)
         except Exception:
@@ -31,6 +107,7 @@ def _try_pothos_paths() -> None:
 
 
 def import_soapy():
+    """Importe SoapySDR (PothosSDR). A n'appeler qu'a la demande explicite de l'utilisateur."""
     _try_pothos_paths()
     try:
         import SoapySDR
@@ -38,8 +115,9 @@ def import_soapy():
         return SoapySDR
     except Exception as exc:
         raise RuntimeError(
-            "Module SoapySDR introuvable. Installez PothosSDR (https://downloads.pothosware.com/) "
-            "dans C:\\Program Files\\PothosSDR (son dossier bin doit etre dans le PATH), voir README.md."
+            "Module SoapySDR introuvable. Pour d'autres recepteurs que l'Airspy R2, installez "
+            "PothosSDR (https://downloads.pothosware.com/) dans C:\\Program Files\\PothosSDR, "
+            "voir README.md. L'Airspy R2, lui, marche sans PothosSDR (airspy.dll embarquee)."
         ) from exc
 
 
@@ -190,6 +268,104 @@ class SdrDevice:
                 self.dev.deactivateStream(self.stream)
                 self.dev.closeStream(self.stream)
                 self.stream = None
+        except Exception:
+            pass
+
+
+class AirspyDevice:
+    """Airspy R2 pilote en natif (radiolab.sources.airspy, airspy.dll embarquee), avec la
+    meme interface "pull" read(n) que SdrDevice / IqFileSource, pour le thread SdrWorker."""
+
+    kind = "airspy"
+
+    def __init__(self, dll_path=None):
+        import collections
+        import threading
+
+        from radiolab.sources.airspy import AirspySource
+
+        preload_airspy_deps()
+        self._src = AirspySource(dll_path)
+        self.driver = "airspy"
+        self.lo_offset = 0.0                       # SpyVerter : +120 MHz ajoutes a la frequence affichee
+        self.center_freq = 100_000_000.0
+        self.sample_rate = float(self._src.sample_rate or AIRSPY_RATES[0])
+        self._gain_mode = "linearity"
+        self._agc = False
+        self._buf = collections.deque()
+        self._cv = threading.Condition()
+        self._closed = False
+        self._src.start(self._on_block)
+
+    def _on_block(self, blk) -> None:
+        with self._cv:
+            self._buf.append(np.asarray(blk, dtype=np.complex64))
+            self._cv.notify_all()
+
+    def supported_sample_rates(self, presets) -> list:
+        rates = [float(r) for r in (getattr(self._src, "sample_rates", None) or AIRSPY_RATES)]
+        ok = [float(p) for p in presets if any(abs(float(p) - r) <= 1.0 for r in rates)]
+        return ok or [float(p) for p in presets]
+
+    def list_gain_elements(self) -> list:
+        return []
+
+    def gain_range(self) -> tuple:
+        return (0.0, 21.0)
+
+    def set_gain_fraction(self, frac: float) -> None:
+        self._src.set_gain(float(min(max(frac, 0.0), 1.0)) * 21.0, mode=self._gain_mode)
+
+    def set_gain(self, gain: float) -> None:
+        self.set_gain_fraction(float(gain) / 21.0)
+
+    def set_agc(self, on: bool) -> None:
+        self._agc = bool(on)                       # l'Airspy R2 n'a pas d'AGC materiel
+
+    def set_gain_mode(self, mode: str) -> bool:
+        if mode in ("linearity", "sensitivity"):
+            self._gain_mode = mode
+        return True
+
+    def set_bias_tee(self, on: bool) -> bool:
+        try:
+            self._src.set_bias_tee(bool(on))
+            return True
+        except Exception:
+            return False
+
+    def supports_bias_tee(self) -> bool:
+        return True
+
+    def setup(self, sample_rate: float, center_freq: float, gain=None) -> None:
+        self._src.set_sample_rate(float(sample_rate))
+        self.sample_rate = float(self._src.sample_rate)
+        self.set_center_freq(center_freq)
+        if gain is not None:
+            self.set_gain_fraction(gain)
+
+    def set_center_freq(self, freq: float) -> None:
+        self._src.set_center(float(freq) + self.lo_offset)
+        self.center_freq = float(freq)
+
+    def read(self, n: int) -> np.ndarray:
+        out = np.empty(0, dtype=np.complex64)
+        deadline = time.monotonic() + 2.0
+        with self._cv:
+            while len(out) < n and time.monotonic() < deadline and not self._closed:
+                if self._buf:
+                    blk = self._buf.popleft()
+                    out = blk if not len(out) else np.concatenate([out, blk])
+                else:
+                    self._cv.wait(0.05)
+        return out[:n]
+
+    def close(self) -> None:
+        with self._cv:
+            self._closed = True
+            self._cv.notify_all()
+        try:
+            self._src.close()
         except Exception:
             pass
 

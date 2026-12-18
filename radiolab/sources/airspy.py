@@ -25,20 +25,63 @@ class AirspyError(RuntimeError):
     pass
 
 
-def load_library(dll_path=None):
+AIRSPY_DEP_DLLS = ("libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll", "libwinpthread-1.dll")
+
+
+def _candidate_paths(dll_path=None):
+    """Chemins candidats pour airspy.dll : dossier de l'exe, _internal (PyInstaller),
+    dossier de python.exe, cwd, racine du depot, puis le nom nu (PATH)."""
     names = [dll_path] if dll_path else []
-    here = os.path.dirname(os.path.abspath(sys.argv[0] or "."))
     if sys.platform == "win32":
-        names += [os.path.join(here, "airspy.dll"), os.path.join(os.getcwd(), "airspy.dll"), "airspy.dll"]
+        dirs = []
+        meipass = getattr(sys, "_MEIPASS", None)              # PyInstaller : dossier _internal
+        if meipass:
+            dirs.append(meipass)
+        try:
+            dirs.append(os.path.dirname(os.path.abspath(sys.argv[0] or ".")))
+        except Exception:
+            pass
+        try:
+            dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
+        except Exception:
+            pass
+        dirs.append(os.getcwd())
+        dirs.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # racine du depot
+        for d in dirs:
+            names.append(os.path.join(d, "airspy.dll"))
+        names.append("airspy.dll")
     elif sys.platform == "darwin":
         names += ["libairspy.dylib", "/opt/homebrew/lib/libairspy.dylib", "/usr/local/lib/libairspy.dylib"]
     else:
         names += ["libairspy.so.0", "libairspy.so"]
+    return names
+
+
+def _preload_deps(dll_dir):
+    """Charge libusb-1.0.dll / pthread... par chemin absolu depuis dll_dir AVANT airspy.dll,
+    pour que ces DLL soient celles de l'application (et pas celles d'un PothosSDR du PATH,
+    qui provoqueraient 'libusb_set_option introuvable dans uhd.dll' au lancement de l'exe)."""
+    if sys.platform != "win32":
+        return
+    try:
+        os.add_dll_directory(dll_dir)
+    except Exception:
+        pass
+    for dep in AIRSPY_DEP_DLLS:
+        p = os.path.join(dll_dir, dep)
+        if os.path.isfile(p):
+            try:
+                ctypes.CDLL(p)
+            except OSError:
+                pass
+
+
+def load_library(dll_path=None):
     errors = []
-    for name in names:
+    for name in _candidate_paths(dll_path):
         try:
             if sys.platform == "win32" and os.path.isabs(name) and os.path.isfile(name):
-                os.add_dll_directory(os.path.dirname(name))       # pour trouver libusb et pthread à côté
+                _preload_deps(os.path.dirname(name))           # libusb et pthread a cote, par chemin absolu
             return ctypes.CDLL(name)
         except OSError as e:
             errors.append("%s : %s" % (name, e))
