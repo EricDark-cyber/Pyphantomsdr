@@ -98,7 +98,7 @@ class Receiver:
         self.raw_output = False            # FM étroite : sortie directe du discriminateur, pour décodeur externe
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
-        self.tetra_improved = False
+        self.tetra_improved = __import__("os").environ.get("TETRA_IMPROVED", "0") not in ("", "0", "false", "False")
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
