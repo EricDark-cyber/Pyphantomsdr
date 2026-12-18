@@ -10,9 +10,9 @@ import sys
 
 
 def main() -> int:
-    from radiolab.gui import main as radiolab_main
+    from pyphantom.gui import main as gui_main
 
-    return radiolab_main(sys.argv[1:])
+    return gui_main(sys.argv[1:])
 
 
 if __name__ == "__main__":
