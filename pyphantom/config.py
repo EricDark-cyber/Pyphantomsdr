@@ -28,6 +28,12 @@ DEFAULTS = {
     "dec_dcs": False,
     "dec_pocsag": False,
     "dec_notch50": False,
+    "tetra_enabled": False,
+    "tetra_version": 0,
+    "tetra_slot": 0,
+    "digi_enabled": False,
+    "digi_kind": 0,
+    "digi_center": 1500,
 }
 
 

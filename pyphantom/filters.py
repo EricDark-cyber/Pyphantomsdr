@@ -172,3 +172,15 @@ def exp_taps(tau_s, fs):
     n = np.arange(max(int(6 * tau_s * fs), 2))
     h = (1 - a) * a ** n
     return h / h.sum()
+
+
+TETRA_TARGET_FS = 250_000.0     # débit d'entrée du décodeur TETRA (sps = fs / 18000)
+
+
+def tetra_decim_for_fs(fs, target=TETRA_TARGET_FS):
+    """Facteur de décimation M pour amener le débit source vers ~target (le décodeur
+    TETRA a besoin d'au moins ~54 kHz de bande autour de la porteuse)."""
+    fs = float(fs)
+    if fs <= target * 1.2:
+        return 1
+    return max(1, int(round(fs / target)))

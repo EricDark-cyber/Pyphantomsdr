@@ -39,6 +39,24 @@ from .worker import SdrWorker
 
 SAMPLE_RATES = [250_000, 500_000, 1_000_000, 1_024_000, 1_800_000, 2_000_000, 2_048_000, 2_400_000, 2_500_000, 3_200_000, 10_000_000]
 
+# Décodeurs "digi" exposés dans la GUI (radiolab.dsp.hfdigi.make_decoder).
+# FT8/FT4 ont leur panneau dédié (avec réglage de l'offset) : ils ne sont pas repris ici.
+DIGI_ITEMS = [
+    ("RTTY 45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("PSK31", "PSK31"), ("PSK63", "PSK63"),
+    ("Morse (CW)", "CW"), ("Packet 300 (HF)", "PACKET300"), ("APRS 1200 (VHF)", "APRS1200"),
+    ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
+    ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
+    ("Golay (DCS)", "GOLAY"), ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
+    ("JS8Call", "JS8"), ("JT65", "JT65"), ("M17", "M17"), ("D-Star", "DSTAR"), ("DMR", "DMR"),
+    ("C4FM (Yaesu)", "C4FM"), ("Olivia", "OLIVIA"), ("Contestia", "CONTESTIA"),
+]
+# mode de réception conseillé par decodeur (comme radiolab.dsp.receiver)
+DIGI_MODE_HINT = {
+    "APRS1200": "NFM", "DMR": "NFM", "DSTAR": "NFM", "C4FM": "NFM", "AIS": "NFM", "SSTV": "NFM",
+    "ACARS": "AM", "HFDL": "USB", "CW": "CW",
+}
+DIGI_CENTER_DEFAULT = {"WSPR": 1500}
+
 
 class MainWindow(QMainWindow):
     def __init__(self, iq_file: str | None = None, iq_rate: float = 1e6, parent=None):
@@ -48,6 +66,7 @@ class MainWindow(QMainWindow):
         self.cfg = cfgmod.load()
         self.bookmarks = bm.load()
         self.source = None
+        self._refreshing = False
         self.iq_file = iq_file
         self.iq_rate = iq_rate
         self.iq_rec: IqRecorder | None = None
@@ -230,6 +249,64 @@ class MainWindow(QMainWindow):
         dec_dock.setWidget(dec_widget)
         self.addDockWidget(Qt.RightDockWidgetArea, dec_dock)
 
+        tetra_dock = QDockWidget("TETRA (pi/4-DQPSK, canal 25 kHz)", self)
+        tetra_widget = QWidget()
+        tv = QVBoxLayout(tetra_widget)
+        th = QHBoxLayout()
+        self.tetra_check = QCheckBox("Activer")
+        th.addWidget(self.tetra_check)
+        th.addWidget(QLabel("Version :"))
+        self.tetra_version_combo = QComboBox()
+        self.tetra_version_combo.addItems(["Standard", "Amélioré (expérimental)"])
+        th.addWidget(self.tetra_version_combo)
+        th.addWidget(QLabel("Timeslot :"))
+        self.tetra_slot_combo = QComboBox()
+        self.tetra_slot_combo.addItems(["Auto", "TS1", "TS2", "TS3", "TS4"])
+        th.addWidget(self.tetra_slot_combo)
+        tv.addLayout(th)
+        self.tetra_voice_check = QCheckBox("Voix ACELP (nécessite un décodeur externe type sdecoder)")
+        self.tetra_voice_check.setEnabled(False)
+        try:
+            from ..decoders.tetra_voice import TetraVoiceDecoder
+            self.tetra_voice_check.setEnabled(bool(TetraVoiceDecoder().available))
+        except Exception:
+            pass
+        tv.addWidget(self.tetra_voice_check)
+        self.tetra_status_label = QLabel("TETRA inactif — réglez la fréquence sur un canal TETRA (25 kHz)")
+        tv.addWidget(self.tetra_status_label)
+        self.tetra_list = QListWidget()
+        tv.addWidget(self.tetra_list)
+        self.btn_tetra_clear = QPushButton("Effacer")
+        tv.addWidget(self.btn_tetra_clear)
+        tetra_dock.setWidget(tetra_widget)
+        self.addDockWidget(Qt.RightDockWidgetArea, tetra_dock)
+
+        digi_dock = QDockWidget("Décodeurs numériques (digi, sur l'audio)", self)
+        digi_widget = QWidget()
+        dv2 = QVBoxLayout(digi_widget)
+        dh2 = QHBoxLayout()
+        self.digi_check = QCheckBox("Activer")
+        dh2.addWidget(self.digi_check)
+        dh2.addWidget(QLabel("Décodeur :"))
+        self.digi_kind_combo = QComboBox()
+        for label, kind in DIGI_ITEMS:
+            self.digi_kind_combo.addItem(label, kind)
+        dh2.addWidget(self.digi_kind_combo)
+        dh2.addWidget(QLabel("Centre (Hz) :"))
+        self.digi_center = QSpinBox()
+        self.digi_center.setRange(200, 3000)
+        self.digi_center.setSingleStep(50)
+        self.digi_center.setValue(1500)
+        dh2.addWidget(self.digi_center)
+        dv2.addLayout(dh2)
+        dv2.addWidget(QLabel("FT8 / FT4 : voir le panneau dédié « FT8 / FT4 » ci-dessus."))
+        self.digi_list = QListWidget()
+        dv2.addWidget(self.digi_list)
+        self.btn_digi_clear = QPushButton("Effacer")
+        dv2.addWidget(self.btn_digi_clear)
+        digi_dock.setWidget(digi_widget)
+        self.addDockWidget(Qt.RightDockWidgetArea, digi_dock)
+
     def _connect(self) -> None:
         self.btn_refresh.clicked.connect(lambda _checked=False: self._refresh_devices(include_soapy=True))
         self.btn_open_iq.clicked.connect(self._open_iq_file)
@@ -270,6 +347,17 @@ class MainWindow(QMainWindow):
         self.dec_pocsag_check.toggled.connect(self._on_dec_changed)
         self.dec_notch50_check.toggled.connect(self._on_dec_changed)
         self.btn_dec_clear.clicked.connect(self.dec_list.clear)
+        self.tetra_check.toggled.connect(self._on_tetra_toggled)
+        self.tetra_version_combo.currentTextChanged.connect(lambda _s: self._apply_tetra())
+        self.tetra_slot_combo.currentIndexChanged.connect(self._on_tetra_slot)
+        self.btn_tetra_clear.clicked.connect(self.tetra_list.clear)
+        self.worker.tetraReady.connect(self._on_tetra_msg)
+        self.worker.tetraStatus.connect(self.tetra_status_label.setText)
+        self.digi_check.toggled.connect(self._on_digi_toggled)
+        self.digi_kind_combo.currentIndexChanged.connect(self._on_digi_kind)
+        self.digi_center.valueChanged.connect(self._on_digi_center)
+        self.btn_digi_clear.clicked.connect(self.digi_list.clear)
+        self.worker.digiReady.connect(self._on_digi_msg)
 
     def _restore_state(self) -> None:
         c = self.cfg
@@ -302,6 +390,14 @@ class MainWindow(QMainWindow):
         self.dec_dcs_check.setChecked(bool(c.get("dec_dcs", False)))
         self.dec_pocsag_check.setChecked(bool(c.get("dec_pocsag", False)))
         self.dec_notch50_check.setChecked(bool(c.get("dec_notch50", False)))
+        self.tetra_check.setChecked(bool(c.get("tetra_enabled", False)))
+        self.tetra_version_combo.setCurrentIndex(int(c.get("tetra_version", 0)))
+        self.tetra_slot_combo.setCurrentIndex(int(c.get("tetra_slot", 0)))
+        self.digi_check.setChecked(bool(c.get("digi_enabled", False)))
+        didx = int(c.get("digi_kind", 0))
+        if 0 <= didx < self.digi_kind_combo.count():
+            self.digi_kind_combo.setCurrentIndex(didx)
+        self.digi_center.setValue(int(c.get("digi_center", 1500)))
         self.view.set_center(float(c["frequency_hz"]))
         self.view.set_zoom(float(c["zoom"]))
 
@@ -310,29 +406,37 @@ class MainWindow(QMainWindow):
         uhd.dll de PothosSDR peut entrer en conflit avec libusb-1.0.dll et faire planter
         PyPhantom.exe : 'libusb_set_option introuvable dans uhd.dll') : on propose d'abord
         l'Airspy R2 natif (airspy.dll embarquee), et SoapySDR seulement sur demande."""
-        self.device_combo.clear()
+        self._refreshing = True
+        self.device_combo.blockSignals(True)
         try:
-            if devmod.airspy_available():
-                self.device_combo.addItem("Airspy R2 (natif, airspy.dll)", {"driver": "airspy"})
-        except Exception:
-            pass
-        if include_soapy or os.environ.get("PYPHANTOM_SOAPY", "").lower() in ("1", "true", "yes", "on"):
+            self.device_combo.clear()
             try:
-                devs = devmod.list_devices()
-            except Exception as exc:
-                self.device_combo.addItem("(SoapySDR indisponible — voir README)", None)
-                self.statusBar().showMessage(str(exc))
-                devs = []
-            for d in devs:
-                self.device_combo.addItem(d["label"], d["args"])
-            if not devs:
-                self.device_combo.addItem("(aucun récepteur SoapySDR détecté)", None)
-        else:
-            self.device_combo.addItem("(Lister les récepteurs SoapySDR…)", {"driver": "__list_soapy__"})
-        if self.device_combo.count() == 0:
-            self.device_combo.addItem("(aucun récepteur détecté)", None)
+                if devmod.airspy_available():
+                    self.device_combo.addItem("Airspy R2 (natif, airspy.dll)", {"driver": "airspy"})
+            except Exception:
+                pass
+            if include_soapy or os.environ.get("PYPHANTOM_SOAPY", "").lower() in ("1", "true", "yes", "on"):
+                try:
+                    devs = devmod.list_devices()
+                except Exception as exc:
+                    self.device_combo.addItem("(SoapySDR indisponible — voir README)", None)
+                    self.statusBar().showMessage(str(exc))
+                    devs = []
+                for d in devs:
+                    self.device_combo.addItem(d["label"], d["args"])
+                if not devs:
+                    self.device_combo.addItem("(aucun récepteur SoapySDR détecté)", None)
+            else:
+                self.device_combo.addItem("(Lister les récepteurs SoapySDR…)", {"driver": "__list_soapy__"})
+            if self.device_combo.count() == 0:
+                self.device_combo.addItem("(aucun récepteur détecté)", None)
+        finally:
+            self.device_combo.blockSignals(False)
+            self._refreshing = False
 
     def _on_device_changed(self, _idx: int) -> None:
+        if getattr(self, "_refreshing", False):
+            return
         args = self.device_combo.currentData()
         if not args:
             return
@@ -427,6 +531,8 @@ class MainWindow(QMainWindow):
         self.worker.set_source(self.source, rate)
         self._apply_ft8()
         self._apply_decoders()
+        self._apply_tetra()
+        self._apply_digi()
         out_rate = int(round(self.worker.out_rate))
         if self.audio.rate != out_rate:
             vol, muted = self.audio.volume, self.audio.muted
@@ -558,6 +664,59 @@ class MainWindow(QMainWindow):
             names.add("notch50")
         self.worker.set_decoders(names)
 
+    def _apply_tetra(self) -> None:
+        self.worker.set_tetra(
+            self.tetra_check.isChecked(),
+            self.tetra_version_combo.currentText(),
+            self.tetra_slot_combo.currentIndex(),
+        )
+
+    def _on_tetra_toggled(self, on: bool) -> None:
+        self._apply_tetra()
+        self.statusBar().showMessage(
+            "Décodeur TETRA actif (flux I/Q décimé vers 250 kS/s)." if on else "Décodeur TETRA désactivé."
+        )
+
+    def _on_tetra_slot(self, idx: int) -> None:
+        self.worker.set_tetra_slot(idx)
+
+    def _on_tetra_msg(self, msg: str) -> None:
+        self.tetra_list.insertItem(0, QListWidgetItem(f"{datetime.now():%H:%M:%S}  {msg}"))
+        while self.tetra_list.count() > 200:
+            self.tetra_list.takeItem(self.tetra_list.count() - 1)
+        self.statusBar().showMessage(f"TETRA : {msg}")
+
+    def _apply_digi(self) -> None:
+        kind = self.digi_kind_combo.currentData() if self.digi_check.isChecked() else None
+        self.worker.set_digi(kind, float(self.digi_center.value()))
+
+    def _on_digi_toggled(self, on: bool) -> None:
+        self._apply_digi()
+        self.statusBar().showMessage("Décodeur numérique actif." if on else "Décodeur numérique désactivé.")
+
+    def _on_digi_kind(self, idx: int) -> None:
+        kind = self.digi_kind_combo.itemData(idx)
+        if not kind:
+            return
+        # centre par défaut : 1500 Hz pour WSPR, 1000 Hz sinon (comme RadioLab)
+        self.digi_center.blockSignals(True)
+        self.digi_center.setValue(DIGI_CENTER_DEFAULT.get(kind, 1000))
+        self.digi_center.blockSignals(False)
+        # mode de réception conseillé
+        hint = DIGI_MODE_HINT.get(kind, "USB")
+        if hint in MODES:
+            self.mode_combo.setCurrentText(hint)
+        self._apply_digi()
+
+    def _on_digi_center(self, v: int) -> None:
+        self.worker.set_digi_center(float(v))
+
+    def _on_digi_msg(self, msg: str) -> None:
+        self.digi_list.insertItem(0, QListWidgetItem(f"{datetime.now():%H:%M:%S}  {msg}"))
+        while self.digi_list.count() > 200:
+            self.digi_list.takeItem(self.digi_list.count() - 1)
+        self.statusBar().showMessage(msg)
+
     def _on_dec_changed(self, _on: bool) -> None:
         self._apply_decoders()
 
@@ -664,6 +823,12 @@ class MainWindow(QMainWindow):
                 "dec_dcs": self.dec_dcs_check.isChecked(),
                 "dec_pocsag": self.dec_pocsag_check.isChecked(),
                 "dec_notch50": self.dec_notch50_check.isChecked(),
+                "tetra_enabled": self.tetra_check.isChecked(),
+                "tetra_version": self.tetra_version_combo.currentIndex(),
+                "tetra_slot": self.tetra_slot_combo.currentIndex(),
+                "digi_enabled": self.digi_check.isChecked(),
+                "digi_kind": self.digi_kind_combo.currentIndex(),
+                "digi_center": self.digi_center.value(),
             }
         )
         cfgmod.save(self.cfg)
