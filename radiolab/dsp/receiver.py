@@ -98,6 +98,7 @@ class Receiver:
         self.raw_output = False            # FM étroite : sortie directe du discriminateur, pour décodeur externe
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
+        self.tetra_improved = False
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
@@ -169,6 +170,12 @@ class Receiver:
                 self.digi_reverse = bool(reverse)
             self._make_digi()
 
+    def set_tetra_improved(self, on):
+        """Choisit le decodeur TETRA 'ameliore' (tetra_improved) au lieu du normal."""
+        with self.lock:
+            self.tetra_improved = bool(on)
+            self._make_digi()
+
     def set_cw_options(self, wpm=None, threshold_db=None):
         """Décodeur CW : vitesse et seuil imposés, ou None pour les laisser automatiques."""
         with self.lock:
@@ -219,7 +226,11 @@ class Receiver:
         if self.digi_kind == "SSTV":                          # la SSTV existe aussi en FM (station spatiale, relais)
             wanted += ("NFM",)
         if self.mode == "TETRA":
-            self.digi = TetraDecoder(self.fs1, self.digi_text.append)
+            if getattr(self, "tetra_improved", False):
+                from .tetra_improved import TetraDecoder as ImprovedTetraDecoder
+                self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
+            else:
+                self.digi = TetraDecoder(self.fs1, self.digi_text.append)
         elif self.digi_kind and self.mode in wanted:
             # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse
             mark_high = (self.mode != "LSB") != self.digi_reverse

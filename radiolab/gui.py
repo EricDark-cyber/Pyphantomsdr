@@ -385,6 +385,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tetra_demod = QtWidgets.QCheckBox("Demodulator")
         self.tetra_demod.setChecked(True)
         head.addWidget(self.tetra_demod)
+        self.tetra_improved = QtWidgets.QCheckBox("Version amelioree (A/B)")
+        self.tetra_improved.setToolTip("Utilise radiolab.dsp.tetra_improved au lieu du decodeur TETRA normal")
+        self.tetra_improved.toggled.connect(self.on_tetra_improved)
+        head.addWidget(self.tetra_improved)
         head.addStretch()
         head.addWidget(QtWidgets.QLabel("Received"))
         tlay.addLayout(head)
@@ -2718,6 +2722,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if digi:
                 digi.set_timeslot(ts)
                 self.tetra_auto.setChecked(False)
+
+    def on_tetra_improved(self, on):
+        if self.ready() and hasattr(self.radio.rx, "set_tetra_improved"):
+            self.radio.rx.set_tetra_improved(on)
 
     def on_tetra_voice(self, *_):
         if self.ready() and hasattr(self.radio.rx, "tetra_voice"):

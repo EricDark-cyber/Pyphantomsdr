@@ -222,3 +222,12 @@ def test_training_sequences_are_en300392():
     assert TRAIN_NORMAL_1.tolist() == [1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0]
     assert TRAIN_NORMAL_2.tolist() == [0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1]
     assert TRAIN_SYNC.tolist() == [1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1]
+
+
+def test_receiver_can_switch_tetra_versions():
+    rx = Receiver(FS); rx.set_mode("TETRA")
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
+    rx.set_tetra_improved(True)
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra_improved"
+    rx.set_tetra_improved(False)
+    assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
