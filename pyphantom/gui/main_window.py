@@ -231,7 +231,7 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, dec_dock)
 
     def _connect(self) -> None:
-        self.btn_refresh.clicked.connect(self._refresh_devices)
+        self.btn_refresh.clicked.connect(lambda _checked=False: self._refresh_devices(include_soapy=True))
         self.btn_open_iq.clicked.connect(self._open_iq_file)
         self.btn_start.clicked.connect(self._toggle_start)
         self.device_combo.currentIndexChanged.connect(self._on_device_changed)
@@ -305,27 +305,47 @@ class MainWindow(QMainWindow):
         self.view.set_center(float(c["frequency_hz"]))
         self.view.set_zoom(float(c["zoom"]))
 
-    def _refresh_devices(self) -> None:
+    def _refresh_devices(self, include_soapy: bool = False) -> None:
+        """Liste les sources. Au demarrage on ne charge PAS SoapySDR/PothosSDR (charger
+        uhd.dll de PothosSDR peut entrer en conflit avec libusb-1.0.dll et faire planter
+        PyPhantom.exe : 'libusb_set_option introuvable dans uhd.dll') : on propose d'abord
+        l'Airspy R2 natif (airspy.dll embarquee), et SoapySDR seulement sur demande."""
         self.device_combo.clear()
         try:
-            devs = devmod.list_devices()
-        except Exception as exc:
-            self.device_combo.addItem("(SoapySDR indisponible — voir README)", None)
-            self.statusBar().showMessage(str(exc))
-            return
-        for d in devs:
-            self.device_combo.addItem(d["label"], d["args"])
-        if not devs:
+            if devmod.airspy_available():
+                self.device_combo.addItem("Airspy R2 (natif, airspy.dll)", {"driver": "airspy"})
+        except Exception:
+            pass
+        if include_soapy or os.environ.get("PYPHANTOM_SOAPY", "").lower() in ("1", "true", "yes", "on"):
+            try:
+                devs = devmod.list_devices()
+            except Exception as exc:
+                self.device_combo.addItem("(SoapySDR indisponible — voir README)", None)
+                self.statusBar().showMessage(str(exc))
+                devs = []
+            for d in devs:
+                self.device_combo.addItem(d["label"], d["args"])
+            if not devs:
+                self.device_combo.addItem("(aucun récepteur SoapySDR détecté)", None)
+        else:
+            self.device_combo.addItem("(Lister les récepteurs SoapySDR…)", {"driver": "__list_soapy__"})
+        if self.device_combo.count() == 0:
             self.device_combo.addItem("(aucun récepteur détecté)", None)
 
     def _on_device_changed(self, _idx: int) -> None:
         args = self.device_combo.currentData()
         if not args:
             return
+        if args.get("driver") == "__list_soapy__":
+            self._refresh_devices(include_soapy=True)
+            return
         try:
-            probe = devmod.SdrDevice(args)
-            rates = probe.supported_sample_rates(SAMPLE_RATES)
-            probe.close()
+            if args.get("driver") == "airspy":
+                rates = [float(r) for r in SAMPLE_RATES if r in devmod.AIRSPY_RATES] or [float(r) for r in devmod.AIRSPY_RATES]
+            else:
+                probe = devmod.SdrDevice(args)
+                rates = probe.supported_sample_rates(SAMPLE_RATES)
+                probe.close()
         except Exception:
             return
         current = float(self.rate_combo.currentData() or 0)
@@ -378,7 +398,13 @@ class MainWindow(QMainWindow):
                 args = self.device_combo.currentData()
                 if args is None:
                     raise RuntimeError("Aucun récepteur sélectionné. Branchez un dongle ou choisissez un fichier IQ.")
-                self.source = devmod.SdrDevice(args)
+                if args.get("driver") == "__list_soapy__":
+                    self._refresh_devices(include_soapy=True)
+                    raise RuntimeError("Choisissez une source dans la liste (Lister pour les récepteurs SoapySDR).")
+                if args.get("driver") == "airspy":
+                    self.source = devmod.AirspyDevice()          # natif airspy.dll, sans PothosSDR
+                else:
+                    self.source = devmod.SdrDevice(args)
                 self.source.lo_offset = 120_000_000.0 if self.spyverter_check.isChecked() else 0.0
                 gm = self.gain_mode_combo.currentText()
                 if gm == "Linéarité":

@@ -154,6 +154,15 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   activés en même temps (NR spectrale + LMS + Kalman + NeuralNR).
 - **.cf32 illisible** : indiquez le débit à l'ouverture (`--rate` ou boîte de dialogue).
 - **Fabriquer un .exe** : `fabriquer_exe.bat` (voir PyPhantom.spec) produit `dist\PyPhantom\`.
+- **Au lancement de `PyPhantom.exe`, erreur \u00ab Point d'entr\u00e9e introuvable : libusb_set_option
+  dans `C:\Program Files\PothosSDR\bin\uhd.dll` \u00bb** : PothosSDR est install\u00e9 et son dossier `bin`
+  est dans le PATH ; en important SoapySDR au d\u00e9marrage, l'ancien PyPhantom chargeait `uhd.dll`,
+  qui entre en conflit avec `libusb-1.0.dll`. **PyPhantom n'a plus besoin de PothosSDR pour
+  l'Airspy R2** : depuis cette version, SoapySDR n'est charg\u00e9 que si vous cliquez sur
+  *Lister* (les r\u00e9cepteurs SoapySDR), et les DLL `libusb-1.0.dll` / `pthreadVC2.dll` de
+  l'application sont charg\u00e9es en premier, par chemin absolu. Si l'erreur persiste avec un
+  ancien exe, retirez `C:\Program Files\PothosSDR\bin` du PATH syst\u00e8me du PC cible et
+  recopiez tout le dossier `dist\PyPhantom\` (l'exe + `_internal` + les DLL Airspy).
 
 ## Décodage FT8 / FT4 (intégré)
 
