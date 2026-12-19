@@ -191,6 +191,7 @@ def test_repeated_frame_is_emitted_again() -> None:
         FS = old_fs
 
 
+
 def test_multi_station_same_slot() -> None:
     """Trois stations FT8 simultanées (même tranche, 600/1500/2400 Hz) à -15 dB : les trois
     messages doivent être décodés (passes de désoustraction), et le compteur d'analyses
@@ -226,6 +227,29 @@ def test_multi_station_same_slot() -> None:
     print(f"multi-stations ok : {sorted(texts)}")
 
 
+def test_weak_signal_minus20db() -> None:
+    """Signal à -20 dB (réglage LLR 5.66 + 100 itérations, mesuré sur WAV réel) : toujours décodé."""
+    from radiolab.dsp import ft8 as new_ft8
+    fs = 12_500
+    m77 = pack_standard("CQ", "F1ABC", grid="JN18")
+    sig = new_ft8.synth(new_ft8.encode_tones(m77), fs, 1500.0, mode="FT8", gfsk=True)
+    rng = np.random.default_rng(11)
+    sig_p = float(np.mean(sig ** 2))
+    noise_p = sig_p / (10 ** (-20 / 10)) * (2500.0 / (fs / 2))
+    frame = (sig + np.sqrt(noise_p / 2) * rng.standard_normal(len(sig))).astype(np.float32)
+    stream = np.concatenate([np.zeros(int(fs)), frame, np.zeros(int(fs * 6))]).astype(np.float32)
+    dec = FT8Decoder(fs, emit=None, mode="FT8", center=1500.0)
+    step = int(fs * 0.025)
+    for i in range(0, len(stream), step):
+        dec.process(stream[i:i + step])
+        if (i // step) % 20 == 19:
+            dec.try_decode()
+    dec.flush()
+    texts = {d[0] for d in dec.decodes}
+    assert any("CQ F1ABC JN18" in t for t in texts), texts
+    print(f"signal -20 dB ok : {sorted(texts)}")
+
+
 if __name__ == "__main__":
     test_crc_vector()
     test_unpack_pack()
@@ -233,4 +257,5 @@ if __name__ == "__main__":
     test_audio_roundtrip()
     test_repeated_frame_is_emitted_again()
     test_multi_station_same_slot()
+    test_weak_signal_minus20db()
     print("Tous les tests FT8 passent.")
