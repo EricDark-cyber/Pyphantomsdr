@@ -6,6 +6,9 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QGraphicsSceneWheelEvent
 
+from radiolab.bandplan import bands_in_range, COLORS
+from .themes import THEMES, theme_names, theme_lut
+
 WF_ROWS = 400
 WF_COLS = 1024
 DB_FLOOR = -120.0
@@ -35,6 +38,10 @@ class SpectrumWaterfall(pg.GraphicsLayoutWidget):
         self.fs = 1e6
         self.span = 1e6
         self.zoom = 1.0
+        self.theme_name = "Default"
+        self.bandplan_visible = False
+        self._bp_items = []
+        self._bp_key = None
         scene = self.spec_plot.scene()
         scene.sigMouseClicked.connect(self._on_click)
         scene.installEventFilter(self)
@@ -74,6 +81,54 @@ class SpectrumWaterfall(pg.GraphicsLayoutWidget):
         self.spec_plot.setXRange(lo, hi, padding=0)
         if self.wf_img.image is not None:
             self.wf_img.setRect(lo, WF_ROWS, self.span, -WF_ROWS)
+        self._draw_bandplan(lo, hi)
+
+    # ---------------------------------------------------------- thèmes (profils OpenWebRX)
+    def set_theme(self, name: str) -> None:
+        if name not in THEMES:
+            name = "Default"
+        self.theme_name = name
+        t = THEMES[name]
+        try:
+            self.setBackground(t["bg"])
+            self.spec_curve.setPen(pg.mkPen(t["pen"], width=1))
+            self.wf_img.setLookupTable(theme_lut(name))
+        except Exception:
+            pass
+
+    # ------------------------------------------------- ruban de plan de bandes (OpenWebRX)
+    def set_bandplan_visible(self, on: bool) -> None:
+        self.bandplan_visible = bool(on)
+        self._bp_key = None                      # force le redessin
+        lo = self.center - self.span / 2.0
+        hi = self.center + self.span / 2.0
+        self._draw_bandplan(lo, hi)
+
+    def _draw_bandplan(self, lo: float, hi: float) -> None:
+        key = (round(lo / 1000.0), round(hi / 1000.0))
+        if key == self._bp_key:
+            return
+        self._bp_key = key
+        for it in self._bp_items:
+            try:
+                self.spec_plot.removeItem(it)
+            except Exception:
+                pass
+        self._bp_items = []
+        if not self.bandplan_visible:
+            return
+        for blo, bhi, name, fam in bands_in_range(lo, hi):
+            r, g, b = COLORS.get(fam, (160, 160, 160))
+            try:
+                region = pg.LinearRegionItem([max(blo, lo), min(bhi, hi)], movable=False,
+                                             brush=pg.mkBrush(r, g, b, 35))
+                self.spec_plot.addItem(region)
+                label = pg.TextItem(name, color=(r, g, b), anchor=(0.5, 1.0))
+                label.setPos((blo + bhi) / 2.0, DB_CEIL - 1.0)
+                self.spec_plot.addItem(label)
+                self._bp_items += [region, label]
+            except Exception:
+                pass
 
     def set_center(self, center: float) -> None:
         self.center = float(center)

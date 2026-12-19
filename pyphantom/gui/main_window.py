@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -34,8 +34,10 @@ from .. import device as devmod
 from ..audio import AudioSink
 from ..dsp import MODES, MODE_BW, s_unit_str
 from ..recorder import AudioRecorder, IqRecorder
+from .themes import theme_names
 from .widgets import SpectrumWaterfall
 from .worker import SdrWorker
+from radiolab.scanner import Scanner
 
 SAMPLE_RATES = [250_000, 500_000, 1_000_000, 1_024_000, 1_800_000, 2_000_000, 2_048_000, 2_400_000, 2_500_000, 3_200_000, 10_000_000]
 
@@ -58,6 +60,42 @@ DIGI_MODE_HINT = {
 DIGI_CENTER_DEFAULT = {"WSPR": 1500}
 
 
+class _ScanRx:
+    """Vue 'rx' du scanner : niveau S-mètre alimenté par le signal smeterReady."""
+    def __init__(self, win):
+        self.win = win
+        self.level_db = -200.0
+
+    @property
+    def mode(self):
+        return self.win.mode_combo.currentText()
+
+
+class _ScanRadio:
+    """Adaptateur 'radio' pour radiolab.scanner.Scanner, piloté par la fenêtre
+    (accord via freq_spin, mode via mode_combo, niveau via _on_smeter)."""
+    def __init__(self, win):
+        self.win = win
+        self.rx = _ScanRx(win)
+
+    @property
+    def center_hz(self):
+        return float(self.win.freq_spin.value() * 1e6)
+
+    def tune(self, hz):
+        hz = float(hz)
+        self.win.freq_spin.blockSignals(True)
+        self.win.freq_spin.setValue(hz / 1e6)
+        self.win.freq_spin.blockSignals(False)
+        self.win.view.set_center(hz)
+        if self.win.source is not None:
+            self.win.source.set_center_freq(hz)
+
+    def set_mode(self, mode):
+        if mode in MODES:
+            self.win.mode_combo.setCurrentText(mode)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, iq_file: str | None = None, iq_rate: float = 1e6, parent=None):
         super().__init__(parent)
@@ -72,6 +110,11 @@ class MainWindow(QMainWindow):
         self.iq_rec: IqRecorder | None = None
         self.wav_rec: AudioRecorder | None = None
         self.worker = SdrWorker()
+        self._scan_radio = _ScanRadio(self)
+        self.scanner = Scanner(self._scan_radio)
+        self._scan_timer = QTimer(self)
+        self._scan_timer.setInterval(50)
+        self._scan_timer.timeout.connect(self._scan_tick)
         self.worker.audio_rate = int(self.cfg["audio_rate"])
         self.worker.calibration_db = float(self.cfg["calibration_db"])
         self.audio = AudioSink(int(self.cfg["audio_rate"]), float(self.cfg["volume"]), bool(self.cfg["muted"]))
@@ -181,6 +224,12 @@ class MainWindow(QMainWindow):
         self.btn_rec_wav = QPushButton("● Rec audio")
         self.btn_rec_wav.setCheckable(True)
         grid.addWidget(self.btn_rec_wav, row, 7)
+        self.bandplan_check = QCheckBox("Bandplan")
+        grid.addWidget(self.bandplan_check, row, 0)
+        grid.addWidget(QLabel("Thème :"), row, 1)
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(theme_names())
+        grid.addWidget(self.theme_combo, row, 2)
         row += 1
 
         grid.addWidget(QLabel("Calibration (dB) :"), row, 0)
@@ -203,6 +252,15 @@ class MainWindow(QMainWindow):
         dh.addWidget(self.btn_bm_add)
         dh.addWidget(self.btn_bm_del)
         dv.addLayout(dh)
+        sh = QHBoxLayout()
+        self.scan_check = QCheckBox("Scan favoris")
+        sh.addWidget(self.scan_check)
+        sh.addWidget(QLabel("seuil (dB) :"))
+        self.scan_thr = QSpinBox()
+        self.scan_thr.setRange(-140, -20)
+        self.scan_thr.setValue(-80)
+        sh.addWidget(self.scan_thr)
+        dv.addLayout(sh)
         dock.setWidget(dock_widget)
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
         self._reload_bookmarks()
@@ -358,6 +416,10 @@ class MainWindow(QMainWindow):
         self.digi_center.valueChanged.connect(self._on_digi_center)
         self.btn_digi_clear.clicked.connect(self.digi_list.clear)
         self.worker.digiReady.connect(self._on_digi_msg)
+        self.scan_check.toggled.connect(self._on_scan_toggled)
+        self.bandplan_check.toggled.connect(lambda on: self.view.set_bandplan_visible(on))
+        self.theme_combo.currentTextChanged.connect(self.view.set_theme)
+        self._setup_shortcuts()
 
     def _restore_state(self) -> None:
         c = self.cfg
@@ -398,6 +460,11 @@ class MainWindow(QMainWindow):
         if 0 <= didx < self.digi_kind_combo.count():
             self.digi_kind_combo.setCurrentIndex(didx)
         self.digi_center.setValue(int(c.get("digi_center", 1500)))
+        self.bandplan_check.setChecked(bool(c.get("bandplan", False)))
+        tname = str(c.get("theme", "Default"))
+        tidx = self.theme_combo.findText(tname)
+        self.theme_combo.setCurrentIndex(tidx if tidx >= 0 else 0)
+        self.scan_thr.setValue(int(c.get("scan_threshold_db", -80)))
         self.view.set_center(float(c["frequency_hz"]))
         self.view.set_zoom(float(c["zoom"]))
 
@@ -552,6 +619,10 @@ class MainWindow(QMainWindow):
     def _stop(self) -> None:
         self.worker.stop()
         self.worker.wait(2000)
+        if self.scanner.active:
+            self.scanner.stop()
+            self._scan_timer.stop()
+            self.scan_check.setChecked(False)
         if self.source is not None:
             self.source.close()
             self.source = None
@@ -626,6 +697,75 @@ class MainWindow(QMainWindow):
         v = int(np.clip(dbm, -140, -20))
         self.smeter_bar.setValue(v)
         self.smeter_label.setText(f"{s_unit_str(dbm, self.freq_spin.value())}  ({dbm:.0f} dBm)")
+        self._scan_radio.rx.level_db = float(dbm)
+
+    # ---------------------------------------------------------- scanner des favoris
+    def _on_scan_toggled(self, on: bool) -> None:
+        if on:
+            channels = [(float(b["frequency"]), b.get("mode")) for b in self.bookmarks]
+            if not channels:
+                QMessageBox.information(self, "Scan", "Ajoutez d'abord des favoris (fréquences) à parcourir.")
+                self.scan_check.setChecked(False)
+                return
+            self.scanner.dwell, self.scanner.hang = 0.4, 3.0
+            self.scanner.start(channels, float(self.scan_thr.value()))
+            self._scan_timer.start()
+            self.statusBar().showMessage(f"Scan de {len(channels)} favoris (seuil {self.scan_thr.value()} dB)…")
+        else:
+            self.scanner.stop()
+            self._scan_timer.stop()
+            self.statusBar().showMessage("Scan arrêté.")
+
+    def _scan_tick(self) -> None:
+        if not self.scanner.active:
+            return
+        self.scanner.tick()
+        hz, _mode = self.scanner.channels[self.scanner.index]
+        self.statusBar().showMessage(
+            f"Scan {self.scanner.index + 1}/{len(self.scanner.channels)} : {hz/1e6:.6f} MHz"
+            + (" — SIGNAL !" if self.scanner.holding else "")
+        )
+
+    # --------------------------------------------------- raccourcis clavier (style OpenWebRX)
+    def _setup_shortcuts(self) -> None:
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self._shortcuts = []
+
+        def add(key, fn):
+            s = QShortcut(QKeySequence(key), self)
+            s.activated.connect(fn)
+            self._shortcuts.append(s)
+
+        add("F1", self._show_help)
+        add("Left", lambda: self._nudge(-1))
+        add("Right", lambda: self._nudge(1))
+        add("+", lambda: self.zoom_slider.setValue(self.zoom_slider.value() + 1))
+        add("-", lambda: self.zoom_slider.setValue(self.zoom_slider.value() - 1))
+        add("M", lambda: self.mute_check.setChecked(not self.mute_check.isChecked()))
+        add("B", lambda: self.bandplan_check.setChecked(not self.bandplan_check.isChecked()))
+        add("Space", self._space_toggle)
+
+    def _nudge(self, direction: int) -> None:
+        step = max(1e3, self.view.span / 100.0)
+        self.freq_spin.setValue(self.freq_spin.value() + direction * step / 1e6)
+
+    def _space_toggle(self) -> None:
+        self.btn_start.setChecked(not self.btn_start.isChecked())
+        self._toggle_start()
+
+    def _show_help(self) -> None:
+        QMessageBox.information(
+            self,
+            "Raccourcis clavier",
+            "F1 : cette aide\n"
+            "← / → : accorder de ±(span/100, min 1 kHz)\n"
+            "+ / - : zoom waterfall\n"
+            "M : muet on/off\n"
+            "B : ruban de plan de bandes on/off\n"
+            "Espace : START / STOP\n"
+            "Clic sur le spectre : accorder à cette fréquence\n"
+            "Molette sur le spectre : zoom autour du pointeur",
+        )
 
     def _apply_ft8(self) -> None:
         self.worker.set_ft8(
@@ -829,6 +969,9 @@ class MainWindow(QMainWindow):
                 "digi_enabled": self.digi_check.isChecked(),
                 "digi_kind": self.digi_kind_combo.currentIndex(),
                 "digi_center": self.digi_center.value(),
+                "bandplan": self.bandplan_check.isChecked(),
+                "theme": self.theme_combo.currentText(),
+                "scan_threshold_db": self.scan_thr.value(),
             }
         )
         cfgmod.save(self.cfg)

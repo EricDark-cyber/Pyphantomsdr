@@ -223,6 +223,7 @@ def install():
     pyside.QtWidgets, pyside.QtCore, pyside.QtGui = qtw_mod, qtc_mod, qtg_mod
     sys.modules["PySide6.QtGui"] = qtg_mod
     pg = types.ModuleType("pyqtgraph")
+    pg.GraphicsLayoutWidget = PlotWidget          # vraie classe de base pour les widgets waterfall
     pg.__getattr__ = lambda name: PlotWidget if name == "PlotWidget" else Any()
     sys.modules.update({"PySide6": pyside, "PySide6.QtWidgets": qtw_mod, "PySide6.QtCore": qtc_mod, "pyqtgraph": pg})
     return FileDialog, MessageBox
