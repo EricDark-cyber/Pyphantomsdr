@@ -32,3 +32,11 @@ def test_pyinstaller_hiddenimports_cover_radiolab_gui():
     spec = _read("PyPhantom.spec")
     for mod in ("radiolab.gui", "radiolab.widgets", "radiolab.radio", "radiolab.sources.airspy"):
         assert mod in spec, mod
+
+
+def test_pyphantom_bat_launcher():
+    bat = _read("PyPhantom.bat")
+    assert "%~dp0" in bat                      # se lance depuis n'importe quel dossier
+    assert "-m pyphantom" in bat
+    assert ".venv\\Scripts\\python.exe" in bat  # venv pris en charge
+    assert "%*" in bat                          # arguments passes through (--ui, --iq...)
