@@ -75,3 +75,61 @@ def test_tools_and_packaging_wiring():
     assert "wmbusmeters.exe" in build and "GPL" in build           # embarquement optionnel, averti
     wmbus_src = open(os.path.join(REPO, "radiolab", "wmbus.py"), encoding="utf-8").read()
     assert "def find_wmbusmeters" in wmbus_src and "tools" in wmbus_src
+
+
+# ------------------------------------------- appel automatique (colonne Index)
+def _diehl_frame():
+    """Trame CI 0xA2 (PRIOS) de MON compteur fictif : PyPhantom ne la décode pas, wmbusmeters si."""
+    from radiolab.dsp import wmbus as wdsp
+    mine = meters.Meter("K24MB 004711")
+    return mine, wdsp.build_frame("SAP", mine.address, b"\xA2" + bytes(range(14)))
+
+
+def _msg(frame):
+    return {"frame": frame, "crc_ok": True, "time_s": 1.0, "mode": "T1", "format": "A",
+            "level_db": -40.0, "snr_db": 25.0, "offset_hz": 0.0, "chip_rate": 32768.0}
+
+
+def test_autocall_fires_when_binary_autodetected(monkeypatch):
+    """Champ « wmbusmeters » vide + binaire détecté -> appel auto : c'est lui qui remplira la colonne Index."""
+    mine, frame = _diehl_frame()
+    monkeypatch.setattr(meters, "find_wmbusmeters", lambda program="": "/opt/wmbusmeters/wmbusmeters")
+    asked = []
+    monkeypatch.setattr(meters.MeterReader, "_ask", lambda self, r: asked.append(r["hex"]))
+    reader = meters.MeterReader(2_500_000, 868_950_000, mine, program="", live=False)
+    reader._on_frame(_msg(frame))
+    (r,) = reader.take()
+    assert r["content"] == "propriétaire" and r["index_m3"] is None and r["source"] == ""
+    assert "PRIOS" in r["note"] and "aucune clé par défaut" in r["note"]
+    assert asked == [frame.hex().upper()]                       # wmbusmeters appelé malgré le champ vide
+    assert r["command"].startswith("/opt/wmbusmeters/wmbusmeters --format=json")
+
+
+def test_no_autocall_when_no_binary(monkeypatch):
+    """Rien de détecté -> aucun appel ; la commande affichée reste générique (et l'index reste « — »)."""
+    mine, frame = _diehl_frame()
+    monkeypatch.setattr(meters, "find_wmbusmeters", lambda program="": "")
+    asked = []
+    monkeypatch.setattr(meters.MeterReader, "_ask", lambda self, r: asked.append(r["hex"]))
+    reader = meters.MeterReader(2_500_000, 868_950_000, mine, program="", live=False)
+    reader._on_frame(_msg(frame))
+    (r,) = reader.take()
+    assert asked == [] and r["command"].startswith("wmbusmeters --format=json")
+
+
+def test_no_autocall_when_index_already_known(monkeypatch):
+    """Trame en clair avec index lu ici : wmbusmeters inutile, pas appelé."""
+    monkeypatch.setattr(meters, "find_wmbusmeters", lambda program="": "/opt/wmbusmeters/wmbusmeters")
+    asked = []
+    monkeypatch.setattr(meters.MeterReader, "_ask", lambda self, r: asked.append(r["hex"]))
+    reader = meters.MeterReader(2_500_000, 868_950_000, meters.Meter("12345678"), program="", live=False)
+    reader._on_frame(_msg(bytes.fromhex(CLEAR)))
+    (r,) = reader.take()
+    assert r["index_m3"] == pytest.approx(64.123) and r["source"] == "RadioLab"
+    assert asked == [] and r["command"].startswith("/opt/wmbusmeters/wmbusmeters --format=json")
+
+
+def test_gui_explains_empty_index_when_no_wmbusmeters():
+    gui = open(os.path.join(REPO, "radiolab", "gui.py"), encoding="utf-8").read()
+    assert "NON détecté" in gui and "index « — »" in gui           # le statut dit pourquoi l'index reste vide
+    assert "PRIOS" in gui                                          # l'état de la ligne mentionne le format Diehl
