@@ -71,6 +71,8 @@ pyphantom/
    python -m pyphantom
    ```
    Cliquez sur **▶ Airspy**, cochez **SpyVerter** (+120 MHz) et **Bias-tee** si besoin.
+   L'interface lancée par défaut est **celle de RadioLab 0.15** (`radiolab/gui.py`) ;
+   pour l'interface PyPhantom moderne (thème façon OpenWebRX) : `python -m pyphantom --ui pyphantom`.
 
 ## Airspy R2 + Spyverter (HF 0–60 MHz)
 
@@ -283,13 +285,15 @@ avec `rtl_wmbus`, RadioLab retrouve toutes les trames que celui-ci décode. Non 
 S1 (868,3 MHz). Écouter des émissions qui ne vous sont pas destinées peut être interdit : cette
 section est faite pour son compteur, et lui seul.
 
-## Interface façon OpenWebRX
+## Interface façon OpenWebRX (option `--ui pyphantom`)
 
-L'interface bureau a été restylée dans l'esprit d'**OpenWebRX** (sans reprendre son code
-web) : thème sombre appliqué globalement (QSS dans `pyphantom/gui/style.py`), **barre de
-contrôle en haut** avec titre + **fréquence en grand afficheur LCD** (synchronisé), grande
-**waterfall + spectre au centre**, **panneaux latéraux à onglets** à droite (Favoris,
-FT8/FT4, Décodeurs, TETRA, Numérique) et **S-mètre dans la barre de statut en bas**.
+Par défaut, PyPhantom lance l'**interface de RadioLab 0.15** (`radiolab/gui.py`, celle du
+dépôt RadioLab). L'interface « moderne » façon OpenWebRX reste disponible :
+`python -m pyphantom --ui pyphantom` — thème sombre global (QSS dans
+`pyphantom/gui/style.py`), **barre de contrôle en haut** avec titre + **fréquence en grand
+afficheur LCD**, grande **waterfall + spectre au centre**, **panneaux latéraux à onglets**
+à droite (Favoris, FT8/FT4, Décodeurs, TETRA, Numérique) et **S-mètre dans la barre de
+statut en bas**.
 
 ## Fonctions inspirées d'OpenWebRX
 
