@@ -446,7 +446,7 @@ class FT8Decoder:
                 info.append(r)
         if not metrics:
             return []
-        ok, bits = self.ldpc.decode(np.array(metrics))
+        ok, bits = self.ldpc.decode(np.array(metrics), iters=100)   # 100 tours : mesuré sur WAV réel, +6 décodages vs 30
         out = []
         for k in np.flatnonzero(ok):
             b = bits[k]
@@ -553,7 +553,10 @@ class FT8Decoder:
             bm = np.stack([m[:, s].max(axis=1) - m[:, ~s].max(axis=1) for s in self.bit_sets], axis=1).ravel()
             sd = bm.std()
             if sd > 0:
-                out.append(2.83 * bm / sd)
+                # échelle 5.66 (et non 2.83) : mesuré sur un vrai WAV de réception 7,074 MHz
+                # (75 s, 19/12/2026) comparé à WSJT-X : 75/193 signaux communs contre 69/193
+                # à 2.83 — les signaux réels (évanouissement, dérive) demandent des LLR plus nets.
+                out.append(5.66 * bm / sd)
         return out
 
     def _tones_of(self, bits):
