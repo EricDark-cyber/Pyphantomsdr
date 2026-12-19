@@ -38,10 +38,35 @@ MODES = {
     "DSB": (-3000.0, 3000.0, 300.0),   # double bande latérale : les deux côtés de la porteuse
     "RAW": (-5000.0, 5000.0, 500.0),   # I/Q brut : I sur la voie gauche, Q sur la voie droite
     "TETRA": (-12500.0, 12500.0, 0.0), # analyse d'un canal TETRA de 25 kHz (pas de son)
+    "VDL2": (-12500.0, 12500.0, 0.0),  # VDL2 aviation (136,975 MHz), canal 25 kHz, pas de son
+    "LORA": (-62500.0, 62500.0, 0.0),  # LoRa 868/433 MHz, canal 125 kHz, pas de son
+    "ADSB978": (-500000.0, 500000.0, 0.0),  # ADS-B UAT 978 MHz, canal ~1 MHz, pas de son
     "NFM": (-6000.0, 6000.0, 1500.0),
     "WFM": (-90000.0, 90000.0, 0.0),
 }
 CW_PITCH = 700.0
+
+# modes "analyse I/Q seule" : le flux complexe apres DDC va au decodeur, pas de son
+IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "ADSB978")
+
+
+def _list_emit(dec, emit):
+    """Adapte un decodeur qui RETOURNE une liste de messages (dicts) en decodeur a
+    callback emit(str), comme ceux de hfdigi._audio_decoder."""
+    import json
+    orig = dec.process
+
+    def process(x):
+        try:
+            r = orig(x)
+        except Exception:
+            return
+        if r:
+            for m in r:
+                emit(json.dumps(m, ensure_ascii=False) if isinstance(m, dict) else str(m))
+
+    dec.process = process
+    return dec
 
 
 class AGC:
@@ -118,8 +143,8 @@ class Receiver:
                 raise ValueError("mode inconnu : %s" % mode)
             if mode == "WFM" and self.fs_in < 200e3:
                 raise ValueError("la FM large demande au moins 200 kHz de bande")
-            if mode == "TETRA" and self.fs_in < 54e3:
-                raise ValueError("l'analyse TETRA demande au moins 54 kHz de bande")
+            if mode in IQ_ANALYSIS_MODES and self.fs_in < 54e3:
+                raise ValueError("l'analyse %s demande au moins 54 kHz de bande" % mode)
             self.mode = mode
             if reset_filter:
                 self.lo, self.hi = MODES[mode][:2]
@@ -227,16 +252,23 @@ class Receiver:
             wanted = ("USB",)
         if self.digi_kind == "SSTV":                          # la SSTV existe aussi en FM (station spatiale, relais)
             wanted += ("NFM",)
-        if self.mode == "TETRA":
-            if getattr(self, "tetra_improved", False):
-                from .tetra_improved import TetraDecoder as ImprovedTetraDecoder
-                self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
+        if self.mode in IQ_ANALYSIS_MODES:
+            if self.mode == "TETRA":
+                if getattr(self, "tetra_improved", False):
+                    from .tetra_improved import TetraDecoder as ImprovedTetraDecoder
+                    self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
+                else:
+                    self.digi = TetraDecoder(self.fs1, self.digi_text.append)
             else:
-                self.digi = TetraDecoder(self.fs1, self.digi_text.append)
+                import importlib
+                cls = {"VDL2": ("vdl2", "VDL2Decoder"), "LORA": ("lora_decoder", "LoRaDecoder"),
+                       "ADSB978": ("adsb978", "ADSB978Decoder")}[self.mode]
+                dec_cls = getattr(importlib.import_module("." + cls[0], __package__), cls[1])
+                self.digi = _list_emit(dec_cls(self.fs1), self.digi_text.append)
         elif self.digi_kind and self.mode in wanted:
             # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse
             mark_high = (self.mode != "LSB") != self.digi_reverse
-            fs = self.fs1 if self.digi_kind == "AIS" else self.fs2      # AIS : 9600 bits/s, avant réduction de débit
+            fs = self.fs1 if self.digi_kind in ("AIS", "SUBGHZ") else self.fs2   # AIS/SUBGHZ : avant réduction de débit
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),
                                      self.digi_text.append, mark_high)
             if self.digi is not None and self.digi_kind == "CW":
@@ -286,7 +318,7 @@ class Receiver:
     # -------------------------------------------------------- construction
     def _build(self):
         wide = self.mode == "WFM"
-        tetra = self.mode == "TETRA"
+        tetra = self.mode in IQ_ANALYSIS_MODES      # tout mode d'analyse I/Q seule
         target = 250e3 if wide else (90e3 if tetra else 50e3)
         self.M1 = max(int(self.fs_in // target), 1)
         self.fs1 = self.fs_in / self.M1
@@ -404,7 +436,7 @@ class Receiver:
             if len(z) == 0:
                 return np.zeros(0, dtype=np.float32)
             m = self.mode
-            if m == "TETRA":                                 # analyse seule : pas de son
+            if m in IQ_ANALYSIS_MODES:                       # analyse I/Q seule : pas de son
                 self._measure(z)
                 self.digi.process(z)
                 return self.resampler.process(np.zeros(len(z), dtype=np.float32))

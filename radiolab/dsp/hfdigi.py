@@ -291,7 +291,7 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162")
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")
 
 
 def _audio_decoder(dec, emit):
@@ -390,4 +390,10 @@ def make_decoder(kind, fs, center, emit, mark_high=True):
     if kind == "CONTESTIA":
         from .contestia import ContestiaDecoder
         return _audio_decoder(ContestiaDecoder(fs), emit)
+    if kind == "FLEX":                            # pagers FLEX/ReFLEX (audio, ~1600 bauds)
+        from .flex_decoder import FlexDecoder
+        return _audio_decoder(FlexDecoder(fs), emit)
+    if kind == "SUBGHZ":                          # télécommandes OOK 433/868 MHz (audio AM à haut débit, fs1)
+        from .subghz_ook import SubGhzOOKDecoder
+        return _audio_decoder(SubGhzOOKDecoder(fs), emit)
     return None

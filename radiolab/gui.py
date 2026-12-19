@@ -9,6 +9,7 @@ import pyqtgraph as pg
 pg.setConfigOptions(antialias=False, useOpenGL=True)
 
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
+from .dsp.receiver import IQ_ANALYSIS_MODES
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
@@ -285,7 +286,7 @@ class MainWindow(QtWidgets.QMainWindow):
         grid = QtWidgets.QGridLayout(self.mode_grid)
         grid.setContentsMargins(0, 0, 0, 4)
         grid.setSpacing(4)
-        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA")):
+        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA", "VDL2", "LORA", "ADSB978")):
             b = QtWidgets.QPushButton(mode)
             b.setObjectName("modeButton")
             b.setCheckable(True)
@@ -1131,7 +1132,9 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
                            ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"), ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"), ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("Olivia (ébauche, non vérifiée)", "OLIVIA"), ("Contestia (ébauche, non vérifiée)", "CONTESTIA"), ("JT65 (ébauche, non vérifiée)", "JT65"), ("DMR (numérique)", "DMR"), ("D-STAR (numérique)", "DSTAR"), ("C4FM (Yaesu)", "C4FM"), ("M17 (libre)", "M17"), ("Golay (24,12)", "GOLAY"),
-                           ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162")):
+                           ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
+                           ("FLEX (pagers US, ~1600 bauds)", "FLEX"),
+                           ("Sub-GHz OOK 433/868 MHz (télécommandes, en AM)", "SUBGHZ")):
             self.digi_kind.addItem(label, key)
         self.digi_kind.currentIndexChanged.connect(self.on_decoders)
         self.digi_kind.currentIndexChanged.connect(self._on_digi_kind_changed)
@@ -1906,8 +1909,9 @@ class MainWindow(QtWidgets.QMainWindow):
             rx.set_cw_options(None if self.cw_auto_speed.isChecked() else self.cw_wpm.value(),
                               None if self.cw_auto_thr.isChecked() else float(self.cw_thr.value()))
         tetra = self.current_mode() == "TETRA"
+        iq_analysis = self.current_mode() in IQ_ANALYSIS_MODES   # TETRA, VDL2, LORA, ADSB978
         kind = self.digi_kind.currentData()
-        self.digi_panel.setVisible((not tetra) and kind is not None)
+        self.digi_panel.setVisible(iq_analysis or ((not tetra) and kind is not None))
         # Visibilité par mode : ne montrer que ce qui concerne le décodeur actif
         is_ft = kind in ("FT8", "FT4")
         is_wspr = kind == "WSPR"
@@ -1922,7 +1926,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if is_ft:
                 self.ft8_title.setText(f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
-        self.digi_out.setVisible(not is_image and not is_tetra)
+        self.digi_out.setVisible(not is_image and not tetra)   # TETRA a son propre dock ; VDL2/LORA/ADSB978 passent par la fenêtre texte
         # METAR / SIGMET : seulement si mode aviation ou aucun mode
         if hasattr(self, "metar_label"):
             self.metar_label.setVisible(show_aviation)
@@ -1950,7 +1954,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Constellation : PSK uniquement
         self.const_plot.setVisible(is_psk and not is_tetra)
         # Titre
-        self.digi_title.setText("Analyse TETRA" if is_tetra else "Décodeur %s" % (kind or ""))
+        self.digi_title.setText(("Analyse " + self.current_mode()) if iq_analysis else "Décodeur %s" % (kind or ""))
         if not hasattr(self, "tetra_ts"):
             self.tetra_ts_box = QtWidgets.QWidget()
             ts_lay = QtWidgets.QHBoxLayout(self.tetra_ts_box)

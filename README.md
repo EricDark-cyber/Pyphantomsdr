@@ -332,6 +332,12 @@ morse). FT8/FT4 restent dans leur panneau dédié avec réglage de l'offset.
 
 ## Décodeurs audio (panneau « Décodeurs »)
 
+Le combo **Décodeurs** couvre tous les modes audio de `radiolab/dsp/hfdigi.py` (RTTY, PSK, CW,
+packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, JS8, Olivia, Contestia,
+JT65, DMR, D-STAR, C4FM, M17, Golay, DCF77, Allouis, **FLEX**, **Sub-GHz OOK 433/868 MHz**), et
+les **modes d'analyse I/Q** (boutons de mode) vont aux décodeurs I/Q : **TETRA, VDL2, LoRa,
+ADS-B 978 MHz** (`receiver.py`, `IQ_ANALYSIS_MODES`) — résultats dans la fenêtre de décodage.
+
 En NFM, cochez dans le panneau de droite : **CTCSS** (tonalité sous-audible affichée),
 **DCS** (code numérique, avec correction Golay), **POCSAG** (radiomessagerie 512/1200/2400
 bit/s, messages affichés avec RIC et texte), et **Notch 50 Hz** (filtre coupe-bande anti-
