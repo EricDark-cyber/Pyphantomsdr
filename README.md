@@ -216,7 +216,11 @@ valeur de preuve). Trois règles sont tenues par le programme lui-même :
   ses 10 premiers octets (l'adresse, toujours en clair). Elle n'est ni lue en entier, ni affichée,
   ni gardée ; seul un nombre « ignorées » avance ;
 - **écoute seule** : aucune émission, rien à ouvrir ni à brancher sur le compteur ;
-- **pas de contournement** : une trame chiffrée (AES) est signalée, et on s'arrête là.
+- **pas de contournement** : une trame chiffrée (AES) est signalée, et on s'arrête là — sauf si tu
+  fournis **ta propre clé**, celle que le gestionnaire t'a donnée pour ton compteur : le champ
+  **« Clé AES (gestionnaire) »** du panneau (32 hexadécimaux, saisie masquée, jamais enregistrée)
+  n'est alors transmise qu'à `wmbusmeters` via `--key=` pour lire tes trames. Sans clé valide,
+  aucune trame chiffrée n'est jamais passée à un autre logiciel ; la commande copiable reste en `NOKEY`.
 
 Mode d'emploi :
 
