@@ -139,3 +139,60 @@ def test_gui_explains_empty_index_when_no_wmbusmeters():
     gui = open(os.path.join(REPO, "radiolab", "gui.py"), encoding="utf-8").read()
     assert "NON détecté" in gui and "index « — »" in gui           # le statut dit pourquoi l'index reste vide
     assert "PRIOS" in gui                                          # l'état de la ligne mentionne le format Diehl
+
+
+# ------------------------------------------- régression : fichier wmbus.py sain
+def test_no_placeholder_anywhere_and_wmbus_imports():
+    """Un commit direct sur main a un jour remplacé radiolab/wmbus.py par 'PLACEHOLDER_WILL_FIX' :
+    ce test empêche que ça se reproduise sans que la CI le voie."""
+    import radiolab.wmbus  # noqa: F401  (l'import lui-même plante si le fichier est cassé)
+    for root, _dirs, files in os.walk(REPO):
+        if ".git" in root:
+            continue
+        for fn in files:
+            if fn.endswith((".py", ".bat", ".md", ".spec")):
+                for line in open(os.path.join(root, fn), encoding="utf-8", errors="replace"):
+                    assert line.strip() != "PLACEHOLDER_WILL_FIX", os.path.join(root, fn)   # ligne entière = fichier vidé
+    src = open(os.path.join(REPO, "radiolab", "wmbus.py"), encoding="utf-8").read()
+    assert src.startswith('"""') and len(src) > 10000 and "PAS DE CONTOURNEMENT" in src
+
+
+def test_driver_for_diehl_is_izarv2_not_auto():
+    """Les trames Diehl (PRIOS) passent wmbusmeters avec le pilote izarv2, pas 'auto'."""
+    mine, diehl = _diehl_frame()
+    assert meters.driver_for(diehl) == "izarv2"
+    assert meters.driver_for(bytes.fromhex(CLEAR)) == "auto"          # fabricant non Diehl -> auto
+    cmd = meters.wmbusmeters_command(diehl, "wmbusmeters")
+    assert " MonCompteur izarv2 %s NOKEY" % mine.radio_id in cmd
+    assert " MonCompteur auto 12345678 NOKEY" in meters.wmbusmeters_command(bytes.fromhex(CLEAR), "wmbusmeters")
+
+
+def test_run_wmbusmeters_falls_back_to_auto_if_driver_unknown(monkeypatch):
+    """Si la version installée de wmbusmeters ne connait pas izarv2, on retombe sur auto."""
+    mine, diehl = _diehl_frame()
+    seen = []
+
+    def fake_run(args, **k):
+        seen.append(args[4])                           # [prog, --format=json, hex, MonCompteur, PILOTE, id, key]
+        class R:
+            stdout = "" if args[4] == "izarv2" else '{"total_m3": 64.365}\n'
+            stderr = "error: no such driver izarv2" if args[4] == "izarv2" else ""
+        return R()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = meters.run_wmbusmeters("wmbusmeters", diehl)
+    assert out["total_m3"] == 64.365
+    assert seen == ["izarv2", "auto"]                                 # pilote forcé d'abord, repli ensuite
+
+    # une vraie erreur (ex. trame chiffrée) ne déclenche PAS le repli
+    seen.clear()
+    def fake_run2(args, **k):
+        seen.append(args[4])
+        class R:
+            stdout = ""
+            stderr = "decryption failed"
+        return R()
+    monkeypatch.setattr(subprocess, "run", fake_run2)
+    with pytest.raises(RuntimeError, match="decryption failed"):
+        meters.run_wmbusmeters("wmbusmeters", diehl)
+    assert seen == ["izarv2"]
