@@ -67,8 +67,14 @@ def test_run_wmbusmeters_not_found_is_clear_error(monkeypatch):
 def test_tools_and_packaging_wiring():
     readme = open(os.path.join(REPO, "tools", "wmbusmeters", "README.md"), encoding="utf-8").read()
     assert "GPL" in readme and "github.com/wmbusmeters/wmbusmeters" in readme
+    assert "wsl sudo apt install wmbusmeters" in readme and "wsl wmbusmeters" in readme
+    assert "pas de binaire Windows" in readme
     bat = open(os.path.join(REPO, "tools", "wmbusmeters", "fetch_wmbusmeters.bat"), encoding="utf-8").read()
     assert "WMBUSMETERS_URL" in bat and "wmbusmeters.exe" in bat
+    assert "pause" in bat                                   # la fenetre reste ouverte en double-clic
+    assert "wsl wmbusmeters" in bat and "wsl --install" in bat   # option WSL documentee dans le script
+    assert "if exist wmbusmeters.exe" in bat                # detection d'un binaire deja present
+    assert "where wmbusmeters" in bat                       # detection PATH
     gui = open(os.path.join(REPO, "radiolab", "gui.py"), encoding="utf-8").read()
     assert "détection auto" in gui
     build = open(os.path.join(REPO, "fabriquer_exe.bat"), encoding="utf-8").read()
