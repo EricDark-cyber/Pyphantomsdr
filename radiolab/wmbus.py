@@ -374,27 +374,44 @@ def interpret(frame):
     return info
 
 
-def wmbusmeters_command(frame, program="wmbusmeters", name="MonCompteur"):
-    """Commande wmbusmeters qui interprète cette trame, et elle seule (pilote choisi par wmbusmeters)."""
+KEY_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+
+
+def clean_key(key):
+    """Clé AES-128 wMBus FOURNIE PAR LE GESTIONNAIRE au propriétaire du compteur
+    (32 caractères hexadécimaux). Toute autre forme est refusée : on ne devine rien,
+    aucune clé par défaut, aucun contournement."""
+    k = (key or "").strip()
+    return k.upper() if KEY_RE.match(k) else None
+
+
+def wmbusmeters_command(frame, program="wmbusmeters", name="MonCompteur", key=None):
+    """Commande wmbusmeters qui interprète cette trame, et elle seule (pilote choisi par wmbusmeters).
+    `key` : clé AES fournie par le gestionnaire (32 hex) -> --key= ; sinon NOKEY."""
     frame = bytes(frame)
-    return "%s --format=json %s %s auto %s NOKEY" % (program, frame.hex().upper(), name, frame_id(frame))
+    k = clean_key(key)
+    tail = "--key=%s" % k if k else "NOKEY"
+    return "%s --format=json %s %s auto %s %s" % (program, frame.hex().upper(), name, frame_id(frame), tail)
 
 
-def run_wmbusmeters(program, frame, timeout=20.0):
+def run_wmbusmeters(program, frame, timeout=20.0, key=None):
     """Donne la trame à wmbusmeters (installé à part) et rend sa réponse (dictionnaire JSON).
 
     `program` : la commande qui lance wmbusmeters, par exemple "wmbusmeters" ou "wsl wmbusmeters"
-    (ou la liste de ses mots).
-    Refuse une trame chiffrée : on ne tente rien sur ce qui est chiffré.
+    (ou la liste de ses mots).   `key` : clé AES-128 fournie par le gestionnaire (32 hex).
+    Sans clé valide, une trame chiffrée est REFUSEE : on ne tente rien sur ce qui est chiffré.
+    Avec la clé du gestionnaire (propriétaire du compteur), l'appel est légitime.
     """
     frame = bytes(frame)
-    if interpret(frame)["content"] == "chiffré":
-        raise ValueError("trame chiffrée : on s'arrête là")
+    k = clean_key(key)
+    if interpret(frame)["content"] == "chiffré" and k is None:
+        raise ValueError("trame chiffrée : on s'arrête là (il faudrait la clé fournie par le gestionnaire)")
     if isinstance(program, (list, tuple)):
         start = list(program)
     else:                                            # sous Windows on garde les barres obliques inverses des chemins
         start = [word.strip('"') for word in shlex.split(program, posix=(sys.platform != "win32"))]
-    args = start + ["--format=json", frame.hex().upper(), "MonCompteur", "auto", frame_id(frame), "NOKEY"]
+    args = start + ["--format=json", frame.hex().upper(), "MonCompteur", "auto", frame_id(frame),
+                    "--key=%s" % k if k else "NOKEY"]
     done = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))      # pas de fenêtre noire sous Windows
     for line in done.stdout.splitlines():
@@ -416,11 +433,12 @@ class MeterReader:
     Les trames des autres émetteurs n'arrivent jamais jusqu'ici ; `others` en donne seulement le nombre.
     """
 
-    def __init__(self, fs, center_hz, meter, program="", live=True):
+    def __init__(self, fs, center_hz, meter, program="", live=True, key=""):
         if not isinstance(meter, Meter):
             raise TypeError("donner l'identité du compteur à lire (classe Meter)")
         self.meter, self.live = meter, live
         self.program = list(program) if isinstance(program, (list, tuple)) else (program or "").strip()
+        self.key = clean_key(key)                    # clé du gestionnaire uniquement ; jamais enregistrée
         self.decoder = WMBusDecoder(fs, center_hz, meter.matches_header, self._on_frame, meter.matches_frame)
         self.readings = collections.deque(maxlen=500)
         self._fresh = collections.deque()
@@ -486,7 +504,11 @@ class MeterReader:
                            records=[r["text"] for r in info["records"]], note=info["note"])
             if info["index_m3"] is not None:
                 reading["source"] = "RadioLab"
-            if info["content"] != "chiffré":             # chiffré : ni commande ni appel, on s'arrête
+            # chiffré : sans clé du gestionnaire, ni commande ni appel, on s'arrête là.
+            # Avec la clé fournie par le gestionnaire (propriétaire), wmbusmeters peut lire :
+            # la commande AFFICHEE reste en NOKEY (la clé ne part pas dans le presse-papiers),
+            # seul l'appel automatique interne passe --key=.
+            if info["content"] != "chiffré" or self.key:
                 shown = " ".join(self.program) if isinstance(self.program, list) else self.program
                 reading["command"] = wmbusmeters_command(frame, shown or "wmbusmeters")
                 if self.program and info["index_m3"] is None:
@@ -511,7 +533,7 @@ class MeterReader:
             if reading is None:
                 return
             try:
-                answer = run_wmbusmeters(self.program, bytes.fromhex(reading["hex"]))
+                answer = run_wmbusmeters(self.program, bytes.fromhex(reading["hex"]), key=self.key)
             except Exception as e:
                 answer = {"error": "wmbusmeters : %s" % e}
             if len(self._answers) > 200:

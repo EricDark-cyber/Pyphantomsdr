@@ -1109,6 +1109,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_program.editingFinished.connect(self.on_meter_edit)
         self.meter_program.setToolTip("Si wmbusmeters est installé, RadioLab lui donne les trames de mon compteur qui sont\n"
                                       "au format propre à Diehl (IZAR) et affiche l'index qu'il en tire.  Jamais les trames chiffrées.")
+        self.meter_key = QtWidgets.QLineEdit("")
+        self.meter_key.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.meter_key.setPlaceholderText("clé AES-128 fournie par le gestionnaire (32 hex) — non enregistrée")
+        self.meter_key.editingFinished.connect(self.on_meter_edit)
+        self.meter_key.setToolTip("Facultatif : TA clé AES-128 wMBus, fournie par le gestionnaire pour TON compteur (32 hexadécimaux).\n"
+                                   "Elle n'est PAS écrite dans la config ni le dépôt : elle sert uniquement à passer --key= à wmbusmeters\n"
+                                   "pour lire TES trames. Sans clé valide, une trame chiffrée reste illisible (aucun contournement).")
         self.meter_status = QtWidgets.QLabel("—"); self.meter_status.setWordWrap(True)
         hint = QtWidgets.QLabel("Débit de 2,5 MS/s, sans décimation, SpyVerter désactivé, antenne branchée sur l'Airspy "
                                 "et posée près du compteur. Les trames des autres émetteurs sont ignorées dès leur "
@@ -1116,7 +1123,8 @@ class MainWindow(QtWidgets.QMainWindow):
         hint.setWordWrap(True)
         form.addRow("Mon compteur", self.meter_id); form.addRow(self.meter_on); form.addRow(self.meter_tune)
         form.addRow(self.meter_find); form.addRow(self.meter_use)
-        form.addRow("wmbusmeters", self.meter_program); form.addRow(self.meter_status); form.addRow(hint)
+        form.addRow("wmbusmeters", self.meter_program); form.addRow("Clé AES (gestionnaire)", self.meter_key)
+        form.addRow(self.meter_status); form.addRow(hint)
 
         # ---- onglet Décodage
         box = Section("Décodage numérique (RTTY, PSK, CW, packet)"); form = QtWidgets.QFormLayout(box)
@@ -2891,12 +2899,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_meter_edit(self):
         """Identité ou commande modifiée : prise en compte à la validation de la saisie."""
-        self._meter_text = (str(self.meter_id.text()).strip(), str(self.meter_program.text()).strip())
+        self._meter_text = (str(self.meter_id.text()).strip(), str(self.meter_program.text()).strip(),
+                            str(self.meter_key.text()).strip())
 
     def _meter_sync(self):
         """(Re)crée le lecteur quand l'identité, le débit ou la fréquence centrale ont changé."""
-        text, program = self._meter_text
-        key = (text, program, self.radio.sample_rate, self.radio.center_hz) if self.ready() else None
+        text, program, keystr = self._meter_text
+        key = (text, program, keystr, self.radio.sample_rate, self.radio.center_hz) if self.ready() else None
         if key == self._meter_key:
             return                                            # rien n'a changé (lecteur en service, ou même refus déjà affiché)
         self._meter_stop()
@@ -2908,11 +2917,11 @@ class MainWindow(QtWidgets.QMainWindow):
             if not text:
                 raise ValueError("Indiquer d'abord son compteur (inscription Diehl ou identifiant radio).")
             identity = meters.Meter(text)
-            self.meter = meters.MeterReader(self.radio.sample_rate, self.radio.center_hz, identity, program)
+            self.meter = meters.MeterReader(self.radio.sample_rate, self.radio.center_hz, identity, program, key=keystr)
         except (ValueError, TypeError) as e:
             self.meter_status.setText(str(e))
             return
-        self.cfg["meter_id"], self.cfg["wmbusmeters"] = text, program
+        self.cfg["meter_id"], self.cfg["wmbusmeters"] = text, program   # la clé N'EST PAS enregistrée
         self.meter_title.setText("Compteurs — %s" % identity.describe())
         self.meter_status.setText("À l'écoute de %s." % identity.describe())
         self.meter.start()
