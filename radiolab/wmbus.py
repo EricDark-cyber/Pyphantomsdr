@@ -29,7 +29,8 @@ Ce que RadioLab lit, et ce qu'il laisse à wmbusmeters
     données au format propre à Diehl      (PRIOS : IZAR R3/R4) non interprétées ici.  La trame
                                           contrôlée est donnée en hexadécimal ; le logiciel libre
                                           wmbusmeters sait l'interpréter (commande toute prête, ou
-                                          appel automatique si on indique où il est installé).
+                                          appel automatique dès que wmbusmeters est détecté : PATH,
+                                          dossier de l'exe, tools/wmbusmeters (voir tools/wmbusmeters/README.md).
 
 Sans interface graphique
 ------------------------
@@ -314,9 +315,12 @@ def interpret(frame):
         version, kind = (frame[4], frame[5]) if layout in ("PRIOS", "PRIOS SCR", "DONNEES") else (frame[8], frame[9])
         info.update(version=version, type=kind, type_name=DEVICE_TYPES.get(kind, "type 0x%02X" % kind))
     if layout:
+        prios = (" PRIOS (CI 0xA2) : contenu brouillé par le LFSR du fabricant avec sa clé par défaut — "
+                 "PyPhantom n'embarque aucune clé par défaut et ne le débrouille pas ; wmbusmeters, oui."
+                 if frame[10] == 0xA2 else "")
         info.update(content="propriétaire", security="brouillage propre au fabricant",
-                    note="Contenu au format propre à Diehl (%s) : RadioLab ne l'interprète pas ; la trame "
-                         "peut être donnée à wmbusmeters." % layout)
+                    note="Contenu au format propre à Diehl (%s).%s RadioLab ne l'interprète pas ; la trame "
+                         "est donnée à wmbusmeters (détection auto), seul l'index en revient." % (layout, prios))
         return info
     i = 10
     while i < len(frame):                            # couches intermédiaires éventuelles, avant les données
@@ -359,8 +363,9 @@ def interpret(frame):
         body = frame[i + 1:]
     elif 0xA0 <= ci <= 0xB7:
         info.update(content="propriétaire", security="format propre au fabricant",
-                    note="Contenu au format propre au fabricant %s (CI 0x%02X) : RadioLab ne l'interprète pas ; "
-                         "la trame peut être donnée à wmbusmeters." % (info["manufacturer"], ci))
+                    note="Contenu au format propre au fabricant %s (CI 0x%02X) : PyPhantom n'embarque aucune clé "
+                         "par défaut et ne l'interprète pas ; la trame est donnée à wmbusmeters (détection auto)."
+                         % (info["manufacturer"], ci))
         return info
     else:
         info["note"] = "type de contenu non interprété (CI 0x%02X) ; la trame peut être donnée à wmbusmeters." % ci
@@ -559,8 +564,9 @@ class MeterReader:
             # seul l'appel automatique interne passe --key=.
             if info["content"] != "chiffré" or self.key:
                 shown = " ".join(self.program) if isinstance(self.program, list) else (self.program or "").strip()
-                reading["command"] = wmbusmeters_command(frame, shown or find_wmbusmeters() or "wmbusmeters")
-                if self.program and info["index_m3"] is None:
+                prog = shown or find_wmbusmeters()          # champ « wmbusmeters » vide -> détection auto
+                reading["command"] = wmbusmeters_command(frame, prog or "wmbusmeters")
+                if prog and info["index_m3"] is None:       # index inconnu ici (ex. format Diehl CI 0xA2) -> wmbusmeters
                     self._ask(reading)
         with self._lock:
             self.readings.append(reading)

@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 
 import numpy as np
 import pytest
@@ -498,6 +499,36 @@ def test_external_interpreter(tmp_path):
         time.sleep(0.05)
     broken.stop()
     assert r["index_m3"] is None and r["note"].startswith("wmbusmeters :")
+
+
+def test_external_interpreter_autodetected(tmp_path, monkeypatch):
+    """Champ « wmbusmeters » laissé vide : dès qu'un binaire est détecté, il est appelé
+    automatiquement et la colonne Index se remplit avec sa réponse (ex. total_m3 d'un PRIOS)."""
+    fake = tmp_path / "faux_wmbusmeters.py"
+    fake.write_text(textwrap.dedent('''
+        import json, sys
+        args = sys.argv[1:]
+        assert args[0] == "--format=json" and args[2:] == ["MonCompteur", "auto", "416e4867", "NOKEY"], args
+        print(json.dumps({"_": "telegram", "driver": "izar", "id": "217ddf8b", "total_m3": 64.365,
+                          "serial_number": "026443"}))
+    '''))
+    monkeypatch.setattr(meters, "find_wmbusmeters",
+                        lambda program="": " ".join([sys.executable, str(fake)]))
+    mine = meters.Meter("K24MB 004711")
+    frame = w.build_frame("SAP", mine.address, b"\xA2" + bytes(range(14)))
+    reader = meters.MeterReader(FS, w.F_TC, mine, program="", live=False)     # champ vide -> détection auto
+    sig = burst(frame, "T1")
+    reader.process(sig)
+    reader.flush()
+    (r,) = reader.take()
+    assert r["content"] == "propriétaire" and r["index_m3"] is None and r["source"] == ""
+    assert sys.executable in r["command"]                                     # commande affichée = binaire détecté
+    end = time.time() + 20
+    while time.time() < end and r["index_m3"] is None:                        # la réponse arrive après coup
+        time.sleep(0.05)
+    reader.stop()
+    assert r["index_m3"] == pytest.approx(64.365) and r["source"] == "wmbusmeters"
+    assert "total_m3 = 64.365" in r["note"] and "serial_number = 026443" in r["note"]
 
 
 # ------------------------------------------- fichier de référence et outils

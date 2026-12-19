@@ -75,7 +75,7 @@ from .widgets import *        # noqa: F401,F403  (constantes, thème et petits �
 
 
 METER_COLUMNS = ("Heure", "Mode", "Niveau", "S/B", "Compteur", "Index", "État")
-METER_STATES = {"clair": "en clair", "chiffré": "chiffrée : arrêt", "propriétaire": "format Diehl : voir wmbusmeters",
+METER_STATES = {"clair": "en clair", "chiffré": "chiffrée : arrêt", "propriétaire": "format Diehl (PRIOS) : lu par wmbusmeters",
                 "abîmée": "abîmée (CRC faux)", "inconnu": "non interprétée"}
 
 
@@ -2925,7 +2925,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.cfg["meter_id"], self.cfg["wmbusmeters"] = text, program   # la clé N'EST PAS enregistrée
         self.meter_title.setText("Compteurs — %s" % identity.describe())
-        self.meter_status.setText("À l'écoute de %s." % identity.describe())
+        if program or meters.find_wmbusmeters():
+            self.meter_status.setText("À l'écoute de %s." % identity.describe())
+        else:
+            self.meter_status.setText("À l'écoute de %s. wmbusmeters NON détecté : une trame au format propre au fabricant "
+                                      "(Diehl PRIOS, CI 0xA2) gardera un index « — » — installer wmbusmeters "
+                                      "(tools\\wmbusmeters\\README.md) ou remplir le champ « wmbusmeters »." % identity.describe())
         self.meter.start()
         self.radio.iq_taps.append(self.meter.feed)
 
