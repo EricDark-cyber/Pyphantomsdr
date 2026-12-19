@@ -53,6 +53,7 @@ DIGI_ITEMS = [
     ("Golay (DCS)", "GOLAY"), ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
     ("JS8Call", "JS8"), ("JT65", "JT65"), ("M17", "M17"), ("D-Star", "DSTAR"), ("DMR", "DMR"),
     ("C4FM (Yaesu)", "C4FM"), ("Olivia", "OLIVIA"), ("Contestia", "CONTESTIA"),
+    ("FLEX (pagers US)", "FLEX"), ("Sub-GHz OOK 433/868 MHz", "SUBGHZ"),
 ]
 # mode de réception conseillé par decodeur (comme radiolab.dsp.receiver)
 DIGI_MODE_HINT = {
