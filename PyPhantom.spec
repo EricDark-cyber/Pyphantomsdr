@@ -22,7 +22,12 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=datas,
-    hiddenimports=hiddenimports + ["radiolab.dsp", "pyphantom.decoders"],
+    hiddenimports=hiddenimports + [
+        "radiolab.dsp", "pyphantom.decoders",
+        "radiolab.gui", "radiolab.widgets", "radiolab.radio", "radiolab.wmbus",
+        "radiolab.netcontrol", "radiolab.planner", "radiolab.scanner", "radiolab.bandplan",
+        "radiolab.cli", "radiolab.audio", "radiolab.sources.airspy", "radiolab.sources.iqfile",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
