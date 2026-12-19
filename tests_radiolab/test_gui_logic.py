@@ -935,7 +935,7 @@ def test_compteurs_in_gui(window):
     assert len(cells) == len(gui.METER_COLUMNS) and cells[1] == "T1" and cells[4] == "K24MB 004711"
     assert cells[2] == "-12 dBFS" and cells[5] == "—" and "wmbusmeters" in cells[6]
     detail = gui.meter_detail(win.meter_rows[0])
-    assert "1844304C67486E41B405A2" in detail and "Commande : wmbusmeters --format=json" in detail and "auto 416e4867 NOKEY" in detail
+    assert "1844304C67486E41B405A2" in detail and "Commande : wmbusmeters --format=json" in detail and "izarv2 416e4867 NOKEY" in detail   # trame Diehl -> pilote izarv2 forcé
     shown = repr(win.meter_rows) + win.meter_status.text_ + detail
     assert "12345678" not in shown and "87654321" not in shown and "C19XA" not in shown      # rien des autres émetteurs
     win.on_meter_select(); win.on_meter_copy("hex"); win.on_meter_copy("command")

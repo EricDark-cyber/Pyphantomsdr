@@ -456,7 +456,7 @@ def test_diehl_frame_is_handed_over_not_decoded():
     assert info["content"] == "propriétaire" and info["layout"] == "SAP PRIOS" and info["index_m3"] is None
     assert info["records"] == [] and "wmbusmeters" in info["note"] and info["id"] == mine.radio_id
     assert meters.wmbusmeters_command(frame, "wsl wmbusmeters").startswith("wsl wmbusmeters --format=json 1844304C")
-    assert meters.wmbusmeters_command(frame).endswith(" MonCompteur auto %s NOKEY" % mine.radio_id)
+    assert meters.wmbusmeters_command(frame).endswith(" MonCompteur izarv2 %s NOKEY" % mine.radio_id)   # Diehl -> pilote izarv2, pas auto
     for ci, layout in ((0xA1, "PRIOS"), (0xB2, "PRIOS SCR")):
         other = w.build_frame("HYD", bytes.fromhex("850712345678"), bytes((ci,)) + bytes(14))
         assert meters.diehl_layout(other) == layout and meters.frame_id(other) == "78563412"
@@ -469,7 +469,7 @@ def test_external_interpreter(tmp_path):
     fake.write_text(textwrap.dedent('''
         import json, sys
         args = sys.argv[1:]
-        assert args[0] == "--format=json" and args[2:] == ["MonCompteur", "auto", "416e4867", "NOKEY"], args
+        assert args[0] == "--format=json" and args[2:] == ["MonCompteur", "izarv2", "416e4867", "NOKEY"], args   # trame Diehl -> izarv2
         print("(avertissement sans importance)")
         print(json.dumps({"_": "telegram", "driver": "izarv2", "id": args[4], "total_m3": 64.25, "hex_len": len(args[1])}))
     '''))
@@ -508,7 +508,7 @@ def test_external_interpreter_autodetected(tmp_path, monkeypatch):
     fake.write_text(textwrap.dedent('''
         import json, sys
         args = sys.argv[1:]
-        assert args[0] == "--format=json" and args[2:] == ["MonCompteur", "auto", "416e4867", "NOKEY"], args
+        assert args[0] == "--format=json" and args[2:] == ["MonCompteur", "izarv2", "416e4867", "NOKEY"], args   # trame Diehl -> izarv2
         print(json.dumps({"_": "telegram", "driver": "izar", "id": "217ddf8b", "total_m3": 64.365,
                           "serial_number": "026443"}))
     '''))
@@ -538,7 +538,7 @@ def test_reference_file_only_my_meter():
     assert len(readings) == 1 and reader.others == 3
     r = readings[0]
     assert r["hex"] == frames["mine"].hex().upper() and r["label"] == demo.MINE and r["mode"] == "T1" and r["crc_ok"]
-    assert r["content"] == "propriétaire" and r["index_m3"] is None and r["command"].endswith("auto 416e4867 NOKEY")
+    assert r["content"] == "propriétaire" and r["index_m3"] is None and r["command"].endswith("izarv2 416e4867 NOKEY")   # trame Diehl -> pilote izarv2 forcé
     assert -14 < r["level_db"] < -10 and r["snr_db"] > 30 and abs(r["offset_hz"] - 9e3) < 2500
     everything = repr(readings) + repr(list(reader.readings)) + reader.status() + repr(reader.decoder.take())
     for name in ("neighbour", "clear", "encrypted"):         # rien des autres émetteurs n'est gardé
