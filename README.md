@@ -283,6 +283,20 @@ avec `rtl_wmbus`, RadioLab retrouve toutes les trames que celui-ci décode. Non 
 S1 (868,3 MHz). Écouter des émissions qui ne vous sont pas destinées peut être interdit : cette
 section est faite pour son compteur, et lui seul.
 
+## Fonctions inspirées d'OpenWebRX
+
+- **Ruban de plan de bandes** : cochez **Bandplan** (ou touche **B**) pour colorer et nommer
+  les bandes sur le spectre (plan de bandes Europe/R1 de `radiolab/bandplan.py`, comme le
+  « band plan ribbon » d'OpenWebRX).
+- **Thèmes de waterfall** : combo **Thème** (Default, Gris, Nuit, Vert, Ambre — comme les
+  profils de couleur d'OpenWebRX), persisté dans la config.
+- **Scan des favoris** : cochez **Scan favoris** dans le panneau « Favoris » (seuil en dB) :
+  PyPhantom balaie les fréquences enregistrées, s'accorde sur chacune, et **s'arrête tant
+  qu'un signal dépasse le seuil** (maintien 3 s après la fin du signal), via
+  `radiolab/scanner.py`.
+- **Raccourcis clavier** (F1 pour la liste) : ←/→ accorder, +/- zoom, M muet, B bandplan,
+  Espace START/STOP, clic sur le spectre = accord à cette fréquence, molette = zoom.
+
 ## TETRA (panneau « TETRA », à droite)
 
 Le décodeur TETRA vit dans le panneau dockable **« TETRA (pi/4-DQPSK, canal 25 kHz) »** à droite :

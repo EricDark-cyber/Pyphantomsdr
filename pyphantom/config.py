@@ -34,6 +34,9 @@ DEFAULTS = {
     "digi_enabled": False,
     "digi_kind": 0,
     "digi_center": 1500,
+    "bandplan": False,
+    "theme": "Default",
+    "scan_threshold_db": -80,
 }
 
 

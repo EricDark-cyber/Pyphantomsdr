@@ -31,3 +31,10 @@ def band_at(hz):
         if lo <= hz <= hi:
             return name
     return ""
+
+
+def bands_in_range(lo, hi):
+    """Bandes (début, fin, nom, famille) chevauchant l'intervalle [lo, hi] — pour le
+    ruban de plan de bandes du spectre (comme OpenWebRX)."""
+    lo, hi = float(lo), float(hi)
+    return [b for b in BANDS if b[0] <= hi and b[1] >= lo]
