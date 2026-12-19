@@ -23,20 +23,33 @@ Le premier trouvé est utilisé. Le champ du panneau peut donc rester vide.
 ## Installation
 
 ### Windows
+Il n'existe **pas de binaire Windows officiel** chez wmbusmeters. Trois options :
+
+**1. WSL — le plus simple** (wmbusmeters ne fait ici que décoder la trame passée en
+argument ; il n'a pas besoin du dongle, donc WSL suffit) :
 ```bat
-tools\wmbusmeters\fetch_wmbusmeters.bat
+wsl --install
+wsl sudo apt update && wsl sudo apt install wmbusmeters
 ```
-Le script : cherche déjà `wmbusmeters` dans le PATH ; sinon télécharge un binaire si tu
-fournis son URL (`set WMBUSMETERS_URL=https://.../wmbusmeters.zip` avant de lancer) ;
-sinon affiche la compilation MSYS2/MinGW :
+puis dans PyPhantom, champ « wmbusmeters » du panneau Compteurs = `wsl wmbusmeters`
+(la commande peut avoir plusieurs mots ; PyPhantom la découpe correctement).
+
+**2. Script d'aide** (double-clic ; la fenêtre reste ouverte à la fin grâce à `pause`) :
+```bat
+tools\\wmbusmeters\\fetch_wmbusmeters.bat
+```
+Le script : détecte `wmbusmeters.exe` déjà présent ici ou dans le PATH ; sinon télécharge
+un binaire si tu fournis son URL (`set WMBUSMETERS_URL=https://.../wmbusmeters.zip` avant
+de lancer) ; sinon rappelle les options, dont la compilation MSYS2/MinGW :
 ```bat
 pacman -S mingw-w64-x86_64-toolchain make autoconf automake libtool
 rem puis dans le dépôt cloné :  ./configure && make
-rem copier build/.../release/wmbusmeters.exe ici (tools\wmbusmeters\) ou à côté de PyPhantom.exe
+rem copier build/.../release/wmbusmeters.exe ici (tools\\wmbusmeters\\) ou à côté de PyPhantom.exe
 ```
-Si tu embarques `wmbusmeters.exe` dans `dist\PyPhantom\` (fabriquer_exe.bat le copie s'il
-est présent ici), tu dois respecter la GPL v3 (fournir le source ou une offre écrite) —
-c'est ton choix de distribution, pas celle du projet.
+
+**3. Binaire précompilé ailleurs** : `set WMBUSMETERS_URL=https://.../wmbusmeters.zip`
+puis `tools\\wmbusmeters\\fetch_wmbusmeters.bat` (le zip doit contenir `wmbusmeters.exe`
+à la racine).
 
 ### Linux / macOS
 ```sh
