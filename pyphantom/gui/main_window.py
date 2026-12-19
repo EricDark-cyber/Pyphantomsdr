@@ -9,13 +9,14 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDockWidget,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLCDNumber,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -131,8 +133,19 @@ class MainWindow(QMainWindow):
     def _build_ui(self) -> None:
         central = QWidget()
         root = QVBoxLayout(central)
-        self.view = SpectrumWaterfall()
-        root.addWidget(self.view, stretch=1)
+        root.setContentsMargins(4, 4, 4, 4)
+
+        # ---- barre de controle superieure, facon OpenWebRX (titre + grande frequence) ----
+        topbar = QFrame()
+        topbar.setObjectName("topbar")
+        top_lay = QHBoxLayout(topbar)
+        title = QLabel("PyPhantom SDR")
+        title.setObjectName("apptitle")
+        top_lay.addWidget(title)
+        self.freq_lcd = QLCDNumber()
+        self.freq_lcd.setDigitCount(12)
+        self.freq_lcd.setMinimumWidth(160)
+        top_lay.addWidget(self.freq_lcd)
 
         grid = QGridLayout()
         row = 0
@@ -209,13 +222,6 @@ class MainWindow(QMainWindow):
         self.squelch_slider = QSlider(Qt.Horizontal)
         self.squelch_slider.setRange(-120, 0)
         grid.addWidget(self.squelch_slider, row, 4, 1, 2)
-        grid.addWidget(QLabel("S-mètre :"), row, 6)
-        self.smeter_bar = QProgressBar()
-        self.smeter_bar.setRange(-140, -20)
-        self.smeter_bar.setTextVisible(False)
-        grid.addWidget(self.smeter_bar, row, 7)
-        self.smeter_label = QLabel("--")
-        grid.addWidget(self.smeter_label, row + 1, 6)
         row += 1
 
         self.btn_rec_iq = QPushButton("● Rec IQ")
@@ -238,10 +244,29 @@ class MainWindow(QMainWindow):
         self.calib_spin.setSingleStep(1.0)
         grid.addWidget(self.calib_spin, row, 1)
 
-        root.addLayout(grid)
+        top_lay.addLayout(grid, stretch=1)
+        root.addWidget(topbar)
+
+        # ---- zone centrale : grande waterfall + panneaux lateraux a onglets (style OpenWebRX) ----
+        body = QHBoxLayout()
+        self.view = SpectrumWaterfall()
+        body.addWidget(self.view, stretch=1)
+        self.tabs = QTabWidget()
+        self.tabs.setMaximumWidth(400)
+        body.addWidget(self.tabs)
+        root.addLayout(body, stretch=1)
         self.setCentralWidget(central)
 
-        dock = QDockWidget("Favoris (fréquences)", self)
+        # S-metre dans la barre de statut (en bas), comme OpenWebRX
+        self.smeter_bar = QProgressBar()
+        self.smeter_bar.setRange(-140, -20)
+        self.smeter_bar.setTextVisible(False)
+        self.smeter_bar.setMaximumWidth(160)
+        self.smeter_label = QLabel("--")
+        self.statusBar().addPermanentWidget(self.smeter_label)
+        self.statusBar().addPermanentWidget(self.smeter_bar)
+
+        # ---- panneaux lateraux, presentes sous forme d'onglets ----
         dock_widget = QWidget()
         dv = QVBoxLayout(dock_widget)
         self.bm_list = QListWidget()
@@ -261,11 +286,9 @@ class MainWindow(QMainWindow):
         self.scan_thr.setValue(-80)
         sh.addWidget(self.scan_thr)
         dv.addLayout(sh)
-        dock.setWidget(dock_widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.tabs.addTab(dock_widget, "Favoris")
         self._reload_bookmarks()
 
-        ft8_dock = QDockWidget("FT8 / FT4 (decodeur integre)", self)
         ft8_widget = QWidget()
         fv = QVBoxLayout(ft8_widget)
         fh = QHBoxLayout()
@@ -286,10 +309,8 @@ class MainWindow(QMainWindow):
         fv.addWidget(self.ft8_list)
         self.btn_ft8_clear = QPushButton("Effacer")
         fv.addWidget(self.btn_ft8_clear)
-        ft8_dock.setWidget(ft8_widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, ft8_dock)
+        self.tabs.addTab(ft8_widget, "FT8 / FT4")
 
-        dec_dock = QDockWidget("Decodeurs (CTCSS / DCS / POCSAG)", self)
         dec_widget = QWidget()
         dcv = QVBoxLayout(dec_widget)
         dch = QHBoxLayout()
@@ -304,10 +325,8 @@ class MainWindow(QMainWindow):
         dcv.addWidget(self.dec_list)
         self.btn_dec_clear = QPushButton("Effacer")
         dcv.addWidget(self.btn_dec_clear)
-        dec_dock.setWidget(dec_widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, dec_dock)
+        self.tabs.addTab(dec_widget, "Décodeurs")
 
-        tetra_dock = QDockWidget("TETRA (pi/4-DQPSK, canal 25 kHz)", self)
         tetra_widget = QWidget()
         tv = QVBoxLayout(tetra_widget)
         th = QHBoxLayout()
@@ -336,10 +355,8 @@ class MainWindow(QMainWindow):
         tv.addWidget(self.tetra_list)
         self.btn_tetra_clear = QPushButton("Effacer")
         tv.addWidget(self.btn_tetra_clear)
-        tetra_dock.setWidget(tetra_widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, tetra_dock)
+        self.tabs.addTab(tetra_widget, "TETRA")
 
-        digi_dock = QDockWidget("Décodeurs numériques (digi, sur l'audio)", self)
         digi_widget = QWidget()
         dv2 = QVBoxLayout(digi_widget)
         dh2 = QHBoxLayout()
@@ -362,8 +379,7 @@ class MainWindow(QMainWindow):
         dv2.addWidget(self.digi_list)
         self.btn_digi_clear = QPushButton("Effacer")
         dv2.addWidget(self.btn_digi_clear)
-        digi_dock.setWidget(digi_widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, digi_dock)
+        self.tabs.addTab(digi_widget, "Numérique")
 
     def _connect(self) -> None:
         self.btn_refresh.clicked.connect(lambda _checked=False: self._refresh_devices(include_soapy=True))
@@ -416,6 +432,7 @@ class MainWindow(QMainWindow):
         self.digi_center.valueChanged.connect(self._on_digi_center)
         self.btn_digi_clear.clicked.connect(self.digi_list.clear)
         self.worker.digiReady.connect(self._on_digi_msg)
+        self.freq_spin.valueChanged.connect(lambda mhz: self.freq_lcd.display(f"{mhz:.6f}"))
         self.scan_check.toggled.connect(self._on_scan_toggled)
         self.bandplan_check.toggled.connect(lambda on: self.view.set_bandplan_visible(on))
         self.theme_combo.currentTextChanged.connect(self.view.set_theme)

@@ -13,9 +13,11 @@ def main(argv=None):
         pass
     from PySide6.QtWidgets import QApplication
     from .main_window import MainWindow
+    from .style import OPENWEBRX_QSS
 
     args = list(sys.argv if argv is None else [sys.argv[0]] + list(argv))
     app = QApplication(args)
+    app.setStyleSheet(OPENWEBRX_QSS)      # thème sombre façon OpenWebRX
     win = MainWindow()
     win.show()
     return app.exec()

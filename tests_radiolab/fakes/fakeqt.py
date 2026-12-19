@@ -180,6 +180,32 @@ class MainWindowBase(Widget):
     def __init__(self, *a, **k): pass
 
 
+class TabWidget(Widget):
+    def __init__(self, *a, **k):
+        self.tabs, self._i = [], -1
+        self.currentChanged = Signal()
+    def addTab(self, w, label):
+        self.tabs.append((w, label))
+        if self._i < 0:
+            self._i = 0
+    def count(self): return len(self.tabs)
+    def widget(self, i): return self.tabs[i][0]
+    def tabText(self, i): return self.tabs[i][1]
+    def currentIndex(self): return self._i
+    def setCurrentIndex(self, i):
+        if i != self._i:
+            self._i = i
+            self.currentChanged.emit(i)
+
+
+class Lcd(Widget):
+    def __init__(self, *a, **k):
+        self.value = 0
+        self.digits = 5
+    def display(self, v): self.value = v
+    def setDigitCount(self, n): self.digits = n
+
+
 class FileDialog:
     path = ""
     save_path = ""
@@ -210,7 +236,7 @@ def install():
         QMainWindow=MainWindowBase, QSpinBox=Valued, QDoubleSpinBox=DoubleValued, QSlider=Valued, QPushButton=Button, QCheckBox=Button,
         QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QLineEdit=LineEdit,
         QFileDialog=FileDialog, QMessageBox=MessageBox,
-        QInputDialog=InputDialog)
+        QInputDialog=InputDialog, QTabWidget=TabWidget, QLCDNumber=Lcd, QFrame=Widget, QProgressBar=Valued)
     qtw_mod = types.ModuleType("PySide6.QtWidgets")
     qtw_mod.__getattr__ = lambda name: getattr(qtw, name) if hasattr(qtw, name) else Widget
     qtc_mod = types.ModuleType("PySide6.QtCore")
