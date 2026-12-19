@@ -295,7 +295,10 @@ class AirspyDevice:
         self._buf = collections.deque()
         self._cv = threading.Condition()
         self._closed = False
-        self._src.start(self._on_block)
+        self._started = False
+        # NE PAS demarrer la reception ici : airspy_set_samplerate est interdit pendant
+        # le streaming ("arreter la reception avant de changer le debit") -> on demarre
+        # dans setup(), APRES avoir regle debit / frequence / gain.
 
     def _on_block(self, blk) -> None:
         with self._cv:
@@ -338,11 +341,17 @@ class AirspyDevice:
         return True
 
     def setup(self, sample_rate: float, center_freq: float, gain=None) -> None:
+        if self._started:
+            self._src.stop()                        # changement de debit = stop RX d'abord
+            self._started = False
         self._src.set_sample_rate(float(sample_rate))
         self.sample_rate = float(self._src.sample_rate)
         self.set_center_freq(center_freq)
         if gain is not None:
             self.set_gain_fraction(gain)
+        if not self._started:
+            self._src.start(self._on_block)         # reception demarree apres le reglage
+            self._started = True
 
     def set_center_freq(self, freq: float) -> None:
         self._src.set_center(float(freq) + self.lo_offset)
