@@ -12,6 +12,9 @@ for %%F in (airspy.dll libusb-1.0.dll pthreadVC2.dll pthreadVCE2.dll libwinpthre
   if exist "%%F" copy /y "%%F" "dist\PyPhantom\" >nul
   if exist "dist\PyPhantom\_internal" if exist "%%F" copy /y "%%F" "dist\PyPhantom\_internal\" >nul
 )
+rem wmbusmeters (GPL v3, EXTERNE) n'est embarque que si TU l'as place la (tools\wmbusmeters\fetch_wmbusmeters.bat) :
+rem embarquer un binaire GPL v3 t'oblige a fournir son source (offre ecrite) — voir tools\wmbusmeters\README.md.
+if exist "tools\wmbusmeters\wmbusmeters.exe" copy /y "tools\wmbusmeters\wmbusmeters.exe" "dist\PyPhantom\" >nul
 echo.
 echo Termine : le dossier dist\PyPhantom contient PyPhantom.exe.
 echo Copier ce dossier entier sur l'autre PC (le pilote WinUSB de l'Airspy doit y etre installe, voir Zadig).

@@ -222,6 +222,13 @@ valeur de preuve). Trois règles sont tenues par le programme lui-même :
   n'est alors transmise qu'à `wmbusmeters` via `--key=` pour lire tes trames. Sans clé valide,
   aucune trame chiffrée n'est jamais passée à un autre logiciel ; la commande copiable reste en `NOKEY`.
 
+wmbusmeters (externe, GPL v3 — voir `tools/wmbusmeters/README.md`) complète le décodeur
+interne pour les formats propriétaires (Diehl/IZAR…) et, avec ta clé, les trames chiffrées
+de ton compteur. **Détection automatique** : `wmbusmeters(.exe)` cherché dans le PATH, le
+dossier de l'exe, `_internal`, la racine du dépôt et `tools/wmbusmeters/` — ou installation
+via `tools\wmbusmeters\fetch_wmbusmeters.bat` (Windows) / `apt install wmbusmeters` (Linux).
+Le champ « wmbusmeters » du panneau sert à forcer une commande (ex. `wsl wmbusmeters`).
+
 Mode d'emploi :
 
 1. Antenne branchée **directement sur l'Airspy** (pas à travers le SpyVerter), case SpyVerter

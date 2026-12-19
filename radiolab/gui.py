@@ -1105,10 +1105,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_use.setEnabled(False)
         self.meter_use.clicked.connect(lambda *_: self.on_meter_use())
         self.meter_program = QtWidgets.QLineEdit(str(cfg.get("wmbusmeters", "")))
-        self.meter_program.setPlaceholderText("facultatif : wmbusmeters, ou wsl wmbusmeters")
+        self.meter_program.setPlaceholderText("facultatif : laisser vide (détection auto), ou wsl wmbusmeters")
         self.meter_program.editingFinished.connect(self.on_meter_edit)
-        self.meter_program.setToolTip("Si wmbusmeters est installé, RadioLab lui donne les trames de mon compteur qui sont\n"
-                                      "au format propre à Diehl (IZAR) et affiche l'index qu'il en tire.  Jamais les trames chiffrées.")
+        self.meter_program.setToolTip("wmbusmeters (externe, GPL v3) est détecté automatiquement (PATH, dossier de l'exe,\n"
+                                      "tools\\wmbusmeters — voir tools/wmbusmeters/README.md) ; ce champ sert à forcer une commande\n"
+                                      "(ex. wsl wmbusmeters). RadioLab lui donne les trames de mon compteur ; l'index\n"
+                                      "apparaît dans le tableau. Sans clé du gestionnaire, les trames chiffrées restent illisibles.")
         self.meter_key = QtWidgets.QLineEdit("")
         self.meter_key.setEchoMode(QtWidgets.QLineEdit.Password)
         self.meter_key.setPlaceholderText("clé AES-128 fournie par le gestionnaire (32 hex) — non enregistrée")
