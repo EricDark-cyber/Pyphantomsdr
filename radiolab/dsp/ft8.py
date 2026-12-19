@@ -12,7 +12,7 @@ Rappel des deux modes (protocoles de WSJT-X) :
 Dans les deux cas : 174 bits -> code correcteur LDPC(174,91) -> 91 bits = 77 bits de message
 + 14 bits de contrôle (CRC-14) -> texte (indicatifs, carré locator, report).
 
-Comment on s'y prend, toutes les 2 secondes, sur les 18 dernières secondes reçues (9,6 s en FT4) :
+Comment on s'y prend, toutes les 3 secondes, sur les 18 dernières secondes reçues (9,6 s en FT4) :
 
   1. Spectrogramme : une FFT par quart de symbole, résolution d'une demi-tonalité.
   2. Recherche des motifs de synchronisation à TOUTES les fréquences et à tous les instants
@@ -72,7 +72,9 @@ FT4_RVEC = [int(b) for b in "".join(format(x, "08b") for x in
                                     (0x4A, 0x5E, 0x89, 0xB4, 0xB0, 0x8A, 0x79, 0x55, 0xBE, 0x28))[:77]]
 
 SPS = 32                      # échantillons par symbole après retour autour de 0 Hz
-HOP_S = 2.0                   # une analyse toutes les 2 s
+HOP_S = 3.0                   # une analyse toutes les 3 s (une trame de 12,64 s tient dans
+                               # toujours une fenetre de 18 s : aucun signal n'est rate, et le CPU
+                               # est divise par 1,5 par rapport a 2 s)
 MAX_CANDIDATES = 160
 MAX_PASSES = 6                # passes successives, en retirant à chaque fois les signaux décodés
                                # (la boucle s'arrête dès qu'une passe ne trouve plus rien : 6 ne coûte
@@ -251,6 +253,8 @@ class FT8Decoder:
 
         # état
         self.buf = np.zeros(0, dtype=np.float32)
+        self.clean = np.zeros(0, dtype=np.float32)   # copie de buf ou les signaux deja decodes sont retires UNE FOIS
+        self._lock = threading.Lock()                 # protege buf/clean entre le fil audio et le fil de calcul
         self.samples_received = 0
         self._due = self.n_win                                         # prochaine analyse (en échantillons reçus)
         self.threaded = (emit is not None) if threaded is None else bool(threaded)
@@ -280,15 +284,16 @@ class FT8Decoder:
         self.history.append(20 * np.log10(np.sqrt(np.mean(y.astype(np.float64) ** 2)) + 1e-8))
         for a in range(0, len(y), self.hop):
             part = y[a:a + self.hop]
-            self.buf = np.concatenate([self.buf, part])[-(self.n_win + self.hop):]
-            self.samples_received += len(part)
-            while self.samples_received >= self._due:
-                end = len(self.buf) - (self.samples_received - self._due)
-                if end >= self.n_win:
-                    self._submit(self.buf[end - self.n_win:end].copy(), self._due / self.fs)
-                self._due += self.hop
+            with self._lock:
+                self.buf = np.concatenate([self.buf, part])[-(self.n_win + self.hop):]
+                self.clean = np.concatenate([self.clean, part])[-(self.n_win + self.hop):]
+                self.samples_received += len(part)
+                while self.samples_received >= self._due:
+                    if len(self.buf) - (self.samples_received - self._due) >= self.n_win:
+                        self._submit(int(self._due), self._due / self.fs)   # fenetre reperee par son echantillon de fin absolu
+                    self._due += self.hop
 
-    def _submit(self, x, t_end):
+    def _submit(self, abs_end, t_end):
         while self._jobs.qsize() >= 6:                                 # en retard : on laisse tomber le plus ancien (compté)
             try:
                 self._jobs.get_nowait()
@@ -296,7 +301,7 @@ class FT8Decoder:
                 self.dropped += 1
             except queue.Empty:
                 break
-        self._jobs.put((x, t_end))
+        self._jobs.put((abs_end, t_end))
         if self.threaded and (self._thread is None or not self._thread.is_alive()):
             self._thread = threading.Thread(target=self._worker, name="ft8", daemon=True)
             self._thread.start()
@@ -304,11 +309,11 @@ class FT8Decoder:
     def _worker(self):
         while True:
             try:
-                x, t_end = self._jobs.get(timeout=30.0)
+                abs_end, t_end = self._jobs.get(timeout=30.0)
             except queue.Empty:
                 return
             try:
-                self._run(x, t_end)
+                self._run(abs_end, t_end)
             except Exception:
                 pass
             finally:
@@ -317,11 +322,11 @@ class FT8Decoder:
     def _drain(self):
         while True:
             try:
-                x, t_end = self._jobs.get_nowait()
+                abs_end, t_end = self._jobs.get_nowait()
             except queue.Empty:
                 return
             try:
-                self._run(x, t_end)
+                self._run(abs_end, t_end)
             finally:
                 self._jobs.task_done()
 
@@ -361,16 +366,26 @@ class FT8Decoder:
         return msg
 
     # ---------------------------------------------------------------- une analyse
-    def _run(self, x, t_end):
+    def _run(self, abs_end, t_end):
         t0 = time.perf_counter()
+        with self._lock:
+            end = len(self.clean) - (self.samples_received - abs_end)
+            if end < self.n_win:                                     # fenetre deja sortie du tampon : on la laisse tomber (compté)
+                self.dropped += 1
+                return
+            x = self.clean[end - self.n_win:end].copy()
         w0 = t_end - self.window_s                                     # instant du début de la fenêtre
         self._known = [k for k in self._known if k[0] + self.period > w0]
-        known = [(k[0] - w0, k[1], k[2], k[3]) for k in self._known]
-        found = self.analyse(x, known)
+        seen = {k[3] for k in self._known if k[0] >= w0 - 0.5}
+        found = self.analyse(x, seen)
         self.passes += 1
         self.activity = bool(found)
         for text, snr, freq, dt, tones in found:
             start = w0 + dt
+            if not any(abs(k[0] - start) < 0.5 and abs(k[1] - freq) < 3.0 for k in self._known):
+                with self._lock:                                     # retire le signal de clean UNE FOIS pour toutes les fenetres
+                    base = (self.samples_received - len(self.clean)) / self.fs
+                    self._subtract(self.clean, tones, freq, start, base=base)
             self._known.append((start, freq, tones, text))
             last = self._last_emit_at.get(text)
             if last is not None and abs(start - last) < 0.8 * self.slot_s:
@@ -399,22 +414,18 @@ class FT8Decoder:
             self._last_emit_at = {k: v for k, v in self._last_emit_at.items() if v > limit}
         self.last_pass_s = time.perf_counter() - t0
 
-    def analyse(self, x, known=()):
+    def analyse(self, x, seen=()):
         """Une fenêtre d'audio -> liste de (texte, dB dans 2500 Hz, fréquence en Hz, début en s, tonalités).
 
         Plusieurs passes : les signaux décodés sont reconstruits puis RETIRÉS de l'audio, ce qui
-        découvre les stations plus faibles qu'ils masquaient.  `known` donne les signaux déjà
-        décodés lors d'une analyse précédente (début en s dans cette fenêtre, Hz, tonalités,
-        texte) : on les retire d'emblée, sans les décoder une seconde fois."""
-        x = np.array(x, dtype=np.float64)
+        découvre les stations plus faibles qu'ils masquaient.  `seen` donne les textes déjà
+        décodés (leurs signaux sont déjà retirés du tampon `clean`, une seule fois)."""
+        x = np.array(x, dtype=np.float32)          # float32 suffit (audio 16 bits) et divise ~2x le CPU
         x -= x.mean()
         if not np.any(x):
             return []
-        out, seen = [], set()
-        for start, freq, tones, text in known:
-            self._subtract(x, tones, freq, start)
-            if start >= -0.5:
-                seen.add(text)
+        out = []
+        seen = set(seen)          # `seen` = textes deja decodes (les signaux eux-memes sont deja retires de `clean`)
         self.last_candidates = 0
         for npass in range(MAX_PASSES):
             found = self._one_pass(x, seen)
@@ -470,8 +481,8 @@ class FT8Decoder:
 
     # ---------------------------------------------------------------- 1 et 2 : candidats
     def _candidates(self, x):
-        spec = np.fft.rfft(x[self.frame_idx], n=self.nfft, axis=1)
-        P = (spec.real ** 2 + spec.imag ** 2)[:, :self.i_hi + 2 * self.ntones + 1]
+        spec = np.fft.rfft(x[self.frame_idx], n=self.nfft, axis=1)   # float32 -> FFT ~2x plus rapide
+        P = (spec.real ** 2 + spec.imag ** 2).astype(np.float64)[:, :self.i_hi + 2 * self.ntones + 1]
         ni = self.i_hi - self.i_lo + 1
         nj = self.nstarts
         if ni <= 0 or nj <= 0:
@@ -574,20 +585,20 @@ class FT8Decoder:
         return int(round(max(10 * np.log10(ratio) + 10 * np.log10(self.tone / 2500.0), -30.0)))
 
     # ---------------------------------------------------------------- soustraction d'un signal décodé
-    def _subtract(self, x, tones, freq, start):
+    def _subtract(self, x, tones, freq, start, base=0.0):
         """Retire de `x` (sur place) le signal dont on connaît maintenant toutes les tonalités.
 
         On fabrique une copie de phase parfaite du signal ; le produit de l'audio par son
         conjugué donne l'amplitude et la phase réelles, qui varient lentement (propagation) :
         on les lisse sur une fraction de symbole, puis on retranche la copie ainsi ajustée."""
-        ref = np.exp(1j * _phase(tones, self.fs, freq, self.tsym, self.p["bt"]))
-        n0 = int(round(start * self.fs))
+        ref = np.exp((1j * _phase(tones, self.fs, freq, self.tsym, self.p["bt"])).astype(np.complex64))
+        n0 = int(round((start - base) * self.fs))
         a, b = max(n0, 0), min(n0 + len(ref), len(x))
         if b - a < self.nsps:
             return
         ref = ref[a - n0:b - n0]
         amp = _smooth(x[a:b] * np.conj(ref), int(0.7 * self.nsps))
-        x[a:b] -= 2.0 * np.real(amp * ref)
+        x[a:b] -= (2.0 * np.real(amp * ref)).astype(np.float32)
 
 
 def _parabola(y):
@@ -600,10 +611,16 @@ def _parabola(y):
 def _smooth(v, n):
     """Moyenne glissante sur n échantillons (bords compris)."""
     n = max(int(n) | 1, 1)
-    c = np.concatenate([[0], np.cumsum(v)])
-    k = np.arange(len(v))
-    lo, hi = np.maximum(k - n // 2, 0), np.minimum(k + n // 2 + 1, len(v))
-    return (c[hi] - c[lo]) / (hi - lo)
+    if len(v) == 0:
+        return v
+    half = n // 2
+    pad = np.concatenate([np.full(half, v[0], dtype=v.dtype), v, np.full(n - half, v[-1], dtype=v.dtype)])
+    dt = np.complex128 if v.dtype.kind == "c" else np.float64   # accumulation en double precision
+    c = np.empty(len(pad) + 1, dtype=dt)
+    c[0] = 0
+    np.cumsum(pad, dtype=dt, out=c[1:])
+    out = (c[n:n + len(v)] - c[:len(v)]) / n
+    return out.astype(v.dtype, copy=False)
 
 
 def _phase(tones, fs, f0, tsym, bt=None):
