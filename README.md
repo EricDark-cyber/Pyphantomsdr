@@ -66,9 +66,10 @@ pyphantom/
    *Optionnel* : pour d'autres récepteurs (RTL-SDR, HackRF…) via SoapySDR, installez
    PothosSDR et utilisez un venv **Python 3.9** (`.venv39`, bindings cp39 de PothosSDR
    2021) ; voir `pyphantom/device.py`.
-4. Lancez :
+4. Lancez (double-clic ou terminal) :
    ```bat
-   python -m pyphantom
+   PyPhantom.bat
+   rem ou : python -m pyphantom
    ```
    Cliquez sur **▶ Airspy**, cochez **SpyVerter** (+120 MHz) et **Bias-tee** si besoin.
    L'interface lancée par défaut est **celle de RadioLab 0.15** (`radiolab/gui.py`) ;
