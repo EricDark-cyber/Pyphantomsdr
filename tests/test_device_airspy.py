@@ -77,7 +77,8 @@ def test_candidate_paths_win32_probes_meipass_first(tmp_path, monkeypatch):
 
 
 class _FakeAirspySrc:
-    """Remplace radiolab.sources.airspy.AirspySource (pas de vrai dongle en test)."""
+    """Remplace radiolab.sources.airspy.AirspySource (pas de vrai dongle en test).
+    Reproduit la contrainte reelle : set_sample_rate interdit pendant le streaming."""
     def __init__(self, dll_path=None):
         self.sample_rate = 2_500_000
         self.sample_rates = [2_500_000, 10_000_000]
@@ -86,12 +87,19 @@ class _FakeAirspySrc:
         self.gain_mode = None
         self.bias = None
         self.cb = None
+        self.streaming = False
         self.closed = False
 
     def start(self, on_block):
         self.cb = on_block
+        self.streaming = True
+
+    def stop(self):
+        self.streaming = False
 
     def set_sample_rate(self, r):
+        if self.streaming:
+            raise RuntimeError("arrêter la réception avant de changer le débit")
         self.sample_rate = int(r)
 
     def set_center(self, hz):
@@ -111,6 +119,12 @@ def test_airspy_device_adapter(monkeypatch):
     monkeypatch.setattr(airspy_mod, "AirspySource", _FakeAirspySrc)
     dev = device.AirspyDevice()
     assert dev.kind == "airspy"
+    # regression "arreter la reception avant de changer le debit" : la reception ne
+    # demarre PAS dans le constructeur, seulement dans setup() apres le reglage du debit
+    assert dev._src.streaming is False and dev._src.cb is None
+    dev.setup(10_000_000, 100_000_000.0, 0.5)
+    assert dev._src.streaming is True and dev._src.cb is not None
+    assert dev.sample_rate == 10_000_000
     assert dev.gain_range() == (0.0, 21.0)
     # SpyVerter : lo_offset s'ajoute a la frequence reglee sur le dongle
     dev.lo_offset = 120_000_000.0
