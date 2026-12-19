@@ -191,10 +191,46 @@ def test_repeated_frame_is_emitted_again() -> None:
         FS = old_fs
 
 
+def test_multi_station_same_slot() -> None:
+    """Trois stations FT8 simultanées (même tranche, 600/1500/2400 Hz) à -15 dB : les trois
+    messages doivent être décodés (passes de désoustraction), et le compteur d'analyses
+    perdues existe (0 ici, la file n'a pas débordé)."""
+    from radiolab.dsp import ft8 as new_ft8
+    fs = 12_500
+    msgs = [pack_standard("CQ", "F1ABC", grid="JN18"),
+            pack_standard("R1BGR", "IZ3KLB", grid="JN55"),
+            pack_standard("F1ABC", "K1ABC", report=-12)]
+    frames = []
+    for i, (m, f0) in enumerate(zip(msgs, (600.0, 1500.0, 2400.0))):
+        sig = new_ft8.synth(new_ft8.encode_tones(m), fs, f0, mode="FT8", gfsk=True)
+        rng = np.random.default_rng(i)
+        sig_p = float(np.mean(sig ** 2))
+        noise_p = sig_p / (10 ** (-15 / 10)) * (2500.0 / (fs / 2))
+        frames.append((sig + np.sqrt(noise_p / 2) * rng.standard_normal(len(sig))).astype(np.float32))
+    n = max(len(f) for f in frames)
+    mix = np.zeros(n, dtype=np.float32)
+    for f in frames:
+        mix[:len(f)] += f
+    stream = np.concatenate([np.zeros(int(fs)), mix, np.zeros(int(fs * 8))]).astype(np.float32)
+    dec = FT8Decoder(fs, emit=None, mode="FT8", center=1500.0)
+    step = int(fs * 0.025)
+    for i in range(0, len(stream), step):
+        dec.process(stream[i:i + step])
+        if (i // step) % 20 == 19:
+            dec.try_decode()
+    dec.flush()
+    texts = {d[0] for d in dec.decodes}
+    for want in ("CQ F1ABC JN18", "R1BGR IZ3KLB JN55", "F1ABC K1ABC -12"):
+        assert any(want in t for t in texts), f"{want!r} absent de {texts}"
+    assert hasattr(dec, "dropped") and dec.dropped == 0
+    print(f"multi-stations ok : {sorted(texts)}")
+
+
 if __name__ == "__main__":
     test_crc_vector()
     test_unpack_pack()
     test_ldpc_roundtrip()
     test_audio_roundtrip()
     test_repeated_frame_is_emitted_again()
+    test_multi_station_same_slot()
     print("Tous les tests FT8 passent.")

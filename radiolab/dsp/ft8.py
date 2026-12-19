@@ -74,7 +74,9 @@ FT4_RVEC = [int(b) for b in "".join(format(x, "08b") for x in
 SPS = 32                      # échantillons par symbole après retour autour de 0 Hz
 HOP_S = 2.0                   # une analyse toutes les 2 s
 MAX_CANDIDATES = 160
-MAX_PASSES = 3                # passes successives, en retirant à chaque fois les signaux décodés
+MAX_PASSES = 6                # passes successives, en retirant à chaque fois les signaux décodés
+                               # (la boucle s'arrête dès qu'une passe ne trouve plus rien : 6 ne coûte
+                               #  rien au repos, mais décode les empilements de stations faibles)
 SYNC_MIN = 1.2                # pic de synchronisation minimal, par rapport au niveau courant de la bande
 
 
@@ -268,6 +270,7 @@ class FT8Decoder:
         self.last_pass_s = 0.0
         self.last_candidates = 0
         self.passes = 0
+        self.dropped = 0                                               # analyses perdues (file pleine : CPU trop lent)
 
     # ---------------------------------------------------------------- arrivée de l'audio
     def process(self, audio):
@@ -286,10 +289,11 @@ class FT8Decoder:
                 self._due += self.hop
 
     def _submit(self, x, t_end):
-        while self._jobs.qsize() >= 3:                                 # en retard : on laisse tomber le plus ancien
+        while self._jobs.qsize() >= 6:                                 # en retard : on laisse tomber le plus ancien (compté)
             try:
                 self._jobs.get_nowait()
                 self._jobs.task_done()
+                self.dropped += 1
             except queue.Empty:
                 break
         self._jobs.put((x, t_end))
@@ -350,8 +354,11 @@ class FT8Decoder:
         secs = self.samples_received / self.fs if self.fs else 0
         if secs < self.window_s:
             return "%s : écoute, première analyse dans %.0f s" % (self.mode, self.window_s - secs)
-        return "%s : %d message(s) | %d candidat(s) | analyse en %.2f s" % (
+        msg = "%s : %d message(s) | %d candidat(s) | analyse en %.2f s" % (
             self.mode, len(self.messages), self.last_candidates, self.last_pass_s)
+        if self.dropped:
+            msg += " | %d analyse(s) PERDUES (CPU trop lent)" % self.dropped
+        return msg
 
     # ---------------------------------------------------------------- une analyse
     def _run(self, x, t_end):
