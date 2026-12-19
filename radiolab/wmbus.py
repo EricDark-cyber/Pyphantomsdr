@@ -42,9 +42,11 @@ import argparse
 import collections
 import json
 import math
+import os
 import queue
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -374,6 +376,47 @@ def interpret(frame):
     return info
 
 
+def _candidate_dirs():
+    """Dossiers où chercher l'exécutable wmbusmeters : dossier de l'exe, _internal
+    (PyInstaller), racine du dépôt, tools/wmbusmeters/, cwd."""
+    dirs = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        dirs.append(meipass)
+    try:
+        dirs.append(os.path.dirname(os.path.abspath(sys.argv[0] or ".")))
+    except Exception:
+        pass
+    dirs.append(os.getcwd())
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # racine du dépôt
+    dirs.append(root)
+    dirs.append(os.path.join(root, "tools", "wmbusmeters"))
+    out, seen = [], set()
+    for d in dirs:
+        if d and d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def find_wmbusmeters(program=""):
+    """Localise wmbusmeters : commande saisie d'abord, puis dossier de l'exe, _internal,
+    racine du dépôt, tools/wmbusmeters/, cwd, et enfin le PATH. Chaîne vide si absent."""
+    p = (program or "").strip().strip('"')
+    if p:
+        if os.path.isfile(p):
+            return p
+        w = shutil.which(p)
+        return w or p
+    names = ("wmbusmeters.exe", "wmbusmeters") if sys.platform == "win32" else ("wmbusmeters",)
+    for d in _candidate_dirs():
+        for n in names:
+            c = os.path.join(d, n)
+            if os.path.isfile(c):
+                return c
+    return shutil.which("wmbusmeters") or ""
+
+
 KEY_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 
 
@@ -389,6 +432,7 @@ def wmbusmeters_command(frame, program="wmbusmeters", name="MonCompteur", key=No
     """Commande wmbusmeters qui interprète cette trame, et elle seule (pilote choisi par wmbusmeters).
     `key` : clé AES fournie par le gestionnaire (32 hex) -> --key= ; sinon NOKEY."""
     frame = bytes(frame)
+    program = (program or "").strip() or find_wmbusmeters() or "wmbusmeters"
     k = clean_key(key)
     tail = "--key=%s" % k if k else "NOKEY"
     return "%s --format=json %s %s auto %s %s" % (program, frame.hex().upper(), name, frame_id(frame), tail)
@@ -406,6 +450,11 @@ def run_wmbusmeters(program, frame, timeout=20.0, key=None):
     k = clean_key(key)
     if interpret(frame)["content"] == "chiffré" and k is None:
         raise ValueError("trame chiffrée : on s'arrête là (il faudrait la clé fournie par le gestionnaire)")
+    if not program:
+        program = find_wmbusmeters()
+    if not program:
+        raise RuntimeError("wmbusmeters introuvable : l'installer (PATH) ou le placer à côté de "
+                           "l'exe / dans tools\\wmbusmeters — voir tools/wmbusmeters/README.md")
     if isinstance(program, (list, tuple)):
         start = list(program)
     else:                                            # sous Windows on garde les barres obliques inverses des chemins
@@ -509,8 +558,8 @@ class MeterReader:
             # la commande AFFICHEE reste en NOKEY (la clé ne part pas dans le presse-papiers),
             # seul l'appel automatique interne passe --key=.
             if info["content"] != "chiffré" or self.key:
-                shown = " ".join(self.program) if isinstance(self.program, list) else self.program
-                reading["command"] = wmbusmeters_command(frame, shown or "wmbusmeters")
+                shown = " ".join(self.program) if isinstance(self.program, list) else (self.program or "").strip()
+                reading["command"] = wmbusmeters_command(frame, shown or find_wmbusmeters() or "wmbusmeters")
                 if self.program and info["index_m3"] is None:
                     self._ask(reading)
         with self._lock:
@@ -533,7 +582,7 @@ class MeterReader:
             if reading is None:
                 return
             try:
-                answer = run_wmbusmeters(self.program, bytes.fromhex(reading["hex"]), key=self.key)
+                answer = run_wmbusmeters(self.program or find_wmbusmeters(), bytes.fromhex(reading["hex"]), key=self.key)
             except Exception as e:
                 answer = {"error": "wmbusmeters : %s" % e}
             if len(self._answers) > 200:
