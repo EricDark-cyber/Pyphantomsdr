@@ -3,22 +3,35 @@
 <head>
 <meta charset="utf-8" />
 <title>ADS-B Map</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<!-- Leaflet embarque localement (assets/), avec repli CDN si absent -->
+<link rel="stylesheet" href="leaflet.css"
+      onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'" />
+<script src="leaflet.js"
+        onerror="var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';document.head.appendChild(s);"></script>
 <style>
   html, body, #map { height: 100%; margin: 0; background: #0d1014; }
   .leaflet-popup-content { font-family: sans-serif; font-size: 12px; }
+  #offline { color: #8b98a9; font: 12px sans-serif; padding: 6px; display: none; }
 </style>
 </head>
 <body>
 <div id="map"></div>
+<div id="offline">Carte : Leaflet indisponible (ni local ni CDN) — liste ADS-B seule.</div>
 <script>
-var map = L.map('map').setView([48.85, 2.35], 6);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  attribution: '© OpenStreetMap'
-}).addTo(map);
+// Tout est protege : si Leaflet (L) n'est pas charge (hors-ligne, CDN bloque),
+// aucun "Uncaught ReferenceError: L is not defined" n'est leve dans la console.
+var map = null;
 var markers = {};
+if (typeof L !== 'undefined') {
+  map = L.map('map').setView([48.85, 2.35], 6);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap'
+  }).addTo(map);
+} else {
+  document.getElementById('offline').style.display = 'block';
+}
 function updateAircraft(list) {
+  if (!map || typeof L === 'undefined') return;   // no-op sans Leaflet
   var seen = {};
   list.forEach(function(ac) {
     if (!ac.lat || !ac.lon) return;
