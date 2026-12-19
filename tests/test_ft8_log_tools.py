@@ -67,3 +67,19 @@ def test_compare_ft8_logs(tmp_path, capsys):
     assert "appariés (même message) : 1" in out
     assert "seulement PyPhantom : 0" in out and "seulement WSJT-X : 1" in out
     assert "R1BGR IZ3KLB JN55" in out            # exemple du côté WSJT-X seul
+
+
+def test_compare_freq_filter(tmp_path, capsys):
+    """--freq ne garde que la fréquence demandée (les logs contiennent souvent plusieurs bandes)."""
+    compare = _load("compare_ft8_logs")
+    pp = tmp_path / "FT8.log"
+    pp.write_text("2026-12-19 16:00:13  7.074 MHz  FT8  CQ F1ABC JN18  -13dB   779Hz\n"
+                  "2026-12-19 17:35:01  3.573 MHz  FT8  CQ IQ0AK JN40  -12dB  1618Hz\n", encoding="utf-8")
+    wx = tmp_path / "ALL.TXT"
+    wx.write_text("261219_160000     7.074 Rx FT8    -14  0.1  779 CQ F1ABC JN18\n"
+                  "261219_173500     3.573 Rx FT8    -12  0.2 1618 CQ IQ0AK JN40\n", encoding="utf-8")
+    compare.main([str(pp), str(wx), "--freq", "3.573"])
+    out, _ = capsys.readouterr()
+    assert "PyPhantomSDR : 1 décodages" in out and "WSJT-X : 1 décodages" in out
+    assert "appariés (même message) : 1" in out and "seulement PyPhantom : 0" in out and "seulement WSJT-X : 0" in out
+    assert "F1ABC" not in out                                     # la ligne 7.074 a été filtrée

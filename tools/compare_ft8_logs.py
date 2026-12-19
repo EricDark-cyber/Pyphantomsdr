@@ -17,31 +17,31 @@ import datetime
 import re
 import sys
 
-PP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})\s+[\d.]+ MHz\s+FT8\s+(.*?)\s+(-?\d+)dB\s+(\d+)Hz")
-WX_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\s+[\d.]+\s+Rx\s+FT8\s+(-?\d+)\s+-?[\d.]+\s+(\d+)\s+(.*)$")
+PP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2}):(\d{2})\s+([\d.]+) MHz\s+FT8\s+(.*?)\s+(-?\d+)dB\s+(\d+)Hz")
+WX_RE = re.compile(r"^(\d{6})_(\d{2})(\d{2})(\d{2})\s+([\d.]+)\s+Rx\s+FT8\s+(-?\d+)\s+-?[\d.]+\s+(\d+)\s+(.*)$")
 
 norm = lambda m: re.sub(r"\s+", " ", m.strip().upper())
 
 
-def parse_pyphantom(path, day):
+def parse_pyphantom(path, day, freq=""):
     out = []
     for line in open(path, encoding="utf-8", errors="replace"):
         m = PP_RE.match(line)
-        if m:
+        if m and (not freq or m.group(5) == freq):
             d = datetime.date.fromisoformat(m.group(1))
             t = datetime.datetime.combine(d, datetime.time(int(m.group(2)), int(m.group(3)), int(m.group(4))))
-            out.append(dict(t=t.timestamp(), msg=norm(m.group(5)), snr=int(m.group(6)), df=int(m.group(7)), raw=line.strip()))
+            out.append(dict(t=t.timestamp(), msg=norm(m.group(6)), snr=int(m.group(7)), df=int(m.group(8)), raw=line.strip()))
     return out, day
 
 
-def parse_wsjt_x(path, day):
+def parse_wsjt_x(path, day, freq=""):
     out = []
     for line in open(path, encoding="utf-8", errors="replace"):
         m = WX_RE.match(line)
-        if m:
-            yy, mo, dd = 2000 + int(m.group(1)), int(m.group(2)), int(m.group(3))
-            t = datetime.datetime(yy, mo, dd, int(m.group(4)), int(m.group(5)), int(m.group(6)))
-            out.append(dict(t=t.timestamp(), msg=norm(m.group(9)), snr=int(m.group(7)), df=int(m.group(8)), raw=line.strip()))
+        if m and (not freq or m.group(5) == freq):
+            yy, mo, dd = 2000 + int(m.group(1)[:2]), int(m.group(1)[2:4]), int(m.group(1)[4:6])
+            t = datetime.datetime(yy, mo, dd, int(m.group(2)), int(m.group(3)), int(m.group(4)))
+            out.append(dict(t=t.timestamp(), msg=norm(m.group(8)), snr=int(m.group(6)), df=int(m.group(7)), raw=line.strip()))
     return out
 
 
@@ -70,18 +70,19 @@ def main(argv=None):
     ap.add_argument("all_txt")
     ap.add_argument("--date", default="", help="date du jour (AAAA-MM-JJ) si le log PyPhantom n'en a pas")
     ap.add_argument("--win", type=float, default=25.0, help="fenêtre d'appariement en secondes (défaut 25)")
+    ap.add_argument("--freq", default="", help="ne comparer que cette fréquence en MHz (ex. --freq 3.573)")
     args = ap.parse_args(argv)
 
-    pp, day = parse_pyphantom(args.log_pyphantom, None)
+    pp, day = parse_pyphantom(args.log_pyphantom, None, args.freq)
     if not pp and args.date:
         day = datetime.date.fromisoformat(args.date)
-        pp, _ = parse_pyphantom(args.log_pyphantom, day)
+        pp, _ = parse_pyphantom(args.log_pyphantom, day, args.freq)
     if not pp:
         first = open(args.log_pyphantom, encoding="utf-8", errors="replace").readline()
         m = re.match(r"^(\d{4}-\d{2}-\d{2})", first)
         if not m:
             raise SystemExit("log PyPhantom non reconnu (ni date en ligne 1, ni --date)")
-    wx = parse_wsjt_x(args.all_txt, None)
+    wx = parse_wsjt_x(args.all_txt, None, args.freq)
     if not wx:
         raise SystemExit("ALL.TXT non reconnu (format attendu : 261219_160000  7.074 Rx FT8 ...)")
 
