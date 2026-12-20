@@ -259,3 +259,13 @@ if __name__ == "__main__":
     test_multi_station_same_slot()
     test_weak_signal_minus20db()
     print("Tous les tests FT8 passent.")
+
+
+def test_decimation_entree_12k():
+    """A 48 kHz en entree, le decodeur decime vers ~12 kHz (bande FT8 = 100..3200 Hz) :
+    4x moins de RAM/CPU en interne, sans changer le debit d'entree."""
+    d = FT8Decoder(48_000, emit=None, center=1500.0)
+    assert d._decim == 4 and d.fs == 12_000.0 and d._decim_fir is not None
+    d2 = FT8Decoder(12_500, emit=None, center=1500.0)   # deja proche de 12 kHz : pas de decimation
+    assert d2._decim == 1 and d2.fs == 12_500.0 and d2._decim_fir is None
+    assert d.last_error is None

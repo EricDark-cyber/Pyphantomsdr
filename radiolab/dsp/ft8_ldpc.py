@@ -106,39 +106,78 @@ def build_H():
     return H
 
 
+class LDPCDecoder:
+    """Propagation de croyance (somme-produit) VECTORISEE par lots, plusieurs mots a la fois.
+
+    Chaque equation de parite relie 6 ou 7 bits ; chaque bit figure dans 3 equations.  A chaque
+    tour, chaque equation dit a chacun de ses bits ce qu'il devrait valoir d'apres les autres ;
+    on s'arrete des que toutes les equations sont satisfaites.
+
+    Convention d'entree : LLR > 0 => bit 1 (comme dans ft8.py).  decode() rend (reussi (B,), bits (B, 174)).
+    """
+
+    def __init__(self, H=None):
+        H = build_H() if H is None else H
+        self.H = H
+        self.M, self.N = H.shape
+        rows = [np.flatnonzero(H[i]) for i in range(self.M)]
+        self.W = max(len(r) for r in rows)
+        self.idx = np.full((self.M, self.W), self.N, dtype=np.int64)      # N = bit fictif (cases vides)
+        self.mask = np.zeros((self.M, self.W), dtype=bool)
+        for i, r in enumerate(rows):
+            self.idx[i, :len(r)] = r
+            self.mask[i, :len(r)] = True
+        flat = self.idx.ravel()
+        self.edges = np.array([np.flatnonzero(flat == n) for n in range(self.N)])    # (N, 3)
+
+    def decode(self, llr, iters=30):
+        """llr : (B, 174), positif = bit a 1.  Retourne (reussi (B,), bits (B, 174))."""
+        llr = -np.atleast_2d(np.asarray(llr, dtype=np.float64))      # en interne : log(P0 / P1)
+        B = llr.shape[0]
+        c2v = np.zeros((B, self.M * self.W))
+        done = np.zeros(B, dtype=bool)
+        out = np.zeros((B, self.N), dtype=np.uint8)
+        pad_l = np.full((B, 1), 1e3)
+        pad_b = np.zeros((B, 1), dtype=np.int64)
+        for _ in range(iters):
+            tot = llr + c2v[:, self.edges].sum(axis=2)
+            hard = (tot < 0).astype(np.int64)
+            synd = np.concatenate([hard, pad_b], axis=1)[:, self.idx].sum(axis=2) & 1
+            ok = ~synd.any(axis=1)
+            new = ok & ~done
+            out[new] = hard[new]
+            done |= ok
+            if done.all():
+                break
+            v2c = np.concatenate([tot, pad_l], axis=1)[:, self.idx] - c2v.reshape(B, self.M, self.W)
+            t = np.tanh(np.clip(v2c, -40.0, 40.0) / 2.0)
+            t = np.where(self.mask, t, 1.0)
+            t = np.where(np.abs(t) < 1e-12, 1e-12, t)
+            ex = np.clip(t.prod(axis=2, keepdims=True) / t, -0.999999999999, 0.999999999999)
+            c2v = (2.0 * np.arctanh(ex) * self.mask).reshape(B, self.M * self.W)
+        return done, out
+
+
 class FT8LDPC:
-    """Decodeur LDPC(174,91) par propagation de croyance (sum-product)."""
+    """Decodeur LDPC(174,91) par propagation de croyance.
+
+    ANCIENNE convention conservee pour compatibilite : decode() prend 174 LLR avec
+    signe >0 => bit 0 et retourne les 174 bits durs.  Le calcul reel est le
+    LDPCDecoder vectorise ci-dessus (beaucoup plus rapide que l'ancienne boucle Python).
+    """
 
     def __init__(self):
         self.H = build_H()
         self.m, self.n = self.H.shape
         self.k = 91
-        self.max_iter = 30
-        self.check_nodes = [np.where(self.H[i])[0] for i in range(self.m)]
-        self.var_nodes = [np.where(self.H[:, j])[0] for j in range(self.n)]
+        self.max_iter = 100
+        self._dec = LDPCDecoder(self.H)
 
-    def decode(self, soft_bits):
+    def decode(self, soft_bits, iters=None):
         """Decode 174 LLR (signe : >0 => bit 0). Retourne les 174 bits durs."""
-        llr0 = np.zeros(self.n, dtype=np.float64)
-        n_in = min(len(soft_bits), self.n)
-        llr0[:n_in] = np.asarray(soft_bits[:n_in], dtype=np.float64)
-        e = np.zeros((self.m, self.n), dtype=np.float64)
-        for _ in range(self.max_iter):
-            total = llr0 + e.sum(axis=0)
-            m_cv = np.zeros_like(e)
-            for j, cn in enumerate(self.check_nodes):
-                m_cv[j, cn] = total[cn] - e[j, cn]
-            for j, cn in enumerate(self.check_nodes):
-                t = np.tanh(m_cv[j, cn] / 2.0)
-                prod = float(np.prod(t))
-                safe = np.where(np.abs(t) < 1e-9, 1e-9, t)
-                excl = prod / safe
-                excl = np.where(np.abs(t) < 1e-9, np.sign(prod) * 1.0, excl)
-                e[j, cn] = 2.0 * np.arctanh(np.clip(excl, -0.999999, 0.999999))
-            hard = ((llr0 + e.sum(axis=0)) < 0).astype(np.uint8)
-            if np.all((self.H @ hard) % 2 == 0):
-                break
-        return hard
+        llr = -np.asarray(soft_bits[:self.n], dtype=np.float64)   # >0 => bit 1 pour LDPCDecoder
+        ok, bits = self._dec.decode(llr[None, :], iters=iters or self.max_iter)
+        return bits[0]
 
     def check(self, bits):
         """Vrai si le syndrome est nul (mot de code valide)."""
