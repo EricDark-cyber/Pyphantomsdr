@@ -1,15 +1,10 @@
-"""Décodeur Contestia complet.
+"""Shim : le vrai decodeur est radiolab.dsp.contestia (source unique dans radiolab/dsp).
 
-Contestia : variante d'Olivia pour les concours.
+Plus de copie ici : tout nom public de radiolab.dsp.contestia est reexporte tel quel,
+les deux packages partagent exactement les memes objets.
 """
-import numpy as np
-from .olivia import OliviaDecoder
+from radiolab.dsp import contestia as _src
 
-
-class ContestiaDecoder(OliviaDecoder):
-    """Contestia utilise la même modulation qu'Olivia."""
-
-    def __init__(self, fs=8000):
-        super().__init__(fs=fs, tones=16)
-        self.baud = 62.5
-        self.samples_per_symbol = int(fs / self.baud)
+globals().update({k: v for k, v in vars(_src).items() if not k.startswith("_")})
+__all__ = [k for k in vars(_src) if not k.startswith("_")]
+del _src

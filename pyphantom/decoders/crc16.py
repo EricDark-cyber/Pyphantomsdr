@@ -1,27 +1,10 @@
-"""CRC-16 pour AIS (polynôme 0x1021, CRC-CCITT)."""
+"""Shim : le vrai decodeur est radiolab.dsp.crc16 (source unique dans radiolab/dsp).
 
+Plus de copie ici : tout nom public de radiolab.dsp.crc16 est reexporte tel quel,
+les deux packages partagent exactement les memes objets.
+"""
+from radiolab.dsp import crc16 as _src
 
-def crc16(data):
-    """Calcule le CRC-16 CCITT sur des données."""
-    poly = 0x1021
-    if isinstance(data, (bytes, bytearray)):
-        bits = []
-        for b in data:
-            for i in range(7, -1, -1):
-                bits.append((b >> i) & 1)
-    else:
-        bits = list(data)
-
-    crc = 0xFFFF
-    for b in bits:
-        crc ^= (b << 15)
-        if crc & 0x8000:                        # un decalage par bit (CRC MSB-first)
-            crc = ((crc << 1) ^ poly) & 0xFFFF
-        else:
-            crc = (crc << 1) & 0xFFFF
-    return crc ^ 0xFFFF
-
-
-def check_crc16(data, received_crc):
-    """Vérifie le CRC-16."""
-    return crc16(data) == received_crc
+globals().update({k: v for k, v in vars(_src).items() if not k.startswith("_")})
+__all__ = [k for k in vars(_src) if not k.startswith("_")]
+del _src
