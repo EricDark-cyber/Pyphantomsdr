@@ -62,5 +62,5 @@ def test_gui_has_tetra_panel_and_worker_wiring():
     # le worker alimente le decodeur TETRA depuis le flux I/Q
     assert "tetraReady = Signal(str)" in worker_src
     assert "tetra_decim_for_fs" in worker_src
-    assert "self.tetra.process(" in worker_src
+    assert "tetra.process(" in worker_src
     assert "PolyDDC" in worker_src

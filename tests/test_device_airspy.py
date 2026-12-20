@@ -135,6 +135,10 @@ def test_airspy_device_adapter(monkeypatch):
     dev.set_gain_mode("sensitivity")
     dev.set_gain_fraction(1.0)
     assert dev._src.gain == 21.0 and dev._src.gain_mode == "sensitivity"
+    # set_gain_mode re-applique le gain au materiel (pas seulement en interne)
+    dev.set_gain_fraction(0.25)
+    dev.set_gain_mode("linearity")
+    assert dev._src.gain_mode == "linearity" and dev._src.gain == 0.25 * 21.0
     dev.set_bias_tee(True)
     assert dev._src.bias is True
     # setup : debit + frequence + gain
@@ -146,6 +150,17 @@ def test_airspy_device_adapter(monkeypatch):
     out = dev.read(100)
     assert len(out) == 100 and out.dtype == np.complex64
     assert np.allclose(out[:64], 1.0) and np.allclose(out[64:], 2.0)
+    # le surplus (28 echantillons) n'est PAS perdu : il est renvoye par le read suivant
+    dev._on_block(np.ones(64, dtype=np.complex64) * 3)
+    out2 = dev.read(50)
+    assert len(out2) == 50
+    assert np.allclose(out2[:28], 2.0) and np.allclose(out2[28:], 3.0)
+    # aucun echantillon perdu au total : 64+64+64 = 100 + 50 + reste
+    assert 100 + 50 + len(dev._rem) == 192
+    # file bornee : au-dela de maxlen, les blocs sont laches et comptes
+    for _ in range(70):
+        dev._on_block(np.ones(64, dtype=np.complex64))
+    assert dev.dropped_blocks >= 6 and len(dev._buf) == dev._buf.maxlen
     # supported_sample_rates filtre sur celles du dongle
     assert 2_500_000.0 in dev.supported_sample_rates([250_000, 2_500_000, 10_000_000])
     assert 250_000.0 not in dev.supported_sample_rates([250_000, 2_500_000, 10_000_000])

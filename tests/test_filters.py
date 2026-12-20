@@ -134,3 +134,19 @@ if __name__ == "__main__":
     test_mixer()
     test_linear_resampler()
     print("Tous les tests filtres passent.")
+
+
+def test_polyddc_zero_offset_uses_real_taps():
+    """PolyDDC sans decalage (w == 0, cas du Demodulator) : coefficients reels float32
+    et pas de rotation de phase appliquee en sortie -> ~2x moins cher."""
+    from pyphantom.filters import PolyDDC
+    d = PolyDDC(2_500_000.0, 10, 100e3)
+    assert d.w == 0.0 and d.g.dtype == np.float32
+    rng = np.random.default_rng(0)
+    x = (rng.standard_normal(20000) + 1j * rng.standard_normal(20000)).astype(np.complex64)
+    y = d.process(x)
+    assert len(y) > 0 and y.dtype == np.complex64
+    d.set_offset(1000.0)                        # avec decalage : retour aux coefficients complexes
+    assert d.g.dtype == np.complex64
+    y2 = d.process(x)
+    assert len(y2) > 0

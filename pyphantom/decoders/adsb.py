@@ -84,13 +84,15 @@ class ADSBDecoder:
             half = max(int(self.sps * 0.4), 1)
             p0 = float(np.max(buf[center - half:center]))
             p1 = float(np.max(buf[center:center + half]))
-            bits.append(1 if p1 > p0 else 0)
+            bits.append(1 if p0 > p1 else 0)   # PPM Mode S : bit 1 = impulsion dans la PREMIERE moitie
         if len(bits) < 56:
             return None
         # Convertir en hex
         data = 0
         for bit in bits[:112]:
             data = (data << 1) | bit
+        if len(bits) >= 112 and crc24(bits) != 0:
+            return None                            # CRC-24 Mode S invalide : trame rejetee (anti-faux positifs)
         df = (data >> (112 - 5)) & 0x1F if len(bits) >= 112 else (data >> (56 - 5)) & 0x1F
         icao = None
         if len(bits) >= 32:
@@ -118,7 +120,7 @@ def decode_adsb_payload(msg, cpr_tracker=None, timestamp=0.0):
         return msg
     if msg.get("df") not in (17, 18):
         return msg
-    me = (data >> 56) & 0xFFFFFFFFFFFFFF
+    me = (data >> 24) & 0xFFFFFFFFFFFFFF    # trame 112 bits : DF(5)+CA(3)+ME(56)+CRC(24)
     tc = (me >> 51) & 0x1F
     msg["tc"] = int(tc)
 
@@ -142,7 +144,7 @@ def decode_adsb_payload(msg, cpr_tracker=None, timestamp=0.0):
         cpr_lon = me & 0x1FFFF
         is_odd = bool((me >> 34) & 1)  # F flag? actually the odd/even is in a specific bit
         # Correction : le bit odd/even est le bit 21 du ME pour airborne (simplifié ici)
-        is_odd = bool((me >> 21) & 1)
+        # bit F (odd/even) = bit 34 du ME (la ligne >> 21 ci-dessus etait un ecrasement faux)
         icao = msg.get("icao")
         if cpr_tracker and icao and cpr_lat and cpr_lon:
             pos = cpr_tracker.update(icao, cpr_lat, cpr_lon, is_odd, timestamp, airborne=True)
