@@ -170,8 +170,9 @@ def rgb_to_ycc(rgb):
     return y, 128 + 0.713 * (r - y), 128 + 0.564 * (b - y)
 
 
-def sstv_signal(mode, img, clock_error=0.0):
-    """Suite (fréquence, durée en ms) puis conversion en échantillons ; clock_error simule une horloge d'émetteur fausse."""
+def sstv_signal(mode, img, clock_error=0.0, freq_offset_hz=0.0):
+    """Suite (fréquence, durée en ms) puis conversion en échantillons ; clock_error simule une horloge
+    d'émetteur fausse, freq_offset_hz un mauvais accord SSB (toutes les tonalités décalées)."""
     seq = [(1900.0, 300.0), (1200.0, 10.0), (1900.0, 300.0), (1200.0, 30.0)]
     bits = [(mode["vis"] >> k) & 1 for k in range(7)]
     bits.append(sum(bits) % 2)
@@ -193,6 +194,12 @@ def sstv_signal(mode, img, clock_error=0.0):
         for row in img:
             seq += [(1500.0, 1.5)] + scan(row[:, 1], dur) + [(1500.0, 1.5)] + scan(row[:, 2], dur)
             seq += [(1200.0, 9.0), (1500.0, 1.5)] + scan(row[:, 0], dur)
+    elif name.startswith("Wraase"):                             # SC2-180 : synchro 5.5225 ms puis R,G,B 235 ms
+        dur = mode["scans"][0][2]
+        for row in img:
+            seq += [(1200.0, 5.5225), (1500.0, 0.5)]
+            for ch in (0, 1, 2):
+                seq += scan(row[:, ch], dur)
     elif name.startswith("PD"):
         dur = mode["scans"][0][2]
         y, cr, cb = rgb_to_ycc(img)
@@ -212,7 +219,7 @@ def sstv_signal(mode, img, clock_error=0.0):
             seq += [(1200.0, 9.0), (1500.0, 3.0)] + scan(y[k], 88.0)
             seq += [(1500.0 if k % 2 == 0 else 2300.0, 4.5), (1900.0, 1.5)] + scan(c, 44.0)
     seq = [(1900.0, 400.0)] + seq + [(1900.0, 300.0)]
-    freqs = np.array([f for f, _ in seq]); ends = np.cumsum([d for _, d in seq]) * 1e-3 * (1.0 + clock_error)
+    freqs = np.array([f + freq_offset_hz for f, _ in seq]); ends = np.cumsum([d for _, d in seq]) * 1e-3 * (1.0 + clock_error)
     t = np.arange(int(ends[-1] * FS)) / FS
     return freqs[np.minimum(np.searchsorted(ends, t, side="right"), len(freqs) - 1)]
 
@@ -234,7 +241,7 @@ def check_sstv(mode, rows, img, tol):
 @pytest.mark.parametrize("name,lines,tol", [("Martin M2", 24, 9), ("Scottie S2", 24, 9), ("Martin M1", 12, 7),
                                             ("Scottie S1", 12, 7), ("Scottie DX", 6, 12), ("PD120", 24, 12), ("PD90", 12, 9),
                                             ("PD50", 12, 12), ("PD160", 12, 14), ("PD180", 12, 12), ("PD240", 6, 14), ("PD290", 6, 16),
-                                            ("Robot 36", 24, 12), ("Robot 72", 24, 14)])
+                                            ("Robot 36", 24, 12), ("Robot 72", 24, 14), ("Wraase SC2-180", 8, 12)])
 def test_sstv(name, lines, tol):
     mode = dict(next(m for m in SSTV_MODES if m["name"] == name))
     img = sstv_picture(mode["width"], lines)
@@ -289,3 +296,34 @@ def test_sstv_in_fm():
         mode["lines"] = saved
     assert rx.digi.finished == 1
     check_sstv(mode, rows, img, 14)
+
+
+def test_sstv_ssb_offset():
+    """Accord SSB décalé de +60 Hz : le VIS est quand même verrouillé, l'offset estimé puis compensé."""
+    mode = next(m for m in SSTV_MODES if m["name"] == "Martin M2")
+    img = sstv_picture(320, 12)
+    saved, mode["lines"] = mode["lines"], 12
+    try:
+        rx, rows = run(to_rf(sstv_signal(mode, img, freq_offset_hz=60.0), 30), "SSTV")
+    finally:
+        mode["lines"] = saved
+    assert rx.digi.image_id == 1 and "Martin M2" in "".join(rx.digi_text)
+    assert abs(rx.digi.freq_offset_hz - 60.0) < 15.0, rx.digi.freq_offset_hz
+    check_sstv(mode, rows, img, 12)
+
+
+def test_sstv_interrupted_then_next():
+    """Émission coupée en cours d'image puis bruit : le décodeur abandonne ("signal perdu")
+    et verrouille bien l'en-tête VIS de l'image suivante."""
+    mode = next(m for m in SSTV_MODES if m["name"] == "Martin M2")
+    saved = mode["lines"]
+    try:
+        mode["lines"] = 40
+        sig1 = sstv_signal(mode, sstv_picture(320, 40))[: int(FS * 3.5)]     # image coupée après ~3,5 s (assez de synchros)
+        sig2 = sstv_signal(mode, sstv_picture(320, 40))                      # image suivante, complète
+        noise = np.full(int(FS * 8.0), 1700.0)                                # 8 s sans synchro
+        rx, rows = run(to_rf(np.concatenate([sig1, noise, sig2]), 30), "SSTV")
+    finally:
+        mode["lines"] = saved
+    text = "".join(rx.digi_text)
+    assert "signal perdu" in text and rx.digi.image_id == 2 and text.count("terminée") == 1, (text, rx.digi.image_id)

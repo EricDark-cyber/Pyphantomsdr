@@ -500,4 +500,5 @@ def test_sstv_vis_codes_conformes_norme():
     assert VIS_CODES[0x08] == "Robot 36" and VIS_CODES[0x0C] == "Robot 72"
     assert VIS_CODES[0x5D] == "PD50" and VIS_CODES[0x63] == "PD90" and VIS_CODES[0x5F] == "PD120"
     assert VIS_CODES[0x62] == "PD160" and VIS_CODES[0x60] == "PD180" and VIS_CODES[0x61] == "PD240" and VIS_CODES[0x5E] == "PD290"
-    assert len(VIS_CODES) == 14
+    assert VIS_CODES[0x37] == "Wraase SC2-180"
+    assert len(VIS_CODES) == 15
