@@ -200,8 +200,12 @@ def _pd(name, vis, width, pairs, scan):
 SSTV_MODES = [
     _martin("Martin M1", 44, 146.432), _martin("Martin M2", 40, 73.216),
     _scottie("Scottie S1", 60, 138.240), _scottie("Scottie S2", 56, 88.064), _scottie("Scottie DX", 76, 345.600),
-    _pd("PD90", 99, 320, 128, 170.240), _pd("PD120", 95, 640, 248, 121.600), _pd("PD180", 96, 640, 248, 183.040),
+    _pd("PD50", 93, 320, 128, 91.520), _pd("PD90", 99, 320, 128, 170.240),
+    _pd("PD120", 95, 640, 248, 121.600), _pd("PD160", 98, 512, 200, 195.584),
+    _pd("PD180", 96, 640, 248, 183.040), _pd("PD240", 97, 640, 248, 244.480), _pd("PD290", 94, 800, 308, 228.800),
     _mode("Robot 36", 8, 320, 240, 150.0, 9.0, 0.0, [("y", 12.0, 88.0), ("c", 106.0, 44.0)], kind="robot36"),
+    _mode("Robot 72", 12, 320, 240, 300.0, 9.0, 0.0,
+          [("y", 12.0, 138.0), ("cr", 156.0, 69.0), ("cb", 231.0, 69.0)], kind="robot72"),
 ]
 SSTV_BY_VIS = {m["vis"]: m for m in SSTV_MODES}
 
@@ -349,13 +353,16 @@ class SSTVDecoder:
                 self._drift += 0.05 * gap                                      # estimation de l'écart d'horloge de l'émetteur
                 self.t0 += 0.3 * gap + self._drift
             start = self.t0 + self.line * period
-            scans = {name: self._pixels(start + self._ms(at), self._ms(dur), m["width"] if name != "c" else m["width"] // 2)
+            scans = {name: self._pixels(start + self._ms(at), self._ms(dur),
+                                         m["width"] // 2 if (m["kind"].startswith("robot") and name.startswith("c")) else m["width"])
                      for name, at, dur in m["scans"]}
             if m["kind"] == "rgb":
                 self._push(np.stack([scans["r"], scans["g"], scans["b"]], axis=-1))
             elif m["kind"] == "pd":                                            # deux lignes d'image par ligne émise
                 self._push(ycc_to_rgb(scans["y1"], scans["cr"], scans["cb"]))
                 self._push(ycc_to_rgb(scans["y2"], scans["cr"], scans["cb"]))
+            elif m["kind"] == "robot72":                                       # Robot 72 : Cr et Cb a chaque ligne
+                self._push(ycc_to_rgb(scans["y"], np.repeat(scans["cr"], 2), np.repeat(scans["cb"], 2)))
             else:                                                              # Robot 36 : la couleur alterne d'une ligne à l'autre
                 chroma = np.repeat(scans["c"], 2)
                 if self.line % 2 == 0:
