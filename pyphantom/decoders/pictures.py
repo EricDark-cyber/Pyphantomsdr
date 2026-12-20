@@ -206,6 +206,8 @@ SSTV_MODES = [
     _mode("Robot 36", 8, 320, 240, 150.0, 9.0, 0.0, [("y", 12.0, 88.0), ("c", 106.0, 44.0)], kind="robot36"),
     _mode("Robot 72", 12, 320, 240, 300.0, 9.0, 0.0,
           [("y", 12.0, 138.0), ("cr", 156.0, 69.0), ("cb", 231.0, 69.0)], kind="robot72"),
+    _mode("Wraase SC2-180", 55, 320, 256, 711.0225, 5.5225, 0.0,
+          [("r", 6.0225, 235.0), ("g", 241.0225, 235.0), ("b", 476.0225, 235.0)]),
 ]
 SSTV_BY_VIS = {m["vis"]: m for m in SSTV_MODES}
 
@@ -227,7 +229,10 @@ class SSTVDecoder:
 
     def __init__(self, fs, emit):
         self.fs, self.emit = float(fs), emit
-        self.track = FrequencyTrack(fs, 1700.0, 1000.0)
+        self.track = FrequencyTrack(fs, 1700.0, 800.0)     # 900..2500 Hz : rejette le bruit hors bande
+        self.freq_offset_hz = 0.0                           # decalage d'accord SSB, mesure sur le VIS
+        self._sync_hits = 0
+        self._missed_sync = 0
         self.f = np.zeros(0)                                # fréquence instantanée, tampon glissant
         self.base = 0                                       # numéro absolu du premier échantillon du tampon
         self.mode = None
@@ -284,27 +289,41 @@ class SSTVDecoder:
         if nb < 70 + 66:
             return
         med = np.median(self.f[first:first + nb * size].reshape(nb, size), axis=1)
-        leader = np.abs(med - 1900.0) < 70.0
+        leader = np.abs(med - 1900.0) < 140.0                                  # tolere le decalage d'accord SSB
         csum = np.concatenate([[0], np.cumsum(leader)])
         per_bit = int(round(30.0 / self.BIN_MS))                               # 6 cases de 5 ms par bit
         for i in range(60, nb - 10 * per_bit - 1):
-            if med[i] > 1350.0 or csum[i] - csum[i - 60] < 40:
+            if not (1050.0 <= med[i] <= 1400.0) or csum[i] - csum[i - 60] < 40:
                 continue
             cells = med[i:i + 10 * per_bit].reshape(10, per_bit)[:, 1:per_bit - 1]
             tone = np.median(cells, axis=1)
-            if abs(tone[0] - 1200.0) > 80 or abs(tone[9] - 1200.0) > 80 or np.any(np.abs(tone[1:9] - 1200.0) > 180):
+            lead_hz = float(np.median(med[i - 55:i - 2]))
+            # coherence relative (invariante au decalage SSB) : leader - start ~ 700 Hz, start ~ stop
+            if abs(tone[0] - tone[9]) > 80.0 or abs((lead_hz - tone[0]) - 700.0) > 90.0:
                 continue
-            bits = [int(t < 1200.0) for t in tone[1:9]]
+            offset = 0.5 * ((lead_hz - 1900.0) + (0.5 * (tone[0] + tone[9]) - 1200.0))
+            if abs(offset) > 100.0:                                           # accord SSB decale de plus de 100 Hz
+                continue
+            t_bits = tone[1:9] - offset
+            if np.any(np.abs(t_bits - 1200.0) > 180.0) or np.any(np.abs(t_bits - 1200.0) < 25.0):
+                continue
+            bits = [int(t < 1200.0) for t in t_bits]
             code = sum(b << k for k, b in enumerate(bits[:7]))
             if sum(bits) % 2 != 0 or code not in SSTV_BY_VIS:
                 continue
-            a = first + (i - 1) * size                                         # front 1900 -> 1200 Hz, au plus près
-            seg = self.f[a:a + 3 * size]
-            below = np.flatnonzero(seg < 1550.0)
-            edge = a + (int(below[0]) if len(below) else size)
+            # front 1900 -> 1200 Hz lisse sur 2 ms (insensible aux clics FM isoles)
+            a = max(first + (i - 2) * size, 0)
+            seg = self.f[a:min(a + 4 * size, len(self.f))]
+            k_sm = max(int(round(self._ms(2.0))), 1)
+            sm = np.convolve(seg, np.ones(k_sm) / k_sm, "same") if k_sm > 1 else seg
+            thresh = 0.5 * (lead_hz + float(tone[0]))
+            cross = np.flatnonzero((sm[:-1] >= thresh) & (sm[1:] < thresh))
+            edge = a + (int(cross[0]) + 1 if len(cross) else 2 * size)
             self.mode = SSTV_BY_VIS[code]
-            self.t0 = self.base + edge + self._ms(300.0 + self.mode["first"])
+            self.freq_offset_hz = float(offset)
+            self.t0 = float(self.base + edge) + self._ms(300.0 + self.mode["first"])
             self.line, self.lines, self._chroma, self._drift = 0, 0, None, 0.0
+            self._sync_hits = self._missed_sync = 0
             self.image_id += 1
             self.emit("\n[SSTV : image en mode %s]\n" % self.mode["name"])
             return
@@ -312,46 +331,71 @@ class SSTVDecoder:
 
     # ---- lignes
     def _pixels(self, start, duration, count):
-        """`count` points de 0 à 255, lus entre start et start + duration (positions absolues en échantillons)."""
-        step = duration / count
-        k = max(int(round(step)), 1)
-        a = int(start) - self.base - k
-        b = int(start + duration) - self.base + k + 2
-        seg = self.f[max(a, 0):b]
-        if k > 1:
-            seg = np.convolve(seg, np.ones(k) / k, "same")                    # moyenne sur la durée d'un point
-        x = start - self.base - max(a, 0) + (np.arange(count) + 0.5) * step
-        v = np.interp(x, np.arange(len(seg)), seg)
+        """`count` points de 0 à 255 par intégration exacte (cumsum) sur chaque cellule pixel,
+        après écrêtage des pointes FM (évanouissements) et soustraction du décalage SSB."""
+        a = max(int(np.floor(start)) - self.base - 2, 0)
+        b = min(int(np.ceil(start + duration)) - self.base + 2, len(self.f))
+        if b - a < 2:
+            return np.zeros(count, dtype=np.uint8)
+        seg = np.clip(self.f[a:b] - self.freq_offset_hz, BLACK_HZ - 150.0, WHITE_HZ + 150.0)
+        cs = np.empty(len(seg) + 1, dtype=np.float64)
+        cs[0] = 0.0
+        np.cumsum(seg, dtype=np.float64, out=cs[1:])
+        edges = np.clip(np.linspace(start - self.base - a, start + duration - self.base - a, count + 1),
+                        0.0, float(len(seg)))
+        idx = np.minimum(edges.astype(np.int64), len(seg) - 1)
+        frac = edges - idx
+        val_c = cs[idx] + frac * (cs[idx + 1] - cs[idx])
+        v = (val_c[1:] - val_c[:-1]) / max(duration / count, 1e-9)
         return np.clip(np.round((v - BLACK_HZ) / (WHITE_HZ - BLACK_HZ) * 255.0), 0, 255).astype(np.uint8)
 
     def _resync(self, start):
         """Écart (en échantillons) entre l'impulsion de synchronisation attendue et celle reçue, ou 0."""
         m = self.mode
-        n = int(self._ms(m["sync"]))
-        w = int(self._ms(3.0))
-        a = int(start + self._ms(m["sync_at"])) - self.base - w
-        if a < 0 or a + n + 2 * w > len(self.f):
-            return 0.0
-        low = np.concatenate([[0], np.cumsum(self.f[a:a + n + 2 * w] < 1350.0)])
+        n = max(int(round(self._ms(m["sync"]))), 2)
+        w = max(int(round(self._ms(3.5))), 2)
+        exact = start + self._ms(m["sync_at"]) - self.base
+        a = int(np.floor(exact)) - w
+        if a < 0 or a + n + 2 * w + 1 > len(self.f):
+            return None
+        seg = self.f[a:a + n + 2 * w] - self.freq_offset_hz
+        in_sync = (seg > 1050.0) & (seg < 1350.0)      # masque : pointes FM (negatives ou hautes) exclues
+        low = np.concatenate([[0], np.cumsum(in_sync)])
         score = low[n:] - low[:-n]
-        if score.max() < 0.6 * n:
-            return 0.0
-        best = np.flatnonzero(score >= score.max() - 1)
-        return float(best.mean() - w)
+        peak = int(score.max())
+        if peak < 0.6 * n:
+            return None
+        best = np.flatnonzero(score >= peak - 1)
+        return float(a + best.mean() - exact)
 
     def _decode_lines(self):
         m = self.mode
         period = self._ms(m["period"])
+        max_drift = self._ms(0.8)                            # borne la derive d'horloge (~ +/-0,5 %)
         while self.line < m["lines"]:
             start = self.t0 + self.line * period
             if start + period + self._ms(5) > self.base + len(self.f):
                 return
             gap = self._resync(start)
-            if self.line == 0:
-                self.t0 += gap                                                 # première ligne : calage complet
-            else:                                                              # ensuite : correction douce, plus une
-                self._drift += 0.05 * gap                                      # estimation de l'écart d'horloge de l'émetteur
-                self.t0 += 0.3 * gap + self._drift
+            if gap is not None:
+                self._sync_hits += 1
+                self._missed_sync = 0
+                if self.line == 0:
+                    self.t0 += gap                          # premiere ligne : calage complet
+                else:                                       # ensuite : correction douce + derive bornee
+                    self._drift = float(np.clip(self._drift + 0.05 * gap, -max_drift, max_drift))
+                    self.t0 += 0.3 * gap + self._drift
+            else:
+                self._missed_sync += 1
+                if self.line > 0:
+                    self.t0 += self._drift                  # roue libre pendant un evanouissement
+                if self._sync_hits >= 3 and self._missed_sync >= 30:
+                    # emission interrompue : on abandonne et on retourne chercher un en-tete VIS
+                    self.emit("[SSTV : signal perdu a la ligne %d / %d]\n" % (self.line, m["lines"]))
+                    self.finished += 1
+                    self._scan_from = int(start)
+                    self.mode = None
+                    return
             start = self.t0 + self.line * period
             scans = {name: self._pixels(start + self._ms(at), self._ms(dur),
                                          m["width"] // 2 if (m["kind"].startswith("robot") and name.startswith("c")) else m["width"])
@@ -363,13 +407,21 @@ class SSTVDecoder:
                 self._push(ycc_to_rgb(scans["y2"], scans["cr"], scans["cb"]))
             elif m["kind"] == "robot72":                                       # Robot 72 : Cr et Cb a chaque ligne
                 self._push(ycc_to_rgb(scans["y"], np.repeat(scans["cr"], 2), np.repeat(scans["cb"], 2)))
-            else:                                                              # Robot 36 : la couleur alterne d'une ligne à l'autre
+            else:                                                              # Robot 36 : le separateur 1500/2300 Hz dit Cr ou Cb
+                sep_a = max(int(start + self._ms(100.5)) - self.base, 0)
+                sep_b = min(int(start + self._ms(104.0)) - self.base, len(self.f))
+                if sep_b > sep_a:
+                    sep_hz = float(np.median(self.f[sep_a:sep_b])) - self.freq_offset_hz
+                    is_cb = sep_hz > 1900.0 if abs(sep_hz - 1900.0) > 150.0 else (self.line % 2 == 1)
+                else:
+                    is_cb = (self.line % 2 == 1)
                 chroma = np.repeat(scans["c"], 2)
-                if self.line % 2 == 0:
-                    self._chroma = (scans["y"], chroma)                        # ligne paire : rouge - luminance
+                if not is_cb:
+                    self._chroma = (scans["y"], chroma)                        # ligne paire : R-Y d'abord
                 elif self._chroma is not None:
                     self._push(ycc_to_rgb(self._chroma[0], self._chroma[1], chroma))
                     self._push(ycc_to_rgb(scans["y"], self._chroma[1], chroma))
+                    self._chroma = None
             self.line += 1
         self.emit("[SSTV : image terminée]\n")
         self.finished += 1
