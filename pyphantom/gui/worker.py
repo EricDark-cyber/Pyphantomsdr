@@ -1,6 +1,8 @@
 """Thread d'acquisition : lit la source, émet spectre / IQ brut / audio / S-metre / FT8."""
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 from PySide6.QtCore import Signal, QThread
 
@@ -56,8 +58,13 @@ class SdrWorker(QThread):
         self._dec_tick = 0
         self._dec_status = {}
         self._stop = False
+        self._cfg_lock = threading.Lock()     # protege la config entre le thread Qt et run()
 
     def set_source(self, source, fs: float) -> None:
+        with self._cfg_lock:
+            self._set_source(source, fs)
+
+    def _set_source(self, source, fs: float) -> None:
         self.source = source
         self.fs = float(fs)
         self.demod = Demodulator(self.fs, self.audio_rate, self.demod.mode, self.demod.bw)
@@ -71,7 +78,8 @@ class SdrWorker(QThread):
         self._build_decoders()
 
     def set_tetra(self, enabled: bool, version: str = "Standard", slot: int = 0) -> None:
-        self.tetra_enabled = bool(enabled)
+        with self._cfg_lock:
+            self.tetra_enabled = bool(enabled)
         self.tetra_version = str(version)
         self.tetra_slot = int(slot)
         if enabled:
@@ -81,9 +89,10 @@ class SdrWorker(QThread):
             self._tetra_ddc = None
 
     def set_tetra_slot(self, slot: int) -> None:
-        self.tetra_slot = int(slot)
-        if self.tetra is not None and hasattr(self.tetra, "set_timeslot"):
-            self.tetra.set_timeslot(self.tetra_slot)
+        with self._cfg_lock:
+            self.tetra_slot = int(slot)
+            if self.tetra is not None and hasattr(self.tetra, "set_timeslot"):
+                self.tetra.set_timeslot(self.tetra_slot)
 
     def _make_tetra(self) -> None:
         """(Re)cree le decodeur TETRA sur le flux I/Q decime vers ~250 kS/s."""
@@ -116,15 +125,16 @@ class SdrWorker(QThread):
         """Decodeur 'digi' (radiolab.dsp.hfdigi.make_decoder) sur l'audio demodule.
         kind=None desactive. `center` = frequence audio du signal (1500 Hz pour WSPR...)."""
         from radiolab.dsp.hfdigi import make_decoder
-        if not kind:
-            self.digi = None
-            self.digi_kind = None
-            return
-        if center is not None:
-            self.digi_center = float(center)
-        self.digi_kind = str(kind)
-        self.digi = make_decoder(self.digi_kind, float(self.out_rate), self.digi_center, self._on_digi_line)
-        self._digi_tick = 0
+        with self._cfg_lock:
+            if not kind:
+                self.digi = None
+                self.digi_kind = None
+                return
+            if center is not None:
+                self.digi_center = float(center)
+            self.digi_kind = str(kind)
+            self.digi = make_decoder(self.digi_kind, float(self.out_rate), self.digi_center, self._on_digi_line)
+            self._digi_tick = 0
 
     def set_digi_center(self, center: float) -> None:
         if self.digi_kind:
@@ -136,19 +146,28 @@ class SdrWorker(QThread):
             self.digiReady.emit(line)
 
     def set_ft8(self, enabled: bool, center: float = 1500.0, mode: str = "FT8") -> None:
-        self.ft8_enabled = bool(enabled)
-        self.ft8_center = float(center)
-        self.ft8_mode = mode
-        self._ft8_tick = 0
-        if enabled:
-            cls = FT4Decoder if mode == "FT4" else FT8Decoder
-            self.ft8 = cls(self.out_rate, emit=None, center=self.ft8_center)
-        else:
-            self.ft8 = None
+        with self._cfg_lock:
+            self.ft8_enabled = bool(enabled)
+            self.ft8_center = float(center)
+            self.ft8_mode = mode
+            self._ft8_tick = 0
+            if enabled:
+                cls = FT4Decoder if mode == "FT4" else FT8Decoder
+                # emit != None -> le decodage tourne dans le fil interne du decodeur :
+                # la boucle d'acquisition n'est jamais bloquee par un try_decode() couteux
+                self.ft8 = cls(self.out_rate, emit=self._on_ft8_line, center=self.ft8_center)
+            else:
+                self.ft8 = None
+
+    def _on_ft8_line(self, line: str) -> None:
+        line = str(line).strip()
+        if line:
+            self.ft8Ready.emit(line)
 
     def set_decoders(self, names) -> None:
-        self.dec_names = set(names)
-        self._build_decoders()
+        with self._cfg_lock:
+            self.dec_names = set(names)
+            self._build_decoders()
 
     def _build_decoders(self) -> None:
         self._decoders = {}
@@ -172,7 +191,7 @@ class SdrWorker(QThread):
         self.decReady.emit(f"POCSAG {m['baud']}b RIC {m['ric']}: {str(m['text'])[:60]}")
 
     def _report_decoders(self) -> None:
-        for name, dec in self._decoders.items():
+        for name, dec in dict(self._decoders).items():
             if name == "ctcss":
                 tone = dec.get_tone()
                 s = f"CTCSS {tone:.1f} Hz" if tone else "CTCSS -"
@@ -185,14 +204,28 @@ class SdrWorker(QThread):
                 self._dec_status[name] = s
                 self.decReady.emit(s)
 
+    def set_mode(self, mode: str, bw: float | None = None) -> None:
+        with self._cfg_lock:
+            self.demod.set_mode(mode, bw)
+
     def run(self) -> None:
-        block = max(1024, int(self.fs * self.block_s))
         while not self._stop:
-            if self.source is None:
+            with self._cfg_lock:                       # snapshot de la config (set_* viennent du thread Qt)
+                source = self.source
+                fs = float(self.fs)
+                demod = self.demod
+                tetra = self.tetra
+                tetra_ddc = self._tetra_ddc
+                digi = self.digi
+                ft8 = self.ft8
+                decoders = dict(self._decoders)
+                audiofx = self.audiofx
+            if source is None:
                 self.msleep(50)
                 continue
+            block = max(1024, int(fs * self.block_s))  # recalcule a chaque tour : suit un changement de debit a chaud
             try:
-                iq = self.source.read(block)
+                iq = source.read(block)
             except Exception as exc:
                 self.infoReady.emit(f"Erreur lecture source : {exc}")
                 self.msleep(200)
@@ -201,64 +234,59 @@ class SdrWorker(QThread):
                 self.msleep(5)
                 continue
             db = compute_spectrum_db(iq, 2048)
-            self.spectrumReady.emit(db, float(self.source.center_freq), self.fs)
+            self.spectrumReady.emit(db, float(source.center_freq), fs)
             if self.emit_iq:
                 self.iqReady.emit(iq)
-            if self.tetra is not None:
+            if tetra is not None:
                 try:
-                    z = self._tetra_ddc.process(iq) if self._tetra_ddc is not None else iq
+                    z = tetra_ddc.process(iq) if tetra_ddc is not None else iq
                     if len(z):
-                        self.tetra.process(z)
+                        tetra.process(z)
                     self._tetra_tick += 1
                     if self._tetra_tick >= 40:
                         self._tetra_tick = 0
-                        t = self.tetra
-                        slots = ", ".join("TS%d:%d" % (k, v) for k, v in sorted(getattr(t, "slot_counts", {}).items()))
+                        slots = ", ".join("TS%d:%d" % (k, v) for k, v in sorted(getattr(tetra, "slot_counts", {}).items()))
                         self.tetraStatus.emit(
                             "%s | BSCH ok %d / err %d | %s"
-                            % (t.status(), getattr(t, "bsch_ok", 0), getattr(t, "bsch_bad", 0), slots)
+                            % (tetra.status(), getattr(tetra, "bsch_ok", 0), getattr(tetra, "bsch_bad", 0), slots)
                         )
                 except Exception as exc:
                     self.infoReady.emit(f"Erreur TETRA : {exc}")
-            audio = self.demod.process(iq)
+            audio = demod.process(iq)
             if len(audio):
-                if self.audiofx is not None:
-                    audio = self.audiofx.process(audio)
+                if audiofx is not None:
+                    audio = audiofx.process(audio)
                 if self.audio_sink is not None:
                     self.audio_sink.push(audio)
                 if self.emit_audio:
                     self.audioReady.emit(audio)
-                for _name, dec in self._decoders.items():
+                for _name, dec in decoders.items():
                     try:
                         dec.process(audio)
                     except Exception:
                         pass
-                if self.digi is not None:
+                if digi is not None:
                     try:
-                        self.digi.process(audio)
+                        digi.process(audio)
                     except Exception:
                         pass
                 self._dec_tick += 1
                 if self._dec_tick >= 20:
                     self._dec_tick = 0
                     self._report_decoders()
-                    if self.digi is not None and hasattr(self.digi, "on_timer"):
+                    if digi is not None and hasattr(digi, "on_timer"):
                         try:
-                            self.digi.on_timer()
+                            digi.on_timer()
                         except Exception:
                             pass
-                if self.ft8 is not None:
-                    self.ft8.process(audio)
+                if ft8 is not None:
+                    ft8.process(audio)                 # met en file : le calcul tourne dans le fil interne du decodeur
                     self._ft8_tick += 1
                     if self._ft8_tick >= 20:
                         self._ft8_tick = 0
-                        try:
-                            msg = self.ft8.try_decode()
-                        except Exception:
-                            msg = None
-                        if msg:
-                            self.ft8Ready.emit(msg)
-            self.smeterReady.emit(power_dbfs(iq) + self.calibration_db)
+                        ft8.on_timer()                 # vide juste la sortie ; les lignes partent deja par ft8Ready
+            chan_db = getattr(demod, "last_chan_db", None)
+            self.smeterReady.emit((chan_db if chan_db is not None else power_dbfs(iq)) + self.calibration_db)
 
     def stop(self) -> None:
         self._stop = True

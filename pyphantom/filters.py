@@ -104,7 +104,12 @@ class PolyDDC:
         """Fréquence (relative au centre) à ramener à 0 Hz."""
         self.w = 2 * np.pi * offset_hz / self.fs_in
         i = np.arange(len(self.h))
-        self.g = (self.h[::-1] * np.exp(-1j * self.w * i)).astype(np.complex64)
+        if self.w == 0.0:
+            # pas de decalage : coefficients REELS, et la rotation de sortie est sautée
+            # (cas permanent du Demodulator) -> décimation ~2x moins chere
+            self.g = self.h[::-1].astype(np.float32)
+        else:
+            self.g = (self.h[::-1] * np.exp(-1j * self.w * i)).astype(np.complex64)
         self.phi = 0.0
 
     def process(self, x):
@@ -118,6 +123,8 @@ class PolyDDC:
         for k in range(self.K):                      # K produits matrice-vecteur
             acc += buf[k * M:k * M + n_out * M].reshape(n_out, M) @ self.g[k * M:(k + 1) * M]
         self.left = buf[n_out * M:]
+        if self.w == 0.0:
+            return acc                               # pas de rotation residuelle a appliquer
         step = -self.w * M                           # rotation de phase résiduelle
         rot = np.exp(1j * (self.phi + step * np.arange(n_out))).astype(np.complex64)
         self.phi = float((self.phi + step * n_out) % (2 * np.pi))

@@ -624,7 +624,7 @@ class MainWindow(QMainWindow):
             self.audio.close()
             self.audio = AudioSink(out_rate, vol, muted)
             self.worker.audio_sink = self.audio
-        self.worker.demod.set_mode(self.mode_combo.currentText(), float(self.bw_spin.value()))
+        self.worker.set_mode(self.mode_combo.currentText(), float(self.bw_spin.value()))
         self.worker.demod.squelch_db = float(self.squelch_slider.value())
         self.worker.demod.agc_enabled = True
         self.worker.start()
@@ -667,7 +667,7 @@ class MainWindow(QMainWindow):
         self.bw_spin.blockSignals(True)
         self.bw_spin.setValue(int(MODE_BW.get(mode, 12_000)))
         self.bw_spin.blockSignals(False)
-        self.worker.demod.set_mode(mode, MODE_BW.get(mode, 12_000))
+        self.worker.set_mode(mode, MODE_BW.get(mode, 12_000))
 
     def _on_bw_changed(self, bw: int) -> None:
         self.worker.demod.set_bw(float(bw))

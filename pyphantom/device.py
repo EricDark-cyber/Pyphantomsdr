@@ -291,8 +291,11 @@ class AirspyDevice:
         self.center_freq = 100_000_000.0
         self.sample_rate = float(self._src.sample_rate or AIRSPY_RATES[0])
         self._gain_mode = "linearity"
+        self._gain_frac = 0.5
         self._agc = False
-        self._buf = collections.deque()
+        self._buf = collections.deque(maxlen=64)    # borne la RAM si le DSP prend du retard (~300-600 ms)
+        self._rem = np.empty(0, dtype=np.complex64)  # surplus de la lecture precedente (jamais perdu)
+        self.dropped_blocks = 0
         self._cv = threading.Condition()
         self._closed = False
         self._started = False
@@ -301,8 +304,11 @@ class AirspyDevice:
         # dans setup(), APRES avoir regle debit / frequence / gain.
 
     def _on_block(self, blk) -> None:
+        arr = np.array(blk, dtype=np.complex64, copy=True)   # copie HORS du verrou (ne bloque pas le thread C de libairspy)
         with self._cv:
-            self._buf.append(np.asarray(blk, dtype=np.complex64))
+            if len(self._buf) == self._buf.maxlen:
+                self.dropped_blocks += 1
+            self._buf.append(arr)
             self._cv.notify_all()
 
     def supported_sample_rates(self, presets) -> list:
@@ -317,7 +323,8 @@ class AirspyDevice:
         return (0.0, 21.0)
 
     def set_gain_fraction(self, frac: float) -> None:
-        self._src.set_gain(float(min(max(frac, 0.0), 1.0)) * 21.0, mode=self._gain_mode)
+        self._gain_frac = float(min(max(frac, 0.0), 1.0))
+        self._src.set_gain(self._gain_frac * 21.0, mode=self._gain_mode)
 
     def set_gain(self, gain: float) -> None:
         self.set_gain_fraction(float(gain) / 21.0)
@@ -328,6 +335,7 @@ class AirspyDevice:
     def set_gain_mode(self, mode: str) -> bool:
         if mode in ("linearity", "sensitivity"):
             self._gain_mode = mode
+            self.set_gain_fraction(self._gain_frac)   # re-applique le gain au materiel tout de suite
         return True
 
     def set_bias_tee(self, on: bool) -> bool:
@@ -358,16 +366,30 @@ class AirspyDevice:
         self.center_freq = float(freq)
 
     def read(self, n: int) -> np.ndarray:
-        out = np.empty(0, dtype=np.complex64)
+        # Ramasse les blocs USB jusqu'a avoir n echantillons ; le SURPLUS est conserve
+        # dans self._rem pour l'appel suivant (aucun echantillon n'est perdu).
+        chunks = []
+        if len(self._rem) and not self._closed:
+            chunks.append(self._rem)
+            self._rem = np.empty(0, dtype=np.complex64)
+        got = sum(len(c) for c in chunks)
         deadline = time.monotonic() + 2.0
-        with self._cv:
-            while len(out) < n and time.monotonic() < deadline and not self._closed:
-                if self._buf:
-                    blk = self._buf.popleft()
-                    out = blk if not len(out) else np.concatenate([out, blk])
-                else:
-                    self._cv.wait(0.05)
-        return out[:n]
+        while got < n and not self._closed and time.monotonic() < deadline:
+            with self._cv:
+                if not self._buf:
+                    self._cv.wait(min(0.05, max(deadline - time.monotonic(), 0.0)))
+                if not self._buf:
+                    break
+                blk = self._buf.popleft()
+            chunks.append(blk)                       # concatenation HORS du verrou
+            got += len(blk)
+        if not chunks:
+            return np.empty(0, dtype=np.complex64)
+        out = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
+        if len(out) > n:
+            self._rem = out[n:]
+            return out[:n]
+        return out
 
     def close(self) -> None:
         with self._cv:

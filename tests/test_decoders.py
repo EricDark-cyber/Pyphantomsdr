@@ -214,7 +214,7 @@ def test_adsb_frame() -> None:
         sig[int(p * sps)] = 1.0
     start = int(8 * sps)
     for i, b in enumerate(frame_bits):
-        sig[start + i * sps + (sps // 2 if b else 0)] = 1.0
+        sig[start + i * sps + (0 if b else sps // 2)] = 1.0  # PPM reel : bit 1 = premiere moitie
     msgs = []
     dec = ADSBDecoder(fs, emit=msgs.append)
     dec.process_iq(sig.astype(np.complex64))

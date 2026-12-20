@@ -127,3 +127,51 @@ if __name__ == "__main__":
     test_spectrum_and_smeter()
     test_squelch()
     print("Tous les tests DSP passent.")
+
+
+def test_spectrum_welch_sees_midblock_burst():
+    """Une salve courte au MILIEU du bloc doit apparaitre dans le spectre
+    (avant : seuls les 2048 derniers echantillons etaient pris -> salves perdues)."""
+    n = 65536
+    iq = np.zeros(n, dtype=np.complex64)
+    a = n // 2
+    iq[a:a + 2048] = np.exp(2j * np.pi * 0.1 * np.arange(2048)).astype(np.complex64)  # salve a +10 % de la bande
+    db = compute_spectrum_db(iq, 2048)
+    k = int(1024 + 0.1 * 2048)
+    peak = db[max(0, k - 3):k + 4].max()
+    assert peak > np.median(db) + 20.0, "la salve au milieu du bloc est invisible"
+
+
+def test_wfm_audio_cutoff_and_chan_db():
+    """WFM : le filtre audio post-discriminateur coupe a 15 kHz (anti-repliement avant 48 kHz)."""
+    d = Demodulator(2_500_000.0, 48000, "WFM")
+    assert d.lp_cutoff <= 15_000.0
+    d_nfm = Demodulator(2_500_000.0, 48000, "NFM")
+    assert abs(d_nfm.lp_cutoff - 6_000.0) < 1.0
+    # le S-metre recoit la puissance du CANAL (apres DDC), pas de la bande entiere
+    rng = np.random.default_rng(0)
+    iq = (rng.standard_normal(62500) + 1j * rng.standard_normal(62500)).astype(np.complex64) * 0.1
+    d.process(iq)
+    assert d.last_chan_db > -120.0
+
+
+def test_squelch_hysteresis_no_click():
+    """Squelch avec hysteresis : fermeture douce, pas de coupure brutale."""
+    d = Demodulator(1_000_000.0, 48000, "AM")
+    d.agc_enabled = False
+    d.squelch_db = -40.0
+    rng = np.random.default_rng(1)
+    strong = (rng.standard_normal(50000) + 1j * rng.standard_normal(50000)).astype(np.complex64)
+    weak = strong * 1e-4
+    a1 = d.process(strong)
+    assert np.max(np.abs(a1)) > 1e-6          # s'ouvre
+    a2 = d.process(weak)                       # sous le seuil - 2 dB : se ferme
+    assert np.max(np.abs(a2)) == 0.0
+    assert d._sql_open is False
+
+
+if __name__ == "__main__":
+    test_spectrum_welch_sees_midblock_burst()
+    test_wfm_audio_cutoff_and_chan_db()
+    test_squelch_hysteresis_no_click()
+    print("Nouveaux tests DSP OK")

@@ -50,6 +50,10 @@ def cpr_decode(even_lat, even_lon, odd_lat, odd_lon, even_time, odd_time, airbor
     if lat_odd >= 270:
         lat_odd -= 360
 
+    # Zones de longitude CPR : si NL(even) != NL(odd), la paire est invalide (transition de bande)
+    if cpr_nl(lat_even) != cpr_nl(lat_odd):
+        return None
+
     # Choisir la plus récente
     if even_time >= odd_time:
         lat = lat_even

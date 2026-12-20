@@ -43,7 +43,7 @@ def test_worker_feeds_digi_decoders():
     assert "digiReady = Signal(str)" in worker_src
     assert "def set_digi(" in worker_src
     assert "make_decoder" in worker_src
-    assert "self.digi.process(audio)" in worker_src
+    assert "digi.process(audio)" in worker_src
 
 
 def test_make_decoder_builds_every_gui_kind_at_audio_rate():
