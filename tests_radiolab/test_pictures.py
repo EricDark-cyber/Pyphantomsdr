@@ -199,6 +199,12 @@ def sstv_signal(mode, img, clock_error=0.0):
         for k in range(0, len(img), 2):
             seq += [(1200.0, 20.0), (1500.0, 2.08)] + scan(y[k], dur) + scan((cr[k] + cr[k + 1]) / 2, dur)
             seq += scan((cb[k] + cb[k + 1]) / 2, dur) + scan(y[k + 1], dur)
+    elif name.startswith("Robot 72"):                             # Cr et Cb a chaque ligne
+        y, cr, cb = rgb_to_ycc(img)
+        for k in range(len(img)):
+            seq += [(1200.0, 9.0), (1500.0, 3.0)] + scan(y[k], 138.0)
+            seq += [(1500.0, 4.5), (1900.0, 1.5)] + scan(cr[k].reshape(-1, 2).mean(axis=1), 69.0)
+            seq += [(1500.0, 4.5), (1900.0, 1.5)] + scan(cb[k].reshape(-1, 2).mean(axis=1), 69.0)
     else:                                                        # Robot 36
         y, cr, cb = rgb_to_ycc(img)
         for k, row in enumerate(img):
@@ -226,7 +232,9 @@ def check_sstv(mode, rows, img, tol):
 
 
 @pytest.mark.parametrize("name,lines,tol", [("Martin M2", 24, 9), ("Scottie S2", 24, 9), ("Martin M1", 12, 7),
-                                            ("Scottie S1", 12, 7), ("PD120", 24, 12), ("PD90", 12, 9), ("Robot 36", 24, 12)])
+                                            ("Scottie S1", 12, 7), ("Scottie DX", 6, 12), ("PD120", 24, 12), ("PD90", 12, 9),
+                                            ("PD50", 12, 12), ("PD160", 12, 14), ("PD180", 12, 12), ("PD240", 6, 14), ("PD290", 6, 16),
+                                            ("Robot 36", 24, 12), ("Robot 72", 24, 14)])
 def test_sstv(name, lines, tol):
     mode = dict(next(m for m in SSTV_MODES if m["name"] == name))
     img = sstv_picture(mode["width"], lines)

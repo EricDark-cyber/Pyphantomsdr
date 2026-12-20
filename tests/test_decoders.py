@@ -490,3 +490,14 @@ if __name__ == "__main__":
     test_noise_kalman_neural()
     test_smoke_decoders()
     print("Tous les tests decodeurs passent.")
+
+
+def test_sstv_vis_codes_conformes_norme():
+    """Codes VIS de la norme SSTV (l'ancien stub avait des codes faux : 0x02, 0x20...)."""
+    from pyphantom.decoders.sstv import VIS_CODES
+    assert VIS_CODES[0x2C] == "Martin M1" and VIS_CODES[0x28] == "Martin M2"
+    assert VIS_CODES[0x3C] == "Scottie S1" and VIS_CODES[0x38] == "Scottie S2" and VIS_CODES[0x4C] == "Scottie DX"
+    assert VIS_CODES[0x08] == "Robot 36" and VIS_CODES[0x0C] == "Robot 72"
+    assert VIS_CODES[0x5D] == "PD50" and VIS_CODES[0x63] == "PD90" and VIS_CODES[0x5F] == "PD120"
+    assert VIS_CODES[0x62] == "PD160" and VIS_CODES[0x60] == "PD180" and VIS_CODES[0x61] == "PD240" and VIS_CODES[0x5E] == "PD290"
+    assert len(VIS_CODES) == 14
