@@ -30,7 +30,12 @@ MAX22 = 4194304
 MAXGRID4 = 32400
 
 # indicatifs déjà entendus, retrouvés par leur condensé de 22, 12 ou 10 bits
-_HASH22, _HASH12, _HASH10 = {}, {}, {}
+# OrderedDict bornes : on evince le PLUS ANCIEN (pas un vidage brutal a 5000 entrees)
+import threading as _threading
+from collections import OrderedDict as _OrderedDict
+_HASH_LOCK = _threading.Lock()
+_HASH_MAX = 5000
+_HASH22, _HASH12, _HASH10 = _OrderedDict(), _OrderedDict(), _OrderedDict()
 
 
 def hash_call(call):
@@ -52,19 +57,26 @@ def remember(call):
     h = hash_call(call)
     if h is None:
         return
-    if len(_HASH22) > 5000:
-        _HASH22.clear(); _HASH12.clear(); _HASH10.clear()
-    _HASH22[h] = call
-    _HASH12[h >> 10] = call
-    _HASH10[h >> 12] = call
+    with _HASH_LOCK:
+        _HASH22[h] = call
+        _HASH12[h >> 10] = call
+        _HASH10[h >> 12] = call
+        while len(_HASH22) > _HASH_MAX:                 # eviction FIFO, jamais de vidage brutal
+            _HASH22.popitem(last=False)
+        while len(_HASH12) > _HASH_MAX:
+            _HASH12.popitem(last=False)
+        while len(_HASH10) > _HASH_MAX:
+            _HASH10.popitem(last=False)
 
 
 def forget_calls():
-    _HASH22.clear(); _HASH12.clear(); _HASH10.clear()
+    with _HASH_LOCK:
+        _HASH22.clear(); _HASH12.clear(); _HASH10.clear()
 
 
 def _hashed(table, h):
-    call = table.get(h)
+    with _HASH_LOCK:
+        call = table.get(h)
     return "<%s>" % call if call else "<...>"
 
 
@@ -190,6 +202,7 @@ def _standard(val, i3):
     isnr = irpt - 35
     if isnr > 50:
         isnr -= 101
+    isnr = max(-99, min(99, isnr))
     return "%s %s %s%s" % (call1, call2, "R" if ir else "", _report(isnr))
 
 
