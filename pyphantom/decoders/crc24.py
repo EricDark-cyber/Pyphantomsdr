@@ -1,30 +1,10 @@
-"""CRC-24 pour ADS-B / Mode S (polynôme 0xFFF409)."""
+"""Shim : le vrai decodeur est radiolab.dsp.crc24 (source unique dans radiolab/dsp).
 
+Plus de copie ici : tout nom public de radiolab.dsp.crc24 est reexporte tel quel,
+les deux packages partagent exactement les memes objets.
+"""
+from radiolab.dsp import crc24 as _src
 
-def crc24(data):
-    """Calcule le CRC-24 sur des données (bytes ou liste de bits).
-
-    Polynôme : 0xFFF409 (Mode S)
-    """
-    poly = 0xFFF409
-    if isinstance(data, (bytes, bytearray)):
-        bits = []
-        for b in data:
-            for i in range(7, -1, -1):
-                bits.append((b >> i) & 1)
-    else:
-        bits = list(data)
-
-    crc = 0
-    for b in bits:
-        crc ^= (b << 23)
-        if crc & 0x800000:                      # un decalage par bit (CRC MSB-first)
-            crc = ((crc << 1) ^ poly) & 0xFFFFFF
-        else:
-            crc = (crc << 1) & 0xFFFFFF
-    return crc
-
-
-def check_crc24(data, received_crc):
-    """Vérifie le CRC-24."""
-    return crc24(data) == received_crc
+globals().update({k: v for k, v in vars(_src).items() if not k.startswith("_")})
+__all__ = [k for k in vars(_src) if not k.startswith("_")]
+del _src
