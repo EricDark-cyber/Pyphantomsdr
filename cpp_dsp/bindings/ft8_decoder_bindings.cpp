@@ -43,8 +43,14 @@ PYBIND11_MODULE(sdr_dsp_ft8_decoder, m) {
         .def(py::init<double, std::string, std::vector<int>, std::vector<uint8_t>>(),
              py::arg("fs"), py::arg("mode"), py::arg("cq_pos"), py::arg("cq_val"))
         .def("one_pass", [](FT8Demodulator& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
+            const auto values = to_float_vector(audio);
+            std::vector<FT8DecodeResult> results;
+            {
+                py::gil_scoped_release release;
+                results = self.one_pass(values);
+            }
             py::list out;
-            for (const auto& result : self.one_pass(to_float_vector(audio))) out.append(result_to_dict(result));
+            for (const auto& result : results) out.append(result_to_dict(result));
             return out;
         })
         .def_property_readonly("candidates", &FT8Demodulator::candidates);

@@ -1,6 +1,8 @@
 """Equivalence tests for the C++ FT8/FT4 CRC and tone synthesis."""
 import os
 import sys
+import threading
+import time
 
 import numpy as np
 
@@ -11,6 +13,7 @@ from radiolab.dsp import ft8 as py_ft8
 from radiolab.dsp import ft8_crc as py_crc
 from radiolab.dsp.ft8_unpack import pack_standard
 import sdr_dsp_ft8 as cpp_ft8
+import sdr_dsp_ft8_decoder as cpp_ft8_decoder
 
 
 def test_crc14_official_vector_and_roundtrip():
@@ -50,3 +53,35 @@ def test_python_modules_use_cpp():
     tones = ft8.encode_tones(m77, "FT8")
     assert len(tones) == 79
     assert len(ft8.synth(tones, 12500.0, 1000.0, "FT8")) > 0
+
+
+def test_one_pass_releases_gil():
+    fs = 12000.0
+    reference = py_ft8.FT8Decoder(fs, None, "FT8", threaded=False)
+    decoder = cpp_ft8_decoder.FT8Demodulator(fs, "FT8", reference._cq_pos, reference._cq_val)
+    signal = py_ft8.synth(py_ft8.encode_tones(pack_standard("CQ", "F1ABC", grid="JN18"), "FT8"),
+                          fs, 1234.5, "FT8")
+    audio = np.zeros(int(18 * fs), dtype=np.float32)
+    start = int(fs)
+    audio[start:start + len(signal)] += signal.astype(np.float32)
+    done = threading.Event()
+    errors = []
+
+    def work():
+        try:
+            decoder.one_pass(audio)
+        except Exception as error:
+            errors.append(error)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    time.sleep(0.05)
+    ticks = 0
+    while not done.is_set():
+        ticks += 1
+        time.sleep(0.001)
+    worker.join()
+    assert not errors
+    assert ticks > 10
