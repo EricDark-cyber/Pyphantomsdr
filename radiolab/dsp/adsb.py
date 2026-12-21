@@ -11,6 +11,13 @@ Les 24 derniers bits sont un contrôle (CRC, polynôme FFF409).  C'EST LUI QUI G
     en ADS-B dans la minute.
 Tout le reste est jeté : du bruit ne peut plus passer pour un avion.
 
+Réparer un bit.  Quand un seul bit d'un message ADS-B long est faux, le reste de la division n'est pas
+quelconque : il désigne ce bit (112 restes possibles, un par position).  On le retourne et le message
+redevient juste.  Mais du bruit tombe 112 fois plus souvent sur un de ces restes que sur zéro : on ne
+répare donc que les formats 17 et 18, jamais dans les 5 bits du format, et seulement si l'adresse obtenue
+est celle d'un avion DÉJÀ entendu sans erreur dans la minute.  Un message réparé porte "fixed": True et
+ne suffit jamais, à lui seul, à faire apparaître un avion.
+
 Interface :
     d = ADSBDecoder(fs, emit)        # fs : 2 MHz ou plus (2,5 ou 10 MHz avec l'Airspy)
     d.process_iq(iq)                 # emit(message) pour chaque message valide, dans l'appel
@@ -38,7 +45,24 @@ FAR = (4, 5, 11, 12, 13)                 # creux francs : nettement plus faibles
 KNOWN_S = 60.0                           # durée pendant laquelle une adresse entendue reste « connue »
 
 
+def _syndromes(nbits=112):
+    """Reste du CRC quand un seul bit (de rang k, 0 = premier émis) est faux -> rang de ce bit."""
+    table = {}
+    for k in range(5, nbits):                                # jamais dans les 5 bits du format
+        data = bytearray(nbits // 8)
+        data[k // 8] = 0x80 >> (k % 8)
+        table[crc24_bytes(bytes(data))] = k
+    return table
+
+
+ONE_BIT = _syndromes()
+
+
 class ADSBDecoder:
+    # Préambule : les 4 impulsions doivent dépasser 1,2 fois les creux francs et 1,7 fois le bruit de fond médian.
+    # Seuils volontairement souples (autrefois 1,5 et 2,5, qui faisaient perdre 2 à 4 dB de portée) : un préambule
+    # vu à tort ne coûte qu'un calcul de CRC, et c'est le CRC qui décide.
+    PRE_FAR, PRE_FLOOR = 1.2, 1.7
     def __init__(self, fs, emit=None):
         self.fs = float(fs)
         self.emit = emit
@@ -57,6 +81,8 @@ class ADSBDecoder:
         self.messages = collections.deque(maxlen=200)
         self.count = 0                                       # messages valides
         self.rejected = 0                                    # préambules vus dont le contrôle était faux
+        self.corrected = 0                                   # messages dont un bit faux a été réparé
+        self.fix = True                                      # réparer un bit faux (formats 17 et 18, avion déjà connu)
         self._base = 0                                       # rang absolu du premier échantillon gardé
         self._done = -1                                      # rang absolu de la fin du dernier message valide
         self._time = 0.0
@@ -102,7 +128,8 @@ class ADSBDecoder:
         return out
 
     def status(self):
-        return "ADS-B : %d message(s) valides, %d rejeté(s), %d avion(s)" % (self.count, self.rejected, len(self.aircraft))
+        return "ADS-B : %d message(s) valides (dont %d réparés d'un bit), %d rejeté(s), %d avion(s)" % (
+            self.count, self.corrected, self.rejected, len(self.aircraft))
 
     # ------------------------------------------------------------------ traitement
     def process_iq(self, iq, t=None):
@@ -132,15 +159,20 @@ class ADSBDecoder:
         else:
             smooth = x
         found = []
-        for ph in self.phases:
-            m = smooth[ph::self.D]
-            for i in self._preambles(m):
-                at = self._base + int(i) * self.D + ph           # rang absolu du début du préambule
-                if at <= self._done or any(a <= at < b for a, b, _ in found):
-                    continue                                     # déjà décodé (bloc précédent ou autre phase)
-                msg = self._message(m, int(i))
-                if msg is not None:
-                    found.append((at - 2 * self.D, at + (int(self.pos[16 + 2 * msg["bits"] - 1]) + 1) * self.D, msg))
+        views = [(ph, smooth[ph::self.D]) for ph in self.phases]
+        candidates = [(ph, m, self._preambles(m)) for ph, m in views]
+        # Premier passage : les messages justes tels quels.  Second passage : là où rien n'a été trouvé,
+        # on tente de réparer un bit.  Ainsi un message lu sans erreur sur un calage n'est jamais remplacé
+        # par sa version réparée sur un autre.
+        for fix in ((False, True) if self.fix else (False,)):
+            for ph, m, where in candidates:
+                for i in where:
+                    at = self._base + int(i) * self.D + ph       # rang absolu du début du préambule
+                    if at <= self._done or any(a <= at < b for a, b, _ in found):
+                        continue                                 # déjà décodé (bloc précédent ou autre calage)
+                    msg = self._message(m, int(i), fix)
+                    if msg is not None:
+                        found.append((at - 2 * self.D, at + (int(self.pos[16 + 2 * msg["bits"] - 1]) + 1) * self.D, msg))
         for a, b, msg in sorted(found, key=lambda f: f[0]):
             self._done = max(self._done, b - 4 * self.D)
             out.append(self._finish(msg))
@@ -164,25 +196,39 @@ class ADSBDecoder:
         for k in FAR[1:]:
             np.maximum(far, m[p[k]:p[k] + n], out=far)
         floor = float(np.median(m[::16])) + 1e-12
-        ok = (hi > 1.5 * far) & (hi > 2.5 * floor)
+        ok = (hi > self.PRE_FAR * far) & (hi > self.PRE_FLOOR * floor)
         if self.U == 1:                                      # à faible débit les impulsions bavent sur leurs voisines
             ok &= hi > near
         return np.flatnonzero(ok)
 
-    def _message(self, m, i):
+    def _message(self, m, i, fix=False):
         first = m[i + self.pos[16::2]]
         second = m[i + self.pos[17::2]]
         bits = (first > second).astype(np.uint8)
         df = int(bits[0]) << 4 | int(bits[1]) << 3 | int(bits[2]) << 2 | int(bits[3]) << 1 | int(bits[4])
         nbits = 112 if df >= 16 else 56
         data = np.packbits(bits[:nbits]).tobytes()
+        if fix and df not in (17, 18):
+            return None                                      # second passage : seuls les messages ADS-B longs se réparent
         rem = crc24_bytes(data)
+        fixed = False
         if df in (11, 17, 18):
             if rem != 0:
-                self.rejected += 1
-                return None
+                k = ONE_BIT.get(rem) if fix else None
+                if k is None:
+                    self.rejected += not fix                 # (compté une seule fois, au premier passage)
+                    return None
+                repaired = bytearray(data)                   # un seul bit faux : on le retourne
+                repaired[k // 8] ^= 0x80 >> (k % 8)
+                icao = int.from_bytes(repaired[1:4], "big")
+                seen = self.known.get(icao)
+                if seen is None or self._time - seen > KNOWN_S:
+                    return None                              # avion inconnu : ce pourrait être du bruit
+                data, fixed = bytes(repaired), True
+                self.corrected += 1
             icao = int.from_bytes(data[1:4], "big")
-            self.known[icao] = self._time
+            if not fixed:
+                self.known[icao] = self._time
         elif df in (0, 4, 5, 16, 20, 21):                    # le contrôle est mélangé à l'adresse de l'avion
             icao = crc24_bytes(data[:-3]) ^ int.from_bytes(data[-3:], "big")
             seen = self.known.get(icao)
@@ -192,7 +238,10 @@ class ADSBDecoder:
         else:
             self.rejected += 1
             return None
-        return {"df": df, "icao": "%06X" % icao, "bits": nbits, "raw": data.hex().upper(), "crc_ok": True, "time": self._time}
+        msg = {"df": df, "icao": "%06X" % icao, "bits": nbits, "raw": data.hex().upper(), "crc_ok": True, "time": self._time}
+        if fixed:
+            msg["fixed"] = True
+        return msg
 
     def _finish(self, msg):
         decode_mode_s(msg)

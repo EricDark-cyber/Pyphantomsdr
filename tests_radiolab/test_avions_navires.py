@@ -53,6 +53,72 @@ def test_adsb_rejects_errors_and_noise():
     assert sum(len(d.process_iq(noise[i:i + 65536])) for i in range(0, len(noise), 65536)) == 0
 
 
+def test_adsb_repairs_one_wrong_bit_of_a_known_aircraft():
+    """Un bit faux dans un message ADS-B long : réparé si l'avion a déjà été entendu sans erreur, jamais sinon."""
+    fs = 2_500_000.0
+    good = "8D4840D6202CC371C32CE0576098"                     # message de référence (KLM1023)
+    other = "8D40621D58C382D690C8AC2863A7"                    # même format, autre avion (position)
+
+    def damaged(h, *bits):
+        b = bytearray(bytes.fromhex(h))
+        for k in bits:
+            b[k // 8] ^= 0x80 >> (k % 8)
+        return bytes(b).hex().upper()
+
+    def play(d, h, t):
+        x = np.concatenate([np.zeros(600, np.float32), adsb.modulate(h, fs), np.zeros(4000, np.float32)])
+        return d.process_iq(x.astype(np.complex64), t=t)
+
+    assert len(adsb.ONE_BIT) == 107 and all(5 <= k < 112 for k in adsb.ONE_BIT.values())
+    d = adsb.ADSBDecoder(fs)
+    assert play(d, damaged(good, 40), 0.0) == [] and d.aircraft == {}        # avion inconnu : rien, pas d'avion fantôme
+    assert len(play(d, good, 1.0)) == 1                                      # entendu sans erreur : il est connu
+    for k in (5, 8, 31, 40, 87, 88, 111):                                    # un bit faux, où qu'il soit (adresse, données, contrôle)
+        (m,) = play(d, damaged(good, k), 2.0)
+        assert m["raw"] == good and m["fixed"] is True and m["callsign"] == "KLM1023", k
+    assert d.corrected == 7 and "dont 7 réparés d'un bit" in d.status()
+    assert "fixed" not in play(d, good, 3.0)[0]                              # un message juste n'est pas marqué
+    for bits in ((40, 41), (10, 100), (20, 60, 90), (0,), (3,)):             # 2 ou 3 bits faux, ou un bit du format : rejeté
+        assert play(d, damaged(good, *bits), 4.0) == [], bits
+    assert play(d, damaged(other, 50), 5.0) == []                            # un bit faux d'un AUTRE avion, inconnu : rejeté
+    assert play(d, damaged(good, 40), 70.0) == []                            # plus d'une minute après : l'avion n'est plus « connu »
+    assert len(d.aircraft) == 1 and d.corrected == 7
+    d.fix = False                                                            # réparation coupée
+    play(d, good, 80.0)
+    assert play(d, damaged(good, 40), 81.0) == []
+
+
+def test_adsb_weak_signals():
+    """Près du seuil (signaux fabriqués, 10 dB de rapport signal/bruit à 2,5 MS/s) : seuils de préambule plus
+    souples et réparation d'un bit lisent la grande majorité des messages (autrefois moins d'un tiers)."""
+    fs = 2_500_000.0
+    rng = np.random.default_rng(5)
+
+    def message():
+        body = bytes([0x8D, 0x39, 0xAB, 0x12, 0x58]) + bytes(rng.integers(0, 256, 6, dtype=np.uint8))
+        return (body + crc24_bytes(body).to_bytes(3, "big")).hex().upper()
+
+    results = {}
+    for fix in (False, True):
+        d = adsb.ADSBDecoder(fs)
+        d.fix = fix
+        d.process_iq(np.concatenate([adsb.modulate(message(), fs), np.zeros(4000, np.float32)]).astype(np.complex64), t=0.0)
+        sent = [message() for _ in range(200)]
+        sig = np.concatenate([adsb.modulate(h, fs, lead_us=200.0, tail_us=200.0) for h in sent])
+        sig = sig + (rng.standard_normal(len(sig)) + 1j * rng.standard_normal(len(sig))).astype(np.complex64) * 10 ** (-10 / 20) / np.sqrt(2)
+        got = set()
+        for i in range(0, len(sig), 65536):
+            got |= set(m["raw"] for m in d.process_iq(sig[i:i + 65536], t=1.0))
+        assert got <= set(sent)                                              # rien d'inventé
+        results[fix] = len(got)
+    assert results[False] >= 100 and results[True] >= 150 and results[True] > results[False] + 20, results
+    d = adsb.ADSBDecoder(fs)                                                 # du bruit seul, avec des avions « connus » : rien
+    for k in range(50):
+        d.known[int(rng.integers(0, 1 << 24))] = 0.0
+    n = sum(len(d.process_iq((0.1 * (rng.standard_normal(65536) + 1j * rng.standard_normal(65536))).astype(np.complex64), t=1.0)) for _ in range(40))
+    assert n == 0 and d.corrected == 0 and d.aircraft == {}
+
+
 def test_mode_s_radar_replies_need_a_known_address():
     assert decode_mode_s({"df": 5, "raw": "2A00516D492B80", "bits": 56})["squawk"] == "0356"
     assert decode_mode_s({"df": 4, "raw": "2000171806A983", "bits": 56})["altitude"] == 36000

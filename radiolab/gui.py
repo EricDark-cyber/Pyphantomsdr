@@ -11,6 +11,7 @@ pg.setConfigOptions(antialias=False, useOpenGL=True)
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
 from .dsp.receiver import IQ_ANALYSIS_MODES
 from .dsp.hfdigi import DRAFTS
+from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
@@ -198,6 +199,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._meter_key = ()                                   # réglages (identité, débit, fréquence centrale) du lecteur en service
         self._meter_text = ("", "")                            # identité du compteur et commande wmbusmeters validées
         self.finder = None                                     # recherche du compteur par le signal le plus fort, ou None
+        self.bank = None                                       # AIS / ACARS : banc de canaux en service, ou None
+        self._bank_key = None                                  # réglages (genre, débit, centre) du banc en service
         self._finder_end = 0.0                                 # instant où la recherche s'arrête d'elle-même
         self._finder_key = None                                # (débit, fréquence centrale) au lancement de la recherche
         self._found = None                                     # identité proposée par la recherche, à confirmer
@@ -1139,8 +1142,8 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("CW (morse)", "CW"),
                            ("Packet HF 300 bauds (AX.25)", "PACKET300"),
                            ("APRS / packet VHF 1200 bauds (en NFM)", "APRS1200"),
-                           ("AIS : navires (en NFM, 161,975 ou 162,025 MHz)", "AIS"),
-                           ("ACARS : avions (en AM, 131,725 MHz)", "ACARS"),
+                           ("AIS : navires (les deux canaux à la fois, vers 162,000 MHz)", "AIS"),
+                           ("ACARS : avions (tous les canaux de la bande reçue, vers 131,700 MHz)", "ACARS"),
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
@@ -2509,6 +2512,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._show_adsb(msg)
             except Exception:
                 pass
+        try:
+            self._bank_sync()                                 # AIS / ACARS : tous les canaux de la bande reçue à la fois
+        except Exception as e:
+            self.status.showMessage("Canaux AIS/ACARS : %s" % e)
         if self.finder is not None:                           # Compteurs : recherche par le signal le plus fort
             self.update_finder()
         # Compteurs : relevés de mon compteur
@@ -2892,6 +2899,42 @@ class MainWindow(QtWidgets.QMainWindow):
             self.adsb.start()
             self.radio.iq_tap = self.adsb.feed
 
+    # ------------------------------------------------- AIS / ACARS multicanal
+    def _bank_stop(self):
+        if self.bank is not None:
+            if self.bank.feed in self.radio.iq_taps:
+                self.radio.iq_taps.remove(self.bank.feed)
+            self.bank.stop()
+            self.bank = None
+
+    def _bank_sync(self):
+        """AIS ou ACARS choisi : écoute, en plus de la fréquence affichée, tous les canaux connus présents
+        dans la bande reçue (radiolab/dsp/channels.py).  Recréé quand le débit ou le centre changent."""
+        r = self.radio
+        rx = r.rx if self.ready() else None
+        kind = rx.digi_kind if rx is not None and rx.digi_kind in CHANNEL_KINDS else None
+        extra = round(r.vfo_hz, -3) if kind == "ACARS" else None
+        key = (kind, r.sample_rate, r.center_hz, extra, id(rx)) if kind else None
+        if key == self._bank_key:
+            return
+        self._bank_key = key
+        self._bank_stop()
+        if rx is not None and getattr(rx, "external_digi", None) is not None:
+            rx.external_digi = None
+            if kind is None:
+                rx.set_digi(rx.digi_kind)                     # autre décodeur choisi : le récepteur reprend la main
+        if kind is None:
+            return
+        bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
+        if not bank.channels:                                 # aucun canal connu dans la bande : écoute de la seule fréquence affichée
+            rx.set_digi(kind)
+            return
+        self.bank = bank
+        bank.start()
+        r.iq_taps.append(bank.feed)
+        rx.external_digi = bank
+        rx.set_digi(kind)                                     # rx.digi devient le banc : état, navires et carte comme avant
+
     # ------------------------------------------------------------ compteurs
     def on_meter(self, on):
         """Lecture de MON compteur : le décodeur wireless M-Bus reçoit les blocs I/Q dans un fil à part."""
@@ -3110,6 +3153,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cat.close()
         self._meter_stop()
         self._finder_stop()
+        self._bank_stop()
         self.cfg["vfo_hz"] = self.freq.value()
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()

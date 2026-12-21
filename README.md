@@ -360,6 +360,19 @@ qu'après avoir lu un signal de référence.
 temps réel, lui seul est arrêté ; la ligne d'état dit pourquoi et la réception continue. Il
 suffit de le resélectionner pour le relancer.
 
+**AIS et ACARS : tous les canaux à la fois.** Les navires émettent tour à tour sur deux canaux
+(161,975 et 162,025 MHz) ; les avions envoient leurs messages ACARS sur plusieurs fréquences
+voisines (en Europe : 131,525 ; 131,725 ; 131,825 ; 131,850 MHz). Quand « AIS » ou « ACARS » est
+choisi, RadioLab écoute en parallèle tous les canaux connus qui tombent dans la bande reçue, quel
+que soit le mode de réception : il suffit d'accorder vers 162,000 MHz (AIS) ou 131,700 MHz (ACARS).
+Chaque ligne décodée porte son canal (`[A]`, `[B]`, `[131,725 MHz]`) et la ligne d'état les
+énumère. Huit canaux au plus ; si aucun canal connu n'est dans la bande, seule la fréquence
+affichée est écoutée, comme avant (`radiolab/dsp/channels.py`).
+
+**ADS-B : portée.** Le décodeur accepte des préambules plus faibles (c'est le CRC qui décide) et
+répare un bit faux d'un message ADS-B long, à condition que l'avion ait déjà été entendu sans
+erreur dans la minute : un message réparé ne fait jamais apparaître un avion à lui seul.
+
 **APRS / packet.** Le décodeur travaille en flux (charge constante, quelle que soit la durée
 d'écoute), suit l'horloge de chaque station (±2 %) et compare les deux notes avec trois réglages
 pour s'accommoder d'une note aiguë plus faible ou plus forte que la grave.
