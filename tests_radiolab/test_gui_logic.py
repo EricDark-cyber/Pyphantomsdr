@@ -391,6 +391,23 @@ def test_gui_zoom_spectrum(window, tmp_path):
     strong = d > d.max() - 20
     assert int(np.sum(np.diff(strong.astype(int)) == 1) + strong[0]) == 2          # les deux porteuses sont séparées
     assert win.wf[1].max() > -20 and win.wf.shape == (gui.WF_ROWS, gui.WF_COLS)    # l'ancienne ligne a été recalée
+    # ... puis retracée depuis la mémoire fine : tracée avant le zoom (651 Hz par point), elle montre
+    # maintenant les deux porteuses distantes de 150 Hz
+    old = win.wf[1].copy()
+    assert len(np.unique(old)) <= 4                                                # étirée : un seul pavé
+    win.cascade.memory.wait()
+    win._spec_next = time.perf_counter() + 60                                      # pas de nouvelle ligne : le retraçage seul
+    win.on_timer()
+    sharp = win.wf[1]
+    strong = sharp > sharp.max() - 20
+    assert int(np.sum(np.diff(strong.astype(int)) == 1) + strong[0]) == 2 and win.cascade.redrawn >= 1
+    col_a, col_b = (int((f0 - 14_099_000.0) / 2000.0 * gui.WF_COLS) for f0 in (14_100_000, 14_100_150))
+    assert sharp[col_a - 4:col_a + 5].max() > sharp[(col_a + col_b) // 2] + 20 and sharp[col_b - 4:col_b + 5].max() > -40
+    win.wf_memory.setChecked(False); win.wf_memory.toggled.emit(False)             # mémoire coupée : plus de retraçage
+    assert win.cascade.memory is None and win.cfg["wf_memory"] is False and (win.cascade.seq == -1).all()
+    win.wf_memory.setChecked(True); win.wf_memory.toggled.emit(True)
+    assert win.cascade.memory is not None and win.cfg["wf_memory"] is True
+    win._spec_next = 0.0
     # échelle du spectre, niveaux de la cascade et curseur de zoom
     seen = {}
 
@@ -436,11 +453,18 @@ def test_gui_zoom_spectrum(window, tmp_path):
     x, y = got["af"]
     assert x[-1] <= 4000 and abs(x[np.argmax(y)] - 1075) < 120                      # la même chose, vue côté audio
     win.show_if.setChecked(False); win.show_af.setChecked(False)
-    win.fft_size.setCurrentIndex(1); draw()                      # finesse imposée : 4096 points
-    assert win.resolution_hz == fs / 4096
+    assert win.fft_size.currentData() is None and win.fft_size.itemText(0) == "Automatique (suit le zoom)"
+    win.fft_size.setCurrentIndex(1); draw()                      # résolution imposée, comme dans SDR# : 4096 points
+    assert win.resolution_hz == fs / 4096 and win.cfg["fft_size"] == 4096           # choix retenu pour la prochaine fois
+    win._ticks = 4; draw()                                       # la liste indique la finesse de chaque choix au débit actuel
+    assert win.fft_size.itemText(1) == "4 096 points (244 Hz)" and win.fft_size.itemText(7) == "262 144 points (3,8 Hz)"
+    win.fft_size.setCurrentIndex(7); draw()
+    assert win.resolution_hz == fs / 262144 and win.cfg["fft_size"] == 262144
+    win.fft_size.setCurrentIndex(1); draw()
     win.fft_window.setCurrentIndex(win.fft_window.findData("Hamming")); draw()
     assert win.cfg["fft_window"] == "Hamming" and r.error is None
     win.fft_size.setCurrentIndex(0)
+    assert win.cfg["fft_size"] is None
     view["range"] = [14_099_000.0, 14_101_000.0]
     win.freq.setValue(14_100_000)                                # accord au milieu de la vue : rien ne bouge
     draw(); assert view["range"] == [14_099_000.0, 14_101_000.0]

@@ -16,6 +16,7 @@ from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
+from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
 from .dsp.metar import MetarCollector, format_metar
 import math
@@ -173,8 +174,8 @@ class MainWindow(QtWidgets.QMainWindow):
             }
         """)
         self.resize(1280, 800)
-        self.wf = np.full((WF_ROWS, WF_COLS), -140.0, dtype=np.float32)
-        self.wf_range = None                                   # bande de fréquences couverte par la cascade
+        # cascade : l'image, et la mémoire fine qui permet de retracer le passé quand on zoome ou déplace la vue
+        self.cascade = Cascade(WF_ROWS, WF_COLS, FineMemory(WF_ROWS) if cfg.get("wf_memory", True) else None)
         self._spec_next = 0.0
         self.resolution_hz = 0.0
         self._updating = False
@@ -842,6 +843,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fft_size.addItem("Automatique (suit le zoom)", None)
         for n in FFT_SIZES:
             self.fft_size.addItem("{:,} points".format(n).replace(",", " "), n)
+        self.fft_size.setCurrentIndex(max(self.fft_size.findData(cfg.get("fft_size")), 0))     # choix retenu d'une fois sur l'autre
+        self.fft_size.currentIndexChanged.connect(lambda i: self.cfg.__setitem__("fft_size", self.fft_size.currentData()))
+        self.fft_size.setToolTip("Résolution du spectre et de la cascade, comme « Resolution » dans SDR#.\n"
+                                 "Automatique : la finesse suit le zoom (jusqu'à 1,7 Hz en zoom serré).\n"
+                                 "Nombre de points imposé : la finesse vaut le débit divisé par ce nombre, quel que soit\n"
+                                 "le zoom.  Plus de points : raies plus fines, mais image plus lente à réagir\n"
+                                 "(il faut observer le signal plus longtemps) et plus de calcul.")
+        self._fft_labels_fs = None
         self.fft_window = QtWidgets.QComboBox()
         for name, (hint, _) in WINDOWS.items():
             self.fft_window.addItem(name, name)
@@ -872,7 +881,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.show_bands); form.addRow(self.show_mem); form.addRow(self.lock)
         form.addRow(self.show_if); form.addRow(self.show_af)
         form.addRow(self.peak_hold); form.addRow("Moyennage", self.avg_n); form.addRow("Étalonnage S-mètre", self.s_cal)
-        form.addRow("Finesse (FFT)", self.fft_size); form.addRow("Fenêtre", self.fft_window); form.addRow(self.fft_info)
+        form.addRow("Résolution (FFT)", self.fft_size); form.addRow("Fenêtre", self.fft_window); form.addRow(self.fft_info)
         self.wf_auto = QtWidgets.QCheckBox("Cascade : niveaux automatiques"); self.wf_auto.setChecked(bool(cfg.get("wf_auto", True)))
         self.wf_sharp = QtWidgets.QCheckBox("Cascade nette au zoom (temps et fréquence)")
         self.wf_sharp.setChecked(bool(cfg.get("wf_sharp", True)))
@@ -886,7 +895,15 @@ class MainWindow(QtWidgets.QMainWindow):
             w.valueChanged.connect(self.on_display)
         self.wf_auto.toggled.connect(self.on_wf_auto)
         self.wf_min.setEnabled(not self.wf_auto.isChecked()); self.wf_max.setEnabled(not self.wf_auto.isChecked())
+        self.wf_memory = QtWidgets.QCheckBox("Cascade : passé net après un zoom (mémoire fine)")
+        self.wf_memory.setChecked(self.cascade.memory is not None)
+        self.wf_memory.setToolTip("Garde le spectre fin de toute la bande reçue pour chaque ligne de la cascade (84 Mo\n"
+                                  "à 2,5 MS/s).  Après un zoom ou un déplacement, les lignes déjà tracées sont retracées\n"
+                                  "à la nouvelle échelle au lieu d'être étirées, y compris là où l'on ne regardait pas.\n"
+                                  "Décochée : moins de mémoire et de calcul, le passé reste flou après un zoom.")
+        self.wf_memory.toggled.connect(self.on_wf_memory)
         form.addRow(self.wf_sharp)
+        form.addRow(self.wf_memory)
         form.addRow(self.wf_auto); form.addRow("Cascade min (bleu)", self.wf_min); form.addRow("Cascade max (rouge)", self.wf_max)
         self._floor_db = -100.0
         self.on_display()
@@ -2218,6 +2235,25 @@ class MainWindow(QtWidgets.QMainWindow):
             x0 = min(max(r.vfo_hz - width / 2, lo), hi - width)
             self.plot.setXRange(x0, x0 + width, padding=0)
 
+    @property
+    def wf(self):
+        """Image de la cascade (lignes x points, en dB)."""
+        return self.cascade.image
+
+    @property
+    def wf_range(self):
+        """Bande de fréquences couverte par la cascade."""
+        return self.cascade.range
+
+    def on_wf_memory(self, on):
+        self.cfg["wf_memory"] = bool(on)
+        if on and self.cascade.memory is None:
+            self.cascade.memory = FineMemory(WF_ROWS)
+        elif not on and self.cascade.memory is not None:
+            self.cascade.memory.close()
+            self.cascade.memory = None
+            self.cascade.seq[:] = -1                          # les lignes déjà tracées ne peuvent plus être retracées
+
     def on_wf_auto(self, auto):
         """Passage en manuel : on part des niveaux que l'automatique utilisait."""
         self.cfg["wf_auto"] = bool(auto)
@@ -2536,6 +2572,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
             except Exception:
                 pass
+        if self.cascade.refine(0.010) and self.wf_range is not None:      # passé retracé à la nouvelle échelle, peu à peu
+            self.img.setImage(self.wf, autoLevels=False, levels=self.waterfall_levels())
+            self.img.setRect(QtCore.QRectF(self.wf_range[0], 0, self.wf_range[1] - self.wf_range[0], WF_ROWS))
         now = time.perf_counter()
         if now < self._spec_next:                             # une grande FFT coûte cher : on espace les calculs
             return
@@ -2561,6 +2600,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.img.setImage(self.wf, autoLevels=False, levels=self.waterfall_levels())
         self.img.setRect(QtCore.QRectF(x0, 0, x1 - x0, WF_ROWS))
         if self._ticks % 5 == 0:
+            self.update_fft_labels(fs)
             fine = ("%.2f" if self.resolution_hz < 10 else "%.1f") % self.resolution_hz
             if getattr(r, "zoom_div", 0):                    # loupe : débit réduit autour de la bande regardée
                 self.fft_info.setText("Finesse %s Hz (loupe : débit divisé par %d, %.0f ms de signal)" % (
@@ -2587,18 +2627,30 @@ class MainWindow(QtWidgets.QMainWindow):
         if not (self.rec_audio.isChecked() or self.rec_iq.isChecked()):
             self.status.showMessage(msg)
 
+    def update_fft_labels(self, fs):
+        """Liste « Résolution » : à côté de chaque nombre de points, la finesse qu'il donne au débit actuel."""
+        if fs == self._fft_labels_fs or not fs:
+            return
+        self._fft_labels_fs = fs
+        for i in range(1, self.fft_size.count()):
+            n = self.fft_size.itemData(i)
+            hz = fs / n
+            fine = ("%.1f" if hz < 100 else "%.0f") % hz
+            self.fft_size.setItemText(i, "%s points (%s Hz)" % ("{:,}".format(n).replace(",", " "), fine.replace(".", ",")))
+
     def scroll_waterfall(self, x0, x1, freqs, db):
-        """Ajoute une ligne à la cascade ; si le zoom a changé, les anciennes lignes sont recalées."""
-        if self.wf_range is not None and self.wf_range != (x0, x1):
-            o0, o1 = self.wf_range
-            new_x = x0 + (np.arange(WF_COLS) + 0.5) * (x1 - x0) / WF_COLS
-            idx = np.floor((new_x - o0) / (o1 - o0) * WF_COLS).astype(np.int64)
-            valid = (idx >= 0) & (idx < WF_COLS)
-            self.wf = np.where(valid, self.wf[:, np.clip(idx, 0, WF_COLS - 1)], np.float32(-140.0))
-        self.wf_range = (x0, x1)
-        self.wf[1:] = self.wf[:-1]
-        cols = x0 + (np.arange(WF_COLS) + 0.5) * (x1 - x0) / WF_COLS
-        self.wf[0] = np.interp(cols, freqs, db)
+        """Ajoute une ligne à la cascade.  Si le zoom a changé, les anciennes lignes sont recalées tout de suite,
+        puis retracées depuis la mémoire fine (voir dsp/cascade.py)."""
+        seq = -1
+        memory = self.cascade.memory
+        r = self.radio
+        fs = r.sample_rate
+        if memory is not None and fs:
+            try:                                              # spectre fin de toute la bande, calculé dans un fil à part
+                seq = memory.push(r.recent_iq(memory_bins(fs)), fs, r.center_hz, self.fft_window.currentData() or DEFAULT_WINDOW)
+            except Exception:
+                seq = -1
+        self.cascade.add_line(x0, x1, freqs, db, self.resolution_hz or None, seq)
 
     def update_info(self):
         """Onglet Analyse et nom de la bande (4 fois par seconde)."""
@@ -3201,6 +3253,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._meter_stop()
         self._finder_stop()
         self._bank_stop()
+        if self.cascade.memory is not None:
+            self.cascade.memory.close()
         self.cfg["vfo_hz"] = self.freq.value()
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()

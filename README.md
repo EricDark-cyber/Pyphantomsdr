@@ -128,6 +128,30 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 - **Anti-bruit** : NB (impulsions), NR spectrale (Wiener/MMSE-LSA/LMS), ANF (notch auto des porteuses).
 - **Mémoires** : import/export CSV (nom ; fréquence Hz ; mode ; groupe).
 
+### Zoom : spectre et cascade
+
+- **En direct.** Dès que la bande regardée est étroite, le spectre n'est plus tiré d'une FFT de toute
+  la bande : le logiciel ramène la bande regardée à 0 Hz, réduit le débit et analyse ce signal réduit
+  (`dsp/spectrum.py`, « loupe »). La finesse ne dépend plus que de la durée observée : jusqu'à 1,7 Hz.
+  Case **Cascade nette au zoom** : raies fines et bon suivi du temps à la fois.
+- **Résolution au choix, comme dans SDR#.** Section Affichage, liste **Résolution (FFT)** :
+  « Automatique (suit le zoom) » ou un nombre de points imposé, de 4 096 à 1 048 576. La liste
+  indique la finesse obtenue au débit actuel (« 262 144 points (9,5 Hz) » à 2,5 MS/s) et le choix
+  est retenu d'une fois sur l'autre. Plus de points : raies plus fines, image plus lente à réagir.
+- **Le passé.** Chaque ligne de la cascade garde aussi le spectre fin de **toute** la bande reçue
+  (grande FFT de 262 144 points à 2,5 MS/s : 9,5 Hz par point). Après un zoom ou un déplacement, les
+  lignes déjà tracées sont retracées à la nouvelle échelle en une fraction de seconde, y compris là
+  où l'on ne regardait pas (`dsp/cascade.py`). Auparavant elles étaient étirées : après un zoom de
+  2,5 MHz vers 20 kHz, tout le passé tenait en 12 pavés, et ce qui était hors de la vue restait noir.
+- **Coût.** 84 Mo de mémoire à 2,5 MS/s pour 300 lignes, et environ 10 ms de calcul par ligne dans un
+  fil d'exécution à part (l'affichage n'attend pas). Case **Cascade : passé net après un zoom**
+  (section Affichage) pour s'en passer sur un ordinateur lent.
+- **Limites.** Une ligne couvre environ 0,1 s : le passé ne peut pas être plus fin qu'une dizaine de
+  hertz (38 Hz à 10 MS/s), alors que l'analyse en direct descend à 1,7 Hz. Au zoom très serré, ce qui
+  a été tracé en direct est donc conservé quand on déplace la vue ; seul le reste vient de la
+  mémoire. Les lignes retracées ont un grain un peu plus marqué que les lignes en direct. Un
+  changement de débit (décimation) vide la mémoire.
+
 ### Raccourcis clavier (aussi affichés avec **F1**)
 
 | Touche | Action |
