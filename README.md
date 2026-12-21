@@ -125,7 +125,8 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 - **Commande à distance** (section Outils) : **Commande réseau** = rigctl texte sur 127.0.0.1:4532
   (Gpredict, WSJT-X « NET rigctl ») ; **CAT série** = mêmes commandes sur un port COM (Gpredict en
   série, OmniRig) : régler le port COM et le baud.
-- **Anti-bruit** : NB (impulsions), NR spectrale (Wiener/MMSE-LSA/LMS), ANF (notch auto des porteuses).
+- **Anti-bruit** : NB (impulsions), NR spectrale (MMSE-LSA/Wiener), ANF (notch auto des porteuses), AGC à trois
+  vitesses — voir « Filtres anti-parasites » plus bas.
 - **Mémoires** : import/export CSV (nom ; fréquence Hz ; mode ; groupe).
 
 ### Zoom : spectre et cascade
@@ -177,8 +178,7 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   fréquence affichée = fréquence réelle + 120 MHz.
 - **Un autre logiciel (SDR#, RadioLab) ne marche plus** : le pilote WinUSB est pris par
   PyPhantom — quittez PyPhantom, ou réinstallez le pilote d'origine avec Zadig.
-- **Audio haché** : montez la latence (Outils) ou décochez les réducteurs de bruit lourds
-  activés en même temps (NR spectrale + LMS + Kalman + NeuralNR).
+- **Audio haché** : montez la latence (Outils).
 - **.cf32 illisible** : indiquez le débit à l'ouverture (`--rate` ou boîte de dialogue).
 - **Fabriquer un .exe** : `fabriquer_exe.bat` (voir PyPhantom.spec) produit `dist\PyPhantom\`.
 - **Au lancement de `PyPhantom.exe`, erreur \u00ab Point d'entr\u00e9e introuvable : libusb_set_option
@@ -438,11 +438,40 @@ En NFM, cochez dans le panneau de droite : **CTCSS** (tonalité sous-audible aff
 bit/s, messages affichés avec RIC et texte), et **Notch 50 Hz** (filtre coupe-bande anti-
 ronflette appliqué à l'audio, via `decoders/audiofx.py`). La bibliothèque complète
 (`pyphantom/decoders/`) contient aussi ADS-B (1090 MHz, CPR), AIS (162 MHz), ACARS,
-RDS/stéréo FM, FEC (Hamming/RS/Viterbi), EKF, et les blocs de réduction de bruit
-branchés dans `decoders/receiver.py` : **NoiseBlanker** (impulsions, avant le filtre étroit),
-**LineEnhancer** NLMS (notch auto des porteuses ou "enhance"), **SpectralNR** (soustraction
-spectrale Wiener / MMSE-LSA, estimation MCRA), **KalmanNR** et **NeuralNR** sur l'audio —
-prêts à être branchés sur le flux IQ.
+RDS/stéréo FM, FEC (Hamming/RS/Viterbi), et les blocs de réduction de bruit.
+
+## Filtres anti-parasites (section « Anti-bruit » et AGC)
+
+Chaque filtre est jugé sur une voix de synthèse (harmoniques dont la note glisse, formants, silences :
+`tests_radiolab/audio_signals.py`) et non sur du bruit blanc : on mesure, en dB, la part de la sortie
+qui ressemble à la voix contre tout le reste (parasites restants ET voix abîmée).
+
+| Filtre | Ce qu'il fait | Mesuré |
+|---|---|---|
+| **NB**, noise blanker | Efface les parasites brefs avant le filtre étroit. Compare chaque échantillon à son voisinage (1,6 ms), cherche les impulsions dans l'erreur de prédiction quand une station forte est proche, rebouche les trous par prédiction. | Parasites à 100/s : voix de 6,5 à 26,4 dB (26,9 sans parasite). Station AM 30 dB plus forte à 6 kHz : de 6,5 à 21,1 dB. Sans parasite : rien de changé. |
+| **ANF**, notch automatique | Retire toute porteuse fixe et permanente (une demi-seconde suffit pour la reconnaître) ; affiche les fréquences retirées. | Sifflement 10 dB plus fort que la voix : affaibli de 38 dB, voix de -10 à 15 dB. Voix seule ou morse : rien de changé. |
+| **NR**, réduction de bruit | Gain par fréquence (MMSE-LSA, Wiener ou soustraction spectrale). Inchangée. | +5,7 dB sur une voix à 0 dB de rapport signal/bruit, +11,5 dB sur du morse. |
+| **Notch AGC (profond)** | Deux coupe-bande manuels à la suite, avant l'AGC. Largeur = fréquence / Q. | Q = 30 à 1000 Hz : 29 dB à 3 Hz, 3 dB à 25 Hz, rien à 100 Hz. |
+| **AGC** | Suit le niveau soutenu, maintient le gain puis le remonte à vitesse constante ; trois vitesses (rapide, moyenne, lente). Un claquement est écrêté sans faire baisser le gain. Son retardé de 4 ms : aucun dépassement. | Remontée du bruit entre deux mots : 5,6 dB (moyenne), 3,8 dB (lente). |
+
+Ce que ces filtres remplacent, et pourquoi (mêmes mesures, version précédente) :
+
+- le noise blanker comparait le signal à son niveau médian : au réglage par défaut il effaçait 7 % d'une
+  voix **sans aucun parasite** (1 dB au lieu de 27) ;
+- le notch automatique (filtre adaptatif LMS) apprenait les voyelles : voix seule, il n'en restait presque
+  rien (-10 dB) ; son essai utilisait du bruit blanc à la place d'une voix, et passait ;
+- l'AGC remontait le gain dès le début d'un silence : +14 dB de bruit entre deux mots, et une pointe à 25
+  fois la cible quand un signal montait brusquement ;
+- « Filtre de Kalman », « Filtre de Kalman étendu (EKF) » et « Débruitage neuronal (RNNoise) » ont été
+  retirés. Les deux premiers étaient un même passe-bas coupant à 305 Hz, mélangé au signal (-3,6 dB sur
+  une voix à 12 dB) ; le troisième n'avait rien de neuronal : un passe-bas coupant à 110 Hz (-12 dB).
+  La méthode « Adaptatif LMS » de la NR (+0,6 dB, -1,6 dB sur un bon signal) a quitté le menu.
+
+Limites : les parasites très denses (1000 par seconde) ne sont retirés qu'en partie (voix de -3 à 19 dB) ;
+avec une station 40 dB plus forte à 3,5 kHz le gain tombe à 10 dB (de 7 à 17 dB) ; sur un signal très fort
+le noise blanker laisse une trace 48 dB sous la voix ; le notch automatique retarde le son de 60 ms et met
+une demi-seconde à retirer une porteuse ; en vitesse lente l'AGC met plusieurs secondes à remonter un
+signal faible après un signal fort.
 
 ## Vérification (développement)
 
