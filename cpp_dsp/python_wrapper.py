@@ -25,6 +25,9 @@ _HAVE_POLY = False
 _HAVE_LDPC = False
 _HAVE_TETRA = False
 _HAVE_ADSB = False
+_HAVE_AIS = False
+_HAVE_PACKET = False
+_HAVE_ACARS = False
 
 try:
     import sdr_dsp_poly as _poly_cpp
@@ -47,6 +50,24 @@ except ImportError:
 try:
     import sdr_dsp_adsb as _adsb_cpp
     _HAVE_ADSB = True
+except ImportError:
+    pass
+
+try:
+    import sdr_dsp_ais as _ais_cpp
+    _HAVE_AIS = True
+except ImportError:
+    pass
+
+try:
+    import sdr_dsp_packet as _packet_cpp
+    _HAVE_PACKET = True
+except ImportError:
+    pass
+
+try:
+    import sdr_dsp_acars as _acars_cpp
+    _HAVE_ACARS = True
 except ImportError:
     pass
 
@@ -203,6 +224,157 @@ if not _HAVE_ADSB:
 
 
 # ============================================================================
+# AIS
+# ============================================================================
+class AISDecoder:
+    def __init__(self, fs, emit=None):
+        self.emit = emit
+        self._shared_vessels = None
+        if _HAVE_AIS:
+            self._impl = _ais_cpp.AISDecoder(fs)
+            self._cpp = True
+        else:
+            from radiolab.dsp.ais import AISDecoder as PyAISDecoder
+            self._impl = PyAISDecoder(fs, emit)
+            self._cpp = False
+
+    def process(self, signal):
+        if not self._cpp:
+            return self._impl.process(signal)
+        messages = self._impl.process(np.asarray(signal, dtype=np.float32))
+        for message in messages:
+            if self.emit is not None:
+                self.emit(message)
+        if self._shared_vessels is not None:
+            self._shared_vessels.update(self._impl.vessels())
+        return messages
+
+    @property
+    def vessels(self):
+        if self._cpp:
+            return self._shared_vessels if self._shared_vessels is not None else self._impl.vessels()
+        return self._impl.vessels
+
+    @vessels.setter
+    def vessels(self, value):
+        if self._cpp:
+            self._shared_vessels = value
+        else:
+            self._impl.vessels = value
+
+    @property
+    def count(self):
+        return self._impl.count
+
+    def status(self):
+        if not self._cpp:
+            return self._impl.status()
+        if not self._impl.ok:
+            return "AIS : débit trop faible (il faut au moins 28,8 kHz)"
+        return "AIS : %d message(s), %d navire(s)" % (self._impl.count, len(self._impl.vessels()))
+
+
+if not _HAVE_AIS:
+    from radiolab.dsp.ais import AISDecoder
+
+
+# ============================================================================
+# ACARS
+# ============================================================================
+class ACARSDecoder:
+    def __init__(self, fs=48000, emit=None):
+        self.emit = emit
+        if _HAVE_ACARS:
+            self._impl = _acars_cpp.ACARSDecoder(fs)
+            self._cpp = True
+        else:
+            from radiolab.dsp.acars import ACARSDecoder as PyACARSDecoder
+            self._impl = PyACARSDecoder(fs, emit)
+            self._cpp = False
+
+    def process(self, audio):
+        if not self._cpp:
+            return self._impl.process(audio)
+        messages = self._impl.process(np.asarray(audio, dtype=np.float32))
+        for message in messages:
+            if self.emit is not None:
+                self.emit(message)
+        return messages
+
+    @property
+    def count(self):
+        return self._impl.count
+
+    @property
+    def rejected(self):
+        return self._impl.rejected
+
+    @property
+    def unverified(self):
+        return self._impl.unverified
+
+    @property
+    def show_unverified(self):
+        return self._impl.show_unverified if not self._cpp else False
+
+    @show_unverified.setter
+    def show_unverified(self, enabled):
+        if self._cpp:
+            self._impl.set_show_unverified(bool(enabled))
+        else:
+            self._impl.show_unverified = bool(enabled)
+
+    def status(self):
+        if not self._cpp:
+            return self._impl.status()
+        return "ACARS : %d message(s), %d trame(s) au contrôle faux" % (
+            self._impl.count, self._impl.unverified)
+
+
+if not _HAVE_ACARS:
+    from radiolab.dsp.acars import ACARSDecoder
+
+
+# ============================================================================
+# APRS / packet
+# ============================================================================
+class AFSKDecoder:
+    def __init__(self, fs, baud=1200.0, f_mark=1200.0, f_space=2200.0, emit=None):
+        self.emit = emit
+        if _HAVE_PACKET:
+            self._impl = _packet_cpp.PacketDecoder(fs, baud, f_mark, f_space)
+            self._cpp = True
+        else:
+            from radiolab.dsp.packet import AFSKDecoder as PyAFSKDecoder
+            self._impl = PyAFSKDecoder(fs, baud, f_mark, f_space, emit)
+            self._cpp = False
+
+    def process(self, audio):
+        if not self._cpp:
+            return self._impl.process(audio)
+        messages = self._impl.process(np.asarray(audio, dtype=np.float64))
+        for text in messages:
+            if self.emit is not None:
+                self.emit(text + "\n")
+        return []
+
+    @property
+    def stations(self):
+        if not self._cpp:
+            return self._impl.stations
+        stations = self._impl.stations()
+        return {call: dict(position, call=call) for call, position in stations.items()}
+
+    @property
+    def frames(self):
+        return self._impl.frames
+
+
+if not _HAVE_PACKET:
+    from radiolab.dsp.packet import AFSKDecoder
+
+
+# ============================================================================
 # Availability info
 # ============================================================================
 def get_status():
@@ -212,17 +384,22 @@ def get_status():
         "ldpc": _HAVE_LDPC,
         "tetra": _HAVE_TETRA,
         "adsb": _HAVE_ADSB,
+        "ais": _HAVE_AIS,
+        "packet": _HAVE_PACKET,
+        "acars": _HAVE_ACARS,
     }
 
 
 def is_fully_accelerated():
     """True if all C++ modules are available."""
-    return _HAVE_POLY and _HAVE_LDPC and _HAVE_TETRA and _HAVE_ADSB
+    return (_HAVE_POLY and _HAVE_LDPC and _HAVE_TETRA and _HAVE_ADSB
+            and _HAVE_AIS and _HAVE_PACKET and _HAVE_ACARS)
 
 
 def is_cpp_available():
     """Compatibility helper: true when at least one C++ module is loaded."""
-    return _HAVE_POLY or _HAVE_LDPC or _HAVE_TETRA or _HAVE_ADSB
+    return (_HAVE_POLY or _HAVE_LDPC or _HAVE_TETRA or _HAVE_ADSB
+            or _HAVE_AIS or _HAVE_PACKET or _HAVE_ACARS)
 
 
 if __name__ == "__main__":

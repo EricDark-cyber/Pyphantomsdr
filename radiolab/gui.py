@@ -68,12 +68,12 @@ def find_locator(line):
 from .dsp.sigmet import SigmetCollector, format_sigmet
 from .dsp.adsb import decode_adsb_payload
 try:
-    from cpp_dsp.python_wrapper import ADSBDecoder
+    from cpp_dsp.python_wrapper import ADSBDecoder, ACARSDecoder, AISDecoder
 except ImportError:
     from .dsp.adsb import ADSBDecoder
+    from .dsp.acars import ACARSDecoder
+    from .dsp.ais import AISDecoder
 from .dsp.modes import decode_mode_s
-from .dsp.acars import ACARSDecoder
-from .dsp.ais import AISDecoder
 from .netcontrol import RigCtlServer, SerialCatServer
 from . import planner
 from . import wmbus as meters

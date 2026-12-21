@@ -123,6 +123,7 @@ except ImportError:
 ```
 
 The wrapper automatically falls back to Python if C++ modules are not built.
+AIS, ACARS and APRS/packet are also wired through `hfdigi.py`, `channels.py` and `radiolab/gui.py`.
 
 ## Testing
 
