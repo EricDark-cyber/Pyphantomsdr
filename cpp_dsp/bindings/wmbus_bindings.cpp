@@ -38,7 +38,11 @@ py::object stripped_object(const StrippedFrame& stripped) {
 PYBIND11_MODULE(sdr_dsp_wmbus, m) {
     m.doc() = "wireless M-Bus utilities";
 
-    m.def("crc16", [](py::bytes data) { return wmbus_crc16(to_bytes(data)); });
+    m.def("crc16", [](py::buffer data) {
+        py::buffer_info info = data.request();
+        const uint8_t* ptr = static_cast<const uint8_t*>(info.ptr);
+        return wmbus_crc16(std::vector<uint8_t>(ptr, ptr + info.size));
+    });
     m.def("length_a", &wmbus_length_a);
     m.def("add_crc_a", [](py::bytes frame) { return to_py_bytes(wmbus_add_crc_a(to_bytes(frame))); });
     m.def("add_crc_b", [](py::bytes frame) { return to_py_bytes(wmbus_add_crc_b(to_bytes(frame))); });
