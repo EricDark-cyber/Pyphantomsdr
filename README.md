@@ -448,7 +448,7 @@ qui ressemble à la voix contre tout le reste (parasites restants ET voix abîm�
 
 | Filtre | Ce qu'il fait | Mesuré |
 |---|---|---|
-| **NB**, noise blanker | Efface les parasites brefs avant le filtre étroit. Compare chaque échantillon à son voisinage (1,6 ms), cherche les impulsions dans l'erreur de prédiction quand une station forte est proche, rebouche les trous par prédiction. | Parasites à 100/s : voix de 6,5 à 26,4 dB (26,9 sans parasite). Station AM 30 dB plus forte à 6 kHz : de 6,5 à 21,1 dB. Sans parasite : rien de changé. |
+| **NB**, noise blanker | Efface les parasites brefs avant le filtre étroit. Compare chaque échantillon à son voisinage (1,6 ms), cherche les impulsions dans l'erreur de prédiction quand une station forte est proche, rebouche les trous par prédiction. | Parasites à 100/s : voix de 6,6 à 26,5 dB (27,1 sans parasite). Station AM 30 dB plus forte à 6 kHz : de 6,6 à 20,4 dB. Sans parasite : rien de changé. |
 | **ANF**, notch automatique | Retire toute porteuse fixe et permanente (une demi-seconde suffit pour la reconnaître) ; affiche les fréquences retirées. | Sifflement 10 dB plus fort que la voix : affaibli de 38 dB, voix de -10 à 15 dB. Voix seule ou morse : rien de changé. |
 | **NR**, réduction de bruit | Gain par fréquence (MMSE-LSA, Wiener ou soustraction spectrale). Inchangée. | +5,7 dB sur une voix à 0 dB de rapport signal/bruit, +11,5 dB sur du morse. |
 | **Notch AGC (profond)** | Deux coupe-bande manuels à la suite, avant l'AGC. Largeur = fréquence / Q. | Q = 30 à 1000 Hz : 29 dB à 3 Hz, 3 dB à 25 Hz, rien à 100 Hz. |
