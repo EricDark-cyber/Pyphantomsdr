@@ -39,6 +39,7 @@ PYBIND11_MODULE(sdr_dsp_tetra, m) {
             for (size_t i = 0; i < n; ++i) {
                 samples.emplace_back(ptr[2 * i], ptr[2 * i + 1]);
             }
+            py::gil_scoped_release release;
             self.process(samples);
         })
         .def("reset", &TetraDemod::reset)

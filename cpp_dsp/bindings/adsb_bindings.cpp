@@ -56,14 +56,24 @@ PYBIND11_MODULE(sdr_dsp_adsb, m) {
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D complex64 array");
             const auto* ptr = static_cast<const std::complex<float>*>(buf.ptr);
             std::vector<std::complex<float>> values(ptr, ptr + buf.shape[0]);
-            return messages_to_list(self.process_iq(values, time));
+            std::vector<ADSBMessage> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process_iq(values, time);
+            }
+            return messages_to_list(messages);
         }, py::arg("iq"), py::arg("time"))
         .def("process_magnitude", [](ADSBDecoder& self, py::array_t<float> magnitude, double time) {
             py::buffer_info buf = magnitude.request();
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D float32 array");
             const float* ptr = static_cast<const float*>(buf.ptr);
             std::vector<float> values(ptr, ptr + buf.shape[0]);
-            return messages_to_list(self.process_magnitude(values, time));
+            std::vector<ADSBMessage> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process_magnitude(values, time);
+            }
+            return messages_to_list(messages);
         }, py::arg("magnitude"), py::arg("time"))
         .def("aircraft", [](ADSBDecoder& self) {
             py::dict out;

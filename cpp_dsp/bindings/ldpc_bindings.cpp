@@ -28,7 +28,11 @@ PYBIND11_MODULE(sdr_dsp_ldpc, m) {
                 }
             }
 
-            auto result = self.decode(batch, iters);
+            std::pair<std::vector<bool>, std::vector<std::array<uint8_t, LDPCDecoder::N>>> result;
+            {
+                py::gil_scoped_release release;
+                result = self.decode(batch, iters);
+            }
             auto& done = result.first;
             auto& bits = result.second;
 
@@ -58,7 +62,11 @@ PYBIND11_MODULE(sdr_dsp_ldpc, m) {
                 arr[n] = ptr[n];
             }
 
-            auto result = self.decode_single(arr, iters);
+            std::vector<uint8_t> result;
+            {
+                py::gil_scoped_release release;
+                result = self.decode_single(arr, iters);
+            }
             if (result.empty()) {
                 return py::array_t<uint8_t>();
             }

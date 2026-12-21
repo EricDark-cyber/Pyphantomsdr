@@ -27,7 +27,12 @@ PYBIND11_MODULE(sdr_dsp_wspr, m) {
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D float32 array");
             const float* ptr = static_cast<const float*>(buf.ptr);
             std::vector<float> values(ptr, ptr + buf.shape[0]);
-            return self.process(values, now);
+            std::vector<std::string> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process(values, now);
+            }
+            return messages;
         }, py::arg("audio"), py::arg("now"))
         .def("messages", &WSPRDecoder::messages)
         .def_property_readonly("decodes", &WSPRDecoder::decodes)

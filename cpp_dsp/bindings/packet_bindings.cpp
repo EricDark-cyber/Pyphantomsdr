@@ -32,7 +32,12 @@ PYBIND11_MODULE(sdr_dsp_packet, m) {
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D audio array");
             const double* ptr = static_cast<const double*>(buf.ptr);
             std::vector<double> values(ptr, ptr + buf.shape[0]);
-            return self.process(values);
+            std::vector<std::string> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process(values);
+            }
+            return messages;
         })
         .def("stations", [](PacketDecoder& self) {
             py::dict out;

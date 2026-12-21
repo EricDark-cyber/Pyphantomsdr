@@ -58,7 +58,12 @@ PYBIND11_MODULE(sdr_dsp_ais, m) {
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D float32 array");
             const float* ptr = static_cast<const float*>(buf.ptr);
             std::vector<float> values(ptr, ptr + buf.shape[0]);
-            return messages_to_list(self.process(values));
+            std::vector<AISMessage> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process(values);
+            }
+            return messages_to_list(messages);
         })
         .def("vessels", [](AISDecoder& self) {
             py::dict out;
