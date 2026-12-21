@@ -27,30 +27,31 @@ static std::vector<std::complex<float>> numpy_to_complex128(
     return result;
 }
 
-// Helper to convert vector<complex<float>> to numpy array
-static py::array_t<float> complex_to_numpy(
+// Helper to convert vector<complex<float>> to a complex64 numpy array
+static py::array_t<std::complex<float>> complex_to_numpy(
     const std::vector<std::complex<float>>& vec) {
-    size_t n = vec.size() * 2;
-    auto result = py::array_t<float>(n);
-    float* ptr = static_cast<float*>(result.mutable_data());
-    for (size_t i = 0; i < vec.size(); ++i) {
-        ptr[2 * i] = vec[i].real();
-        ptr[2 * i + 1] = vec[i].imag();
-    }
-    return result;
+    return py::array_t<std::complex<float>>(vec.size(), vec.data());
 }
 
-PYBIND11_MODULE(sdr_dsp, m) {
+PYBIND11_MODULE(sdr_dsp_poly, m) {
     m.doc() = "SDR DSP library in C++ with Python bindings";
 
     py::class_<PolyDDC>(m, "PolyDDC")
         .def(py::init<double, int, double>(),
              py::arg("fs_in"), py::arg("decim"), py::arg("pass_hz"))
         .def("set_offset", &PolyDDC::set_offset, py::arg("offset_hz"))
+        .def("process", [](PolyDDC& self, py::array_t<std::complex<float>> x) {
+            py::buffer_info buf = x.request();
+            if (buf.ndim != 1) {
+                throw std::runtime_error("Expected a 1D complex64 array");
+            }
+            const auto* ptr = static_cast<const std::complex<float>*>(buf.ptr);
+            std::vector<std::complex<float>> vec(ptr, ptr + buf.shape[0]);
+            return complex_to_numpy(self.process(vec));
+        }, py::arg("x"))
         .def("process", [](PolyDDC& self, py::array_t<float> x) {
             auto vec = numpy_to_complex128(x);
-            auto result = self.process(vec);
-            return complex_to_numpy(result);
+            return complex_to_numpy(self.process(vec));
         }, py::arg("x"))
         .def_property_readonly("decim", &PolyDDC::decim)
         .def_property_readonly("fs_in", &PolyDDC::fs_in)

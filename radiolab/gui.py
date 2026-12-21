@@ -66,7 +66,11 @@ def find_locator(line):
     return None
 
 from .dsp.sigmet import SigmetCollector, format_sigmet
-from .dsp.adsb import ADSBDecoder, decode_adsb_payload
+from .dsp.adsb import decode_adsb_payload
+try:
+    from cpp_dsp.python_wrapper import ADSBDecoder
+except ImportError:
+    from .dsp.adsb import ADSBDecoder
 from .dsp.modes import decode_mode_s
 from .dsp.acars import ACARSDecoder
 from .dsp.ais import AISDecoder

@@ -22,12 +22,14 @@ set(SDR_DSP_SOURCES
     src/poly_ddc.cpp
     src/ldpc_decoder.cpp
     src/tetra_demod.cpp
+    src/adsb_decoder.cpp
 )
 
 set(SDR_DSP_HEADERS
     include/poly_ddc.h
     include/ldpc_decoder.h
     include/tetra_demod.h
+    include/adsb_decoder.h
 )
 
 # Create the C++ core library
@@ -44,8 +46,11 @@ target_link_libraries(sdr_dsp_ldpc PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_tetra bindings/tetra_bindings.cpp)
 target_link_libraries(sdr_dsp_tetra PRIVATE sdr_dsp_core)
 
+pybind11_add_module(sdr_dsp_adsb bindings/adsb_bindings.cpp)
+target_link_libraries(sdr_dsp_adsb PRIVATE sdr_dsp_core)
+
 # Installation
-install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_core
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )

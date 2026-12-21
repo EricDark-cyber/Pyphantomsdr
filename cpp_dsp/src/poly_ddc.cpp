@@ -73,7 +73,7 @@ void PolyDDC::design_filter(double pass_hz) {
         double t = n - alpha;
         double wc = 2.0 * M_PI * fc / fs_in_;
         double w = kaiser_window(n, ntaps, KAISER_BETA);
-        h_[n] = (wc / M_PI) * sinc(fc * t / fs_in_) * w;
+        h_[n] = (wc / M_PI) * sinc(2.0 * fc * t / fs_in_) * w;
         sum += h_[n];
     }
 

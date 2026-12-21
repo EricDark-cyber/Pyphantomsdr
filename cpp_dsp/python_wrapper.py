@@ -9,8 +9,11 @@ Usage:
     ldpc = LDPCDecoder()
     tetra = TetraDemod(fs=250_000)
 """
+import collections
 import os
 import sys
+import time
+
 import numpy as np
 
 # Try to import the C++ extensions
@@ -21,6 +24,7 @@ if _CPP_PATH not in sys.path:
 _HAVE_POLY = False
 _HAVE_LDPC = False
 _HAVE_TETRA = False
+_HAVE_ADSB = False
 
 try:
     import sdr_dsp_poly as _poly_cpp
@@ -37,6 +41,12 @@ except ImportError:
 try:
     import sdr_dsp_tetra as _tetra_cpp
     _HAVE_TETRA = True
+except ImportError:
+    pass
+
+try:
+    import sdr_dsp_adsb as _adsb_cpp
+    _HAVE_ADSB = True
 except ImportError:
     pass
 
@@ -129,6 +139,70 @@ else:
 
 
 # ============================================================================
+# ADS-B / Mode S
+# ============================================================================
+class ADSBDecoder:
+    """Compatible facade for the Python and C++ ADS-B decoders."""
+
+    def __init__(self, fs, emit=None):
+        self.emit = emit
+        self._out = collections.deque(maxlen=2000)
+        if _HAVE_ADSB:
+            self._impl = _adsb_cpp.ADSBDecoder(fs)
+            self._cpp = True
+        else:
+            from radiolab.dsp.adsb import ADSBDecoder as PyADSBDecoder
+            self._impl = PyADSBDecoder(fs, emit)
+            self._cpp = False
+
+    def start(self):
+        # The C++ implementation is synchronous; feed() preserves the GUI API.
+        return None
+
+    def stop(self):
+        return None
+
+    def process_iq(self, iq, t=None):
+        if self._cpp:
+            messages = self._impl.process_iq(
+                np.asarray(iq, dtype=np.complex64), time.monotonic() if t is None else t)
+        else:
+            messages = self._impl.process_iq(iq, t=time.monotonic() if t is None else t)
+        for message in messages:
+            self._out.append(message)
+            if self.emit is not None:
+                self.emit(message)
+        return messages
+
+    def feed(self, iq):
+        self.process_iq(iq)
+
+    def take(self):
+        out = list(self._out)
+        self._out.clear()
+        return out
+
+    @property
+    def aircraft(self):
+        if self._cpp:
+            return self._impl.aircraft()
+        return self._impl.aircraft
+
+    def status(self):
+        if self._cpp:
+            return ("ADS-B : %d message(s) valides (dont %d réparés d'un bit), "
+                    "%d rejeté(s), %d avion(s)" %
+                    (self._impl.count, self._impl.corrected, self._impl.rejected,
+                     len(self._impl.aircraft())))
+        return self._impl.status()
+
+
+if not _HAVE_ADSB:
+    # Preserve the original threaded Python implementation when C++ is unavailable.
+    from radiolab.dsp.adsb import ADSBDecoder
+
+
+# ============================================================================
 # Availability info
 # ============================================================================
 def get_status():
@@ -137,12 +211,18 @@ def get_status():
         "poly_ddc": _HAVE_POLY,
         "ldpc": _HAVE_LDPC,
         "tetra": _HAVE_TETRA,
+        "adsb": _HAVE_ADSB,
     }
 
 
 def is_fully_accelerated():
     """True if all C++ modules are available."""
-    return _HAVE_POLY and _HAVE_LDPC and _HAVE_TETRA
+    return _HAVE_POLY and _HAVE_LDPC and _HAVE_TETRA and _HAVE_ADSB
+
+
+def is_cpp_available():
+    """Compatibility helper: true when at least one C++ module is loaded."""
+    return _HAVE_POLY or _HAVE_LDPC or _HAVE_TETRA or _HAVE_ADSB
 
 
 if __name__ == "__main__":
