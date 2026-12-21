@@ -66,7 +66,7 @@ def _tone_strength(v, fs, hz):
     return float(2 * abs(c) ** 2 / (len(x) * p))
 
 
-class FaxDecoder:
+class PyFaxDecoder:
     """Fax météo HF : 120 lignes par minute, module (IOC) 576, soit 1810 points par ligne.
 
     Une émission complète comporte une tonalité de départ (noir/blanc alternés 300 fois par
@@ -218,7 +218,7 @@ def ycc_to_rgb(y, cr, cb):
     return np.clip(np.round(rgb), 0, 255).astype(np.uint8)
 
 
-class SSTVDecoder:
+class PySSTVDecoder:
     """SSTV : images fixes en couleurs envoyées par les radioamateurs (et parfois depuis la station spatiale).
 
     Chaque émission commence par un en-tête « VIS » qui annonce le mode ; le décodeur l'attend,
@@ -433,7 +433,7 @@ class SSTVDecoder:
         self.rows.append(row)
 
 
-class HellDecoder:
+class PyHellDecoder:
     """Hellschreiber (« Feld Hell ») : du texte transmis comme une image, colonne par colonne.
 
     L'émetteur allume et éteint une note au rythme des points noirs de chaque caractère :
@@ -513,3 +513,58 @@ if _pictures_cpp is not None:
     FrequencyTrack = _pictures_cpp.FrequencyTrack
     _tone_strength = _pictures_cpp.tone_strength
     ycc_to_rgb = _pictures_cpp.ycc_to_rgb
+
+
+class _PictureFacade:
+    def _sync_history(self):
+        self.history = collections.deque(self._impl.history, maxlen=1500)
+
+    def __getattr__(self, name):
+        return getattr(self._impl, name)
+
+
+class FaxDecoder(_PictureFacade):
+    def __init__(self, fs, emit, lpm=120.0):
+        self._cpp = _pictures_cpp is not None
+        self._impl = (_pictures_cpp.FaxDecoder(fs, emit, lpm) if self._cpp
+                      else PyFaxDecoder(fs, emit, lpm))
+        self.history = collections.deque(maxlen=1500)
+        self.thr_db = None
+
+    def process(self, audio):
+        self._impl.process(audio)
+        self._sync_history()
+
+
+class SSTVDecoder(_PictureFacade):
+    def __init__(self, fs, emit):
+        self._cpp = _pictures_cpp is not None
+        self._impl = _pictures_cpp.SSTVDecoder(fs, emit) if self._cpp else PySSTVDecoder(fs, emit)
+        if self._cpp:
+            for mode in SSTV_BY_VIS.values():
+                self._impl.set_mode_lines(mode["vis"], mode["lines"])
+        self.history = collections.deque(maxlen=1500)
+        self.thr_db = None
+
+    def process(self, audio):
+        self._impl.process(audio)
+        self._sync_history()
+
+    @property
+    def mode(self):
+        if not self._cpp:
+            return self._impl.mode
+        name = self._impl.mode_name
+        return {"name": name} if name else None
+
+
+class HellDecoder(_PictureFacade):
+    def __init__(self, fs, center, emit):
+        self._cpp = _pictures_cpp is not None
+        self._impl = _pictures_cpp.HellDecoder(fs, center, emit) if self._cpp else PyHellDecoder(fs, center, emit)
+        self.history = collections.deque(maxlen=1500)
+        self.thr_db = None
+
+    def process(self, audio):
+        self._impl.process(audio)
+        self._sync_history()
