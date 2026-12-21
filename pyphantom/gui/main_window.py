@@ -50,10 +50,14 @@ DIGI_ITEMS = [
     ("Morse (CW)", "CW"), ("Packet 300 (HF)", "PACKET300"), ("APRS 1200 (VHF)", "APRS1200"),
     ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
-    ("Golay (DCS)", "GOLAY"), ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
-    ("JS8Call", "JS8"), ("JT65", "JT65"), ("M17", "M17"), ("D-Star", "DSTAR"), ("DMR", "DMR"),
-    ("C4FM (Yaesu)", "C4FM"), ("Olivia", "OLIVIA"), ("Contestia", "CONTESTIA"),
-    ("FLEX (pagers US)", "FLEX"), ("Sub-GHz OOK 433/868 MHz", "SUBGHZ"),
+    ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
+    # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
+    ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("JT65 (ébauche : ne décode pas encore)", "JT65"),
+    ("M17 (ébauche : ne décode pas encore)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
+    ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
+    ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"), ("Contestia (ébauche : ne décode pas encore)", "CONTESTIA"),
+    ("FLEX pagers (ébauche : ne décode pas encore)", "FLEX"), ("Sub-GHz OOK (ébauche : ne décode pas encore)", "SUBGHZ"),
+    ("Golay 24,12 (ébauche : un code correcteur, pas un mode radio)", "GOLAY"),
 ]
 # mode de réception conseillé par decodeur (comme radiolab.dsp.receiver)
 DIGI_MODE_HINT = {

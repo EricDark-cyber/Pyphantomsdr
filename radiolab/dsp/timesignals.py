@@ -142,6 +142,7 @@ class DCF77Decoder(_TimeSignal):
 class ALS162Decoder(_TimeSignal):
     NAME = "Allouis 162 kHz"
     RAMP_S = 0.025                                          # la phase monte de 1 radian en 25 ms, descend de 2 en 50 ms, remonte de 1
+    LOCK = 0.35                                             # part du profil qui doit tenir dans 3 cases sur 50 (bruit : 0,06)
 
     def __init__(self, fs, center, emit):
         self._setup(emit)
@@ -160,6 +161,7 @@ class ALS162Decoder(_TimeSignal):
         self.typical = 0.0
         self.gap = False
         self._seen = 0.0                                    # jusqu'où le repérage des secondes a déjà été fait
+        self.locked = False                                 # un signal horaire est-il reconnu ?
 
     def process(self, audio):
         z = self.bb.process(audio).astype(np.complex128)
@@ -183,16 +185,32 @@ class ALS162Decoder(_TimeSignal):
         t = (self.n0 + half + np.arange(len(corr))) / fs    # instant du début du motif cherché
         fresh = t >= self._seen
         if fresh.any():                                     # repérage des secondes : le motif revient à heure fixe
-            self.profile *= 0.97 ** (np.count_nonzero(fresh) / fs)
-            np.add.at(self.profile, ((t[fresh] % 1.0) * 50).astype(np.int64) % 50, np.maximum(corr[fresh], 0.0) ** 2)
+            # mémoire longue (33 s) une fois le signal reconnu, courte (8 s) sinon : après du bruit, le profil
+            # se vide vite et le signal qui arrive est reconnu en une demi-minute.  Le motif vaut 1 au plus :
+            # on borne chaque mesure à 1,5 pour que du bruit fort ne pèse pas plus qu'un vrai signal.
+            self.profile *= (0.97 if self.locked else 0.88) ** (np.count_nonzero(fresh) / fs)
+            np.add.at(self.profile, ((t[fresh] % 1.0) * 50).astype(np.int64) % 50, np.clip(corr[fresh], 0.0, 1.5) ** 2)
             self._seen = t[-1] + 0.5 / fs
         best = int(np.argmax(self.profile))
         tau = (best + 0.5) / 50.0
-        if self.next_s is None and t[-1] > 4.0:           # quatre secondes d'écoute suffisent à repérer le rythme
+        # Y a-t-il vraiment un signal ?  Le motif d'Allouis revient à la même place dans chaque seconde : le
+        # profil est alors concentré dans une case et ses deux voisines.  Sur du bruit il s'étale sur les 50.
+        total = float(self.profile.sum())
+        near = float(self.profile[best] + self.profile[(best - 1) % 50] + self.profile[(best + 1) % 50])
+        self.locked = self.profile[best] > 0.05 and near > self.LOCK * total       # 0,05 : motif d'au moins 0,2 radian
+        if not self.locked:                                 # pas de signal : on ne lit rien, on n'affiche rien
+            self.next_s = None
+            if self.started or self.gap:
+                self.started, self.bits, self.gap, self.typical = False, [], False, 0.0
+            self.last = "pas de signal reconnu (accorder le récepteur pour que la porteuse donne une note fixe)"
+        elif self.next_s is None and t[-1] > 4.0:         # quatre secondes d'écoute suffisent à repérer le rythme
             self.next_s = np.ceil(t[0] - tau) + tau
+            self.last = "en attente d'un début de minute (jusqu'à une minute)"
         while self.next_s is not None and self.next_s + 0.35 < t[-1]:
             if abs(((self.next_s - tau + 0.5) % 1.0) - 0.5) > 0.03:
                 self.next_s = np.round(self.next_s - tau) + tau              # le repère s'est précisé : on se recale
+                if self.next_s + 0.35 >= t[-1]:
+                    break                                   # la seconde visée n'est pas encore entièrement reçue
             if self.next_s < t[0] + 0.02:
                 self.next_s += 1.0
                 continue

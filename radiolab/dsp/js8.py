@@ -1,3 +1,6 @@
+# ÉBAUCHE NON BRANCHÉE : ce module ne lit aucune trame réelle et peut produire du texte sans signification.
+# Il n'est proposé nulle part dans l'interface (voir radiolab/dsp/hfdigi.py, DRAFTS) ; à réécrire avant usage,
+# puis à vérifier sur un signal de référence.
 """Décodeur JS8Call (dérivé de FT8, texte libre).
 
 JS8Call utilise la même modulation que FT8 mais permet

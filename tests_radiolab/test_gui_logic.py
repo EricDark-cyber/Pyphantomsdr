@@ -1048,3 +1048,60 @@ def test_trouver_mon_compteur_in_gui(window):
     assert win.finder is None and not win.meter_find.isChecked() and "n'est pas dans la bande" in win.meter_status.text_
     r.running = False
 
+
+def test_ebauches_et_decodeur_arrete_in_gui(window):
+    """Les modes pas encore décodés sont étiquetés « ébauche » et n'affichent rien d'inventé ;
+    un décodeur arrêté (erreur) le dit dans la ligne d'état au lieu de « Passer en USB »."""
+    from radiolab import gui
+    from radiolab.dsp.hfdigi import DRAFTS, DraftDecoder
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        center_hz = 145_000_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(250_000.0)
+    r.center_hz = r.vfo_hz = 145_000_000.0
+    labels = dict((it[1], it[0]) for it in win.digi_kind.items)
+    for kind in ("JS8", "JT65", "OLIVIA", "CONTESTIA", "M17", "DSTAR", "C4FM", "DMR", "FLEX", "SUBGHZ", "GOLAY"):
+        assert kind in DRAFTS and "ébauche" in labels[kind], kind
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "WSPR", "ALS162"):
+        assert "ébauche" not in labels[kind], kind
+    assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
+
+    rng = np.random.default_rng(6)
+    noise = lambda: (0.2 * (rng.standard_normal(32768) + 1j * rng.standard_normal(32768))).astype(np.complex64)
+    r.rx.set_mode("NFM")
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("DMR"))
+    assert isinstance(r.rx.digi, DraftDecoder)
+    for _ in range(12):                                       # du bruit fort : autrefois « DMR TS2: DDDDD »
+        r.rx.process(noise())
+    shown = "".join(r.rx.digi_text)                           # (update_info vide cette file vers la fenêtre de texte)
+    assert "TS" not in shown and "détect" not in shown and shown.count("ébauche") == 1 and shown.count("\n") == 1
+    win.update_info()
+    assert "ébauche" in win.digi_status.text_ and "DMR" in win.digi_status.text_
+
+    class Broken:
+        history, thr_db = (), None
+        def process(self, x): raise RuntimeError("panne d'essai")
+
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("APRS1200"))
+    assert type(r.rx.digi).__name__ == "AFSKDecoder"
+    win.update_info()
+    assert win.digi_status.text_ == "Trames valides : 0"
+    r.rx.digi = Broken()
+    audio = r.rx.process(noise())
+    assert len(audio) > 0 and r.rx.digi is None
+    win.update_info()
+    assert "arrêté" in win.digi_status.text_ and "panne d'essai" in win.digi_status.text_ and "Le son continue" in win.digi_status.text_
+    r.rx.set_mode("USB")                                      # mauvais mode pour l'APRS : le conseil habituel revient
+    win.update_info()
+    assert win.digi_status.text_ == "Passer en NFM"
+

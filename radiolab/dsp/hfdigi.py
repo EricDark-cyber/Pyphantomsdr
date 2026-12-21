@@ -291,7 +291,42 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+
+
+# Ébauches : modes prévus mais PAS ENCORE DÉCODÉS.  Les anciens modules correspondants ne lisaient aucune
+# trame (ils signalaient une « détection » dès qu'il y avait du niveau, même sur du bruit).  Tant qu'un vrai
+# décodeur, vérifié sur un signal de référence, n'existe pas, le menu les montre comme ébauches et rien
+# d'inventé n'est affiché.  Clé : le nom dans le menu ; valeur : le nom affiché.
+DRAFTS = {"JS8": "JS8Call", "JT65": "JT65", "OLIVIA": "Olivia", "CONTESTIA": "Contestia", "M17": "M17",
+          "DSTAR": "D-STAR", "C4FM": "C4FM (Yaesu)", "DMR": "DMR", "GOLAY": "Golay (24,12)", "FLEX": "FLEX",
+          "SUBGHZ": "Sub-GHz OOK", "VDL2": "VDL2", "LORA": "LoRa", "ADSB978": "ADS-B 978 MHz (UAT)"}
+
+
+class DraftDecoder:
+    """Tient la place d'un décodeur qui n'existe pas encore : avertit une fois, puis n'affiche plus rien."""
+    draft = True
+
+    def __init__(self, kind, emit=None):
+        self.kind, self.name, self.emit = kind, DRAFTS.get(kind, kind), emit
+        self.history = collections.deque(maxlen=1500)       # tracé du niveau, comme les vrais décodeurs
+        self.thr_db = None
+        self.q = 0.0
+        self.messages = []
+        self._told = False
+
+    def status(self):
+        return "%s : ébauche, ce mode n'est pas encore décodé (rien ne s'affichera)" % self.name
+
+    def process(self, x):
+        if x is None or len(x) == 0:
+            return []
+        self.history.extend((20 * np.log10(np.abs(np.asarray(x)[::16]) + 1e-12)).tolist())
+        if not self._told:
+            self._told = True
+            if self.emit is not None:
+                self.emit("[%s]\n" % self.status())
+        return []
 
 
 def _audio_decoder(dec, emit):
@@ -356,44 +391,12 @@ def make_decoder(kind, fs, center, emit, mark_high=True):
     if kind in ("FT8", "FT4"):
         from .ft8 import FT8Decoder, FT4Decoder
         return FT4Decoder(fs, emit, center) if kind == "FT4" else FT8Decoder(fs, emit, center=center)
-    if kind == "GOLAY":
-        from .golay import GolayDecoder
-        return _audio_decoder(GolayDecoder(), emit)
     if kind == "PACKET300":                       # packet HF : deux tonalités à 200 Hz d'écart, autour de `center`
         from .packet import AFSKDecoder
         return AFSKDecoder(fs, 300.0, center - 100.0, center + 100.0, emit)
     if kind == "APRS1200":                        # APRS / packet VHF (Bell 202), reçu en FM étroite
         from .packet import AFSKDecoder
         return AFSKDecoder(fs, 1200.0, 1200.0, 2200.0, emit)
-    # décodeurs "audio" du menu qui retournent leurs messages (liste) plutôt que par callback
-    if kind == "JS8":
-        from .js8 import JS8Decoder
-        return _audio_decoder(JS8Decoder(fs), emit)
-    if kind == "JT65":
-        from .jt65 import JT65Decoder
-        return _audio_decoder(JT65Decoder(fs), emit)
-    if kind == "M17":
-        from .m17 import M17Decoder
-        return _audio_decoder(M17Decoder(fs), emit)
-    if kind == "DSTAR":
-        from .dstar import DStarDecoder
-        return _audio_decoder(DStarDecoder(fs), emit)
-    if kind == "DMR":
-        from .dmr import DMRDecoder
-        return _audio_decoder(DMRDecoder(fs), emit)
-    if kind == "C4FM":
-        from .c4fm import C4FMDecoder
-        return _audio_decoder(C4FMDecoder(fs), emit)
-    if kind == "OLIVIA":
-        from .olivia import OliviaDecoder
-        return _audio_decoder(OliviaDecoder(fs), emit)
-    if kind == "CONTESTIA":
-        from .contestia import ContestiaDecoder
-        return _audio_decoder(ContestiaDecoder(fs), emit)
-    if kind == "FLEX":                            # pagers FLEX/ReFLEX (audio, ~1600 bauds)
-        from .flex_decoder import FlexDecoder
-        return _audio_decoder(FlexDecoder(fs), emit)
-    if kind == "SUBGHZ":                          # télécommandes OOK 433/868 MHz (audio AM à haut débit, fs1)
-        from .subghz_ook import SubGhzOOKDecoder
-        return _audio_decoder(SubGhzOOKDecoder(fs), emit)
+    if kind in DRAFTS:                            # ébauche : aucun décodage, donc rien d'affiché à part l'avertissement
+        return DraftDecoder(kind, emit)
     return None
