@@ -196,3 +196,52 @@ def test_real_40m_slot():
     assert {"US2YW EA2KP -17", "TA3MPK SP9NVY RR73", "CQ SQ3PMX JO72", "BG5GFU SQ9BSA -24", "VJ6X SP2KC JO93"} <= texts, sorted(texts)
     by = {m[0]: m for m in d.decodes}
     assert abs(by["TA3MPK SP9NVY RR73"][2] - by["CQ SQ3PMX JO72"][2]) < 6       # deux stations à quelques hertz d'écart
+
+
+def test_real_17m_slot_needs_the_cq_guess():
+    """Une vraie période FT8 reçue sur 18,100 MHz (Airspy R2 + SpyVerter, 21 décembre 2026, 15 h 42 min 00 s UTC).
+
+    WSJT-X y lit trois messages.  « CQ TJ1GD JJ53 » (1915 Hz, -17 dB) arrive avec 23 bits faux sur 174 : la
+    correction d'erreurs seule n'y suffit pas, il faut supposer que le message est un appel général."""
+    path = os.path.join(os.path.dirname(__file__), "data", "ft8_17m_20261221_154200.wav")
+    with wave.open(path, "rb") as w:
+        fs = w.getframerate()
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+    d = decode("FT8", np.concatenate([np.zeros(int(2 * fs)), x]), fs)
+    assert {m[0] for m in d.decodes} == {"CQ TJ1GD JJ53", "CQ TT1GD JK72", "G4DBW NO LOG"}, sorted(m[0] for m in d.decodes)
+    by = {m[0]: m for m in d.decodes}
+    assert abs(by["CQ TJ1GD JJ53"][2] - 1915) < 3 and abs(by["CQ TJ1GD JJ53"][1] + 17) <= 3
+
+
+def test_cq_guess_gains_on_cq_and_invents_nothing():
+    """Bits bruités d'un appel général : l'hypothèse « CQ » en lit bien plus que la correction d'erreurs seule,
+    toujours le bon message ; sur un autre message ou sur du bruit, elle ne rend rien."""
+    from radiolab.dsp.ft8_crc import add_crc14
+
+    def codeword(m77):
+        m91 = np.array(add_crc14([int(b) for b in m77]), dtype=np.uint8)
+        return np.concatenate([m91, (ft8._generator() @ m91) % 2])
+
+    d = ft8.FT8Decoder(12000, None, "FT8", threaded=False)
+    cq, other = codeword(pack_standard("CQ", "F4ABC", grid="JN09")), codeword(pack_standard("F1XYZ", "F4ABC", grid="JN09"))
+    plain = guessed = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        noise = rng.standard_normal(174)
+        for cw in (cq, other, None):
+            v = noise if cw is None else (2.0 * cw - 1.0) + 1.0 * noise
+            llr = (5.66 * v / v.std())[None, :]
+            ok, bits = d.ldpc.decode(llr, iters=100)
+            if cw is cq:
+                plain += bool(ok[0]) and bool((bits[0] == cq).all())
+            ok, bits = np.array([False]), np.zeros((1, 174), dtype=np.uint8)
+            flag = d._guess_cq(llr, [object()], ok, bits)
+            if cw is cq:
+                assert not flag[0] or (bits[0] == cq).all(), seed            # jamais un autre message que le vrai
+                guessed += bool(flag[0])
+            else:
+                assert not flag[0] and not ok[0], seed                       # autre message, bruit : rien
+    assert guessed >= 12 and guessed >= 3 * max(plain, 1), (plain, guessed)
+    assert ft8._plain_cq("CQ F4ABC JN09") and not ft8._plain_cq("CQ DX F4ABC JN09") and not ft8._plain_cq("CQ <...> JN09")
+    assert not ft8._plain_cq("F1XYZ F4ABC JN09") and not ft8._plain_cq("CQ F4ABC RR73") and not ft8._plain_cq("CQ F4ABC")
+

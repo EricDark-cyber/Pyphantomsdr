@@ -30,8 +30,7 @@ REAL_KINDS = [k for k in KINDS if k not in DRAFTS]
 # Anciens modules d'ébauche gardés dans le dépôt comme points de départ, mais branchés nulle part
 DRAFT_MODULES = ("dmr", "c4fm", "m17", "dstar", "js8", "jt65", "olivia", "contestia", "golay",
                  "psk31", "rtty", "hell", "fax")
-# PSK31/PSK63 laissent encore passer quelques caractères sur du bruit (pas de squelch) : toléré, à resserrer.
-NOISE_CHARS_ALLOWED = {"PSK31": 8, "PSK63": 8}
+NOISE_CHARS_ALLOWED = {}                                      # aucune tolérance : PSK31/63 ont maintenant un squelch
 
 
 def _read(*parts):

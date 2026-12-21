@@ -284,6 +284,8 @@ class HFDLDecoder:
         self.messages = collections.deque(maxlen=300)
         self.history = collections.deque(maxlen=400)
         self.aircraft = {}                                   # numéro d'avion sur la fréquence -> adresse OACI
+        self.positions = {}                                  # avion (adresse ou vol) -> dernière position annoncée, pour la carte
+        self.ground = {}                                     # stations au sol entendues -> nom et position
         self.bursts = 0                                      # salves démodulées
         self.good = 0                                        # ... dont le contrôle était juste
         self.count = 0                                       # messages affichés
@@ -611,8 +613,25 @@ class HFDLDecoder:
             m.update(rate=mode.rate, snr=round(float(snr), 1), offset=round(float(f), 1), time=n0 / FS_B)
             self.count += 1
             self.messages.append(m)
+            self._locate(m)
             if self.emit is not None:
                 self.emit(m)
+
+    def _locate(self, m):
+        """Retient, pour la carte, la position annoncée par un avion et celle de la station au sol entendue."""
+        gs = m.get("gs")
+        if m.get("dir") == "up" and gs in STATIONS and gs not in self.ground:
+            self.ground[gs] = {"id": "sol-%d" % gs, "name": "Station HFDL " + STATIONS[gs][0], "lat": STATIONS[gs][1], "lon": STATIONS[gs][2]}
+        lat, lon = m.get("lat"), m.get("lon")
+        if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (abs(lat) < 1e-4 and abs(lon) < 1e-4):
+            return                                           # pas de position, ou position vide (0, 0)
+        key = m.get("icao") or m.get("flight")
+        if not key:
+            return
+        self.positions[key] = {"id": str(key), "flight": m.get("flight", ""), "icao": m.get("icao", ""), "lat": lat, "lon": lon,
+                               "utc": m.get("utc", "")}
+        while len(self.positions) > 500:
+            self.positions.pop(next(iter(self.positions)))
 
 
 # --------------------------------------------------------------------------------------------- 6. lecture des blocs

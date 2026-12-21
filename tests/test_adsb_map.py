@@ -42,3 +42,12 @@ def test_gui_runjavascript_calls_are_guarded():
     # chaque appel runJavaScript est protege par un test sur self.adsb_map
     assert gui.count("self.adsb_map and") >= 1 or "if self.adsb_map" in gui
     assert "from PySide6.QtWebEngineWidgets import QWebEngineView" in gui  # carte optionnelle
+
+
+def test_adsb_map_shows_radio_text_as_text():
+    """Les noms viennent de la radio (indicatif, nom de navire, commentaire APRS) : jamais interprétés comme du HTML."""
+    with open(os.path.join(ASSETS, "adsb_map.html"), encoding="utf-8") as f:
+        html = f.read()
+    assert "function esc(" in html and "esc(ac.callsign || ac.icao || '?')" in html
+    assert "(ac.callsign || ac.icao || '?') + '<br>'" not in html.replace("esc(ac.callsign || ac.icao || '?') + '<br>'", "")
+    assert "typeof ac.lat !== 'number'" in html                     # une longitude de 0 (Greenwich) est une vraie position

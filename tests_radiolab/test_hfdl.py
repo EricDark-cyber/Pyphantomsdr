@@ -147,6 +147,25 @@ def test_all_eight_formats():
     assert "8 salve(s), 8 au contrôle juste" in d.status()
 
 
+def test_positions_for_the_map():
+    """Les positions annoncées par les avions sont retenues (une par avion), ainsi que la station au sol entendue."""
+    rng = np.random.default_rng(2)
+    logon = hfdl.build_uplink(7, [(23, [hfdl.build_logon(0x3944E8, assigned=23)])])
+    x = np.concatenate([silence(0.5), audio(logon, 1), silence(0.3), audio(REPORT, 1), silence(0.3), audio(REPORT, 2), silence(0.3)])
+    d = decode(noisy(x, 15, rng))
+    assert d.good == 3
+    assert list(d.positions) == ["3944E8"]
+    p = d.positions["3944E8"]
+    assert p["flight"] == "AFR066" and abs(p["lat"] - 48.8566) < 2e-4 and abs(p["lon"] + 12.3456) < 2e-4 and p["utc"] == "13:37:42"
+    assert list(d.ground) == [7] and d.ground[7]["name"].startswith("Station HFDL Shannon")
+    assert abs(d.ground[7]["lat"] - hfdl.STATIONS[7][1]) < 1e-9
+    empty = hfdl.HFDLDecoder(FS, None, threaded=False)
+    for m in ({"dir": "down", "flight": "AFR066", "lat": 0.0, "lon": 0.0}, {"dir": "down", "flight": "AFR066", "lat": 95.0, "lon": 3.0},
+              {"dir": "down", "lat": 48.0, "lon": 2.0}, {"dir": "down", "flight": "AFR066"}):
+        empty._locate(m)
+    assert empty.positions == {} and empty.ground == {}                 # position vide, impossible ou anonyme : rien
+
+
 @pytest.mark.parametrize("offset", [-85.0, -12.3, 3.0, 37.0, 100.0])
 def test_frequency_offset(offset):
     """Récepteur mal calé ou effet Doppler : le décalage est mesuré à 0,3 Hz près, de -100 à +100 Hz."""

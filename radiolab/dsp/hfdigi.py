@@ -58,6 +58,13 @@ class Baseband:
 
 class PSKDecoder:
     """PSK31 / PSK63 : la porteuse garde sa phase pour un 1 et l'inverse pour un 0."""
+    MEMORY = 32                                                   # symboles pris en compte pour juger la qualité (1 s en PSK31)
+    DECAY = float(np.exp(-1.0 / MEMORY))
+    OPEN, CLOSE = 0.5, 0.3                                        # squelch (bruit pur : qualité 0,11 en moyenne, 0,4 au plus)
+    LOOKBACK = 24                                                 # à l'ouverture, on relit les 24 symboles précédents : le squelch met
+                                                                  # une trentaine de symboles à s'ouvrir, le début du texte serait perdu
+    HOLD = 16                                                     # un caractère n'est écrit que 16 symboles plus tard, si le signal est
+                                                                  # toujours là : la fin d'une émission ne laisse presque pas de déchets
 
     def __init__(self, fs, center, baud, emit):
         self.emit, self.baud, self.user_center = emit, baud, float(center)
@@ -70,10 +77,14 @@ class PSKDecoder:
         self.t_last = None
         self.tail = np.zeros(1, dtype=np.complex128)
         self.prev = 0j
-        self.R, self.P = 0j, 1e-30
+        self.R, self.P = 0j, 8.0                                  # 8 symboles « désordonnés » d'avance : pas d'ouverture à froid
         self.quality = 0.0
+        self.open = False                                         # squelch : un signal PSK est-il reconnu ?
         self.code = ""
         self.zeros = 0
+        self.symbols = 0                                          # symboles lus depuis l'ouverture du squelch
+        self.pending = collections.deque()                        # caractères en attente : (numéro du symbole, caractère)
+        self.recent = np.zeros(0, dtype=np.complex128)            # derniers symboles reçus (pour la relecture à l'ouverture)
         self.points = collections.deque(maxlen=300)               # constellation : un point par symbole reçu
         self.history = collections.deque(maxlen=1500)             # niveau du signal en dB, pour l'affichage
         self.thr_db = None
@@ -97,21 +108,41 @@ class PSKDecoder:
             sym = buf[np.clip(np.round(t - base).astype(np.int64), 0, len(buf) - 1)]
             d = sym * np.conj(np.concatenate([[self.prev], sym[:-1]]))     # +A² (phase gardée) ou -A² (inversée)
             self.prev, self.t_last = sym[-1], float(t[-1])
-            # un écart de fréquence fait tourner d ; d² tourne deux fois plus mais ne dépend plus du bit
-            self.R = 0.9 * self.R + complex(np.sum(d * d))
-            self.P = 0.9 * self.P + float(np.sum(np.abs(d) ** 2))
+            # un écart de fréquence fait tourner d ; d² tourne deux fois plus mais ne dépend plus du bit.
+            # Qualité = part « ordonnée » du signal : proche de 1 pour une émission PSK, de 0 pour du bruit.
+            # La moyenne porte sur les MEMORY derniers symboles, quelle que soit la taille des blocs : avec
+            # une moyenne par bloc, de petits blocs de bruit donnaient par moments une qualité élevée, et des
+            # caractères sortis de nulle part.
+            # On ne garde que la PHASE de chaque symbole (d ramené à la longueur 1) : sinon quelques pointes de
+            # bruit, bien plus fortes que les autres, pèsent à elles seules et font croire à un signal.
+            w = self.DECAY ** np.arange(count - 1, -1, -1)
+            u = d / (np.abs(d) + 1e-30)
+            self.R = self.DECAY ** count * self.R + complex(np.sum(w * u * u))
+            self.P = self.DECAY ** count * self.P + float(np.sum(w))
             self.quality = abs(self.R) / self.P
             rot = 0.5 * np.angle(self.R)
             # constellation : +1 (phase gardée) ou -1 (phase inversée) quand le signal est propre
             self.points.extend(d * np.exp(-1j * rot) / (np.mean(np.abs(d)) + 1e-30))
-            if self.quality > 0.5:                                         # accord fin automatique (AFC)
+            # squelch : ouvert au-dessus de OPEN, refermé au-dessous de CLOSE (une émission faible ne hache pas le texte)
+            fresh = d
+            if self.open and self.quality < self.CLOSE:
+                self.open, self.code, self.zeros = False, "", 0
+                self.pending.clear()                                       # lus pendant que le signal s'éteignait : des déchets
+            elif not self.open and self.quality > self.OPEN:
+                self.open = True
+                fresh = np.concatenate([self.recent, d])                   # le signal était déjà là : on relit ce qui précède
+            self.recent = np.concatenate([self.recent, d])[-self.LOOKBACK:]
+            if self.open:                                                  # accord fin automatique (AFC)
                 df = rot / (2 * np.pi) * self.baud
                 new = self.bb.center + 0.1 * df
                 if abs(new - self.user_center) < 0.9 * self.baud:
                     self.bb.center = new
                     self.R *= np.exp(-2j * 0.1 * rot)
-                for bit in (d * np.exp(-1j * rot)).real > 0:
+                for bit in (fresh * np.exp(-1j * rot)).real > 0:
+                    self.symbols += 1
                     self._bit(bit)
+                while self.pending and self.pending[0][0] <= self.symbols - self.HOLD:
+                    self.emit(self.pending.popleft()[1])
         self.tail = buf[-1:]
         self.n += len(y)
 
@@ -126,7 +157,7 @@ class PSKDecoder:
             if self.zeros == 2:                                            # « 00 » sépare les caractères
                 ch = _VARICODE.get(self.code)
                 if ch is not None and (ch >= " " or ch in "\r\n"):
-                    self.emit(ch)
+                    self.pending.append((self.symbols, ch))
                 self.code = ""
 
 
