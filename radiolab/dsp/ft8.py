@@ -49,8 +49,13 @@ import time
 import numpy as np
 
 from .ft8_crc import add_crc14, check_crc14
-from .ft8_ldpc import LDPCDecoder, build_H
+from .ft8_ldpc import build_H
 from .ft8_unpack import pack_standard, unpack_ft8
+
+try:
+    from cpp_dsp.python_wrapper import LDPCDecoder
+except ImportError:
+    from .ft8_ldpc import LDPCDecoder
 
 FT8_COSTAS = [3, 1, 4, 0, 6, 5, 2]
 FT8_SYMBOLS = 79
@@ -693,3 +698,16 @@ def _phase(tones, fs, f0, tsym, bt=None):
 class FT4Decoder(FT8Decoder):
     def __init__(self, fs, emit=None, center=1500.0, threaded=None):
         super().__init__(fs, emit, mode="FT4", center=center, threaded=threaded)
+
+
+try:
+    import sdr_dsp_ft8 as _ft8_cpp
+except ImportError:
+    _ft8_cpp = None
+
+if _ft8_cpp is not None:
+    encode_tones = _ft8_cpp.encode_tones
+    synth = _ft8_cpp.synth
+
+    def _phase(tones, fs, f0, tsym, bt=None):
+        return _ft8_cpp.phase(tones, fs, f0, tsym, 0.0 if bt is None else bt)

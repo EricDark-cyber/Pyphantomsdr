@@ -31,3 +31,14 @@ def add_crc14(bits):
     """Ajoute le CRC-14 a un message de 77 bits -> 91 bits."""
     msg = list(bits[:77])
     return msg + crc14(msg)
+
+
+try:
+    import sdr_dsp_ft8 as _ft8_cpp
+except ImportError:
+    _ft8_cpp = None
+
+if _ft8_cpp is not None:
+    crc14 = _ft8_cpp.crc14
+    check_crc14 = _ft8_cpp.check_crc14
+    add_crc14 = _ft8_cpp.add_crc14

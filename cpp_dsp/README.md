@@ -45,7 +45,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | Module | Python Source | C++ File | Status |
 |--------|--------------|----------|--------|
 | PolyDDC | `filters.py` | `poly_ddc.cpp` | Numerically equivalent; performance optimization pending |
-| LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | Initial port; full FT8 validation pending |
+| LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | ✓ Port and FT8/FT4 equivalence tests passed |
 | TETRA Demod | `tetra.py` | `tetra_demod.cpp` | Initial port; signal validation pending |
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |
 | WSPR | `wspr.py` | `wspr_decoder.cpp` | ✓ Port and equivalence tests passed |
@@ -57,7 +57,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | wireless M-Bus | `wmbus.py` | `wmbus.cpp` | CRC, formats A/B and chip reading ported; demodulation remains Python |
 | FAX / SSTV / Hell | `pictures.py` | Planned | Pending |
 | FineMemory | `cascade.py` | *(requires FFT)* | Planned |
-| FT8 candidates | `ft8.py` | *(requires FFT)* | Planned |
+| FT8 / FT4 | `ft8.py`, `ft8_crc.py` | `ft8.cpp` | CRC-14, tone encoding and synthesis ported; FFT demodulation remains Python |
 
 ## Building
 
