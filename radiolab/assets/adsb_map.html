@@ -30,15 +30,22 @@ if (typeof L !== 'undefined') {
 } else {
   document.getElementById('offline').style.display = 'block';
 }
+// Les noms viennent de la radio (indicatif, nom de navire, commentaire APRS) : n'importe qui peut emettre
+// n'importe quel texte.  Ils sont donc affiches comme du TEXTE, jamais interpretes comme du HTML.
+function esc(t) {
+  return String(t).replace(/[&<>"']/g, function(c) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+  });
+}
 function updateAircraft(list) {
   if (!map || typeof L === 'undefined') return;   // no-op sans Leaflet
   var seen = {};
   list.forEach(function(ac) {
-    if (!ac.lat || !ac.lon) return;
+    if (typeof ac.lat !== 'number' || typeof ac.lon !== 'number') return;
     var id = ac.icao || ac.callsign || Math.random();
     seen[id] = true;
-    var label = (ac.callsign || ac.icao || '?') + '<br>' +
-                (ac.altitude ? ac.altitude + ' ft' : '');
+    var label = esc(ac.callsign || ac.icao || '?') + '<br>' +
+                (ac.altitude ? esc(ac.altitude) + ' ft' : '');
     if (markers[id]) {
       markers[id].setLatLng([ac.lat, ac.lon]).setPopupContent(label);
     } else {

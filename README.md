@@ -183,6 +183,20 @@ Le décodeur (package `pyphantom/ft8/`) suit la norme WSJT-X : 79 symboles de 0,
 8 tons espacés de 6,25 Hz, synchro Costas, décodage LDPC(174,91) par propagation de
 croyance, CRC-14 puis dépaquetage du message de 77 bits.
 
+**Messages lus.** Outre les messages ordinaires, le texte libre, les indicatifs spéciaux et
+DXpedition : les messages de concours — Field Day (`K1ABC W9XYZ 6A WI`), RTTY Roundup
+(`K1ABC W9XYZ 579 WI`, `TU; …`), concours VHF européen (`<PA3XYZ> <G4ABC/P> R 590003 IO91NP`) —
+et les balises WSPR de type 1. Le dépaquetage est comparé à 50 messages produits par l'outil
+`ft8code` de WSJT-X (`tests_radiolab/test_ft8_messages.py`).
+
+**Appels généraux faibles.** Quand la correction d'erreurs ne parvient pas à lire un signal, le
+décodeur retente en supposant que le message est un appel général `CQ indicatif carré` (32 bits
+connus d'avance sur 77 : c'est le « décodage a priori » de WSJT-X, limité à l'hypothèse utile en
+écoute). Le message n'est gardé que si le CRC est juste, s'il se lit bien `CQ indicatif carré`
+et s'il change au plus 36 bits reçus sur 174. Mesuré : sur une réception réelle de 18,100 MHz
+(21 décembre 2026, 2 min 40 s), 20 messages au lieu de 18, dont le seul que WSJT-X lisait et pas
+RadioLab ; rien d'inventé sur 30 minutes de bruit.
+
 ## HFDL : les avions en ondes courtes
 
 Au-dessus des océans, les avions échangent avec une quinzaine de stations au sol : connexions,
@@ -204,6 +218,9 @@ Le décodeur (`radiolab/dsp/hfdl.py`) traite les quatre débits (300 à 1800 bit
 simples et doubles, et corrige les échos des ondes courtes. Son générateur de signaux d'essai a
 été contrôlé avec le décodeur libre `dumphfdl`, qui lit sans erreur les salves qu'il fabrique.
 La table des stations est la version 52 ; les fréquences changent parfois.
+
+**Carte.** La position annoncée par un avion (compte rendu de performances) est placée sur la
+carte du panneau ADS-B, ainsi que la station au sol quand c'est elle qu'on entend.
 
 ## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
 
@@ -376,6 +393,21 @@ erreur dans la minute : un message réparé ne fait jamais apparaître un avion 
 **APRS / packet.** Le décodeur travaille en flux (charge constante, quelle que soit la durée
 d'écoute), suit l'horloge de chaque station (±2 %) et compare les deux notes avec trois réglages
 pour s'accommoder d'une note aiguë plus faible ou plus forte que la grave.
+Les stations qui donnent leur position (en clair `!4925.00N/00105.00E-` ou compressée) sont
+placées sur la carte. Non lues : les positions « Mic-E » des appareils portatifs et les objets.
+
+**PSK31 / PSK63 : squelch.** Rien n'est écrit tant qu'un signal PSK n'est pas reconnu (la ligne
+d'état dit « Pas de signal PSK » ou « Signal PSK reconnu »). Le décodeur juge sur la régularité
+de la phase des 32 derniers symboles ; à l'ouverture il relit les 24 symboles précédents pour ne
+pas perdre le début du texte, et il retient chaque caractère 16 symboles (une demi-seconde en
+PSK31) pour ne pas écrire de déchets quand l'émission s'arrête. Mesuré sur 6 minutes de bruit :
+0 caractère (avant : jusqu'à 89). En dessous d'environ 5 dB de rapport signal/bruit dans la bande
+du signal, le squelch reste fermé : un texte de toute façon illisible n'est plus affiché.
+
+**Carte commune.** Avions (ADS-B, HFDL), navires (AIS) et stations APRS partagent la carte du
+panneau ADS-B. Chaque point reste affiché tant qu'on a de ses nouvelles (5 minutes pour un avion
+ADS-B, une heure pour les autres) ; auparavant chaque nouvel avion effaçait les précédents. Les
+noms reçus par radio sont affichés comme du texte brut, jamais interprétés par la page.
 
 En NFM, cochez dans le panneau de droite : **CTCSS** (tonalité sous-audible affichée),
 **DCS** (code numérique, avec correction Golay), **POCSAG** (radiomessagerie 512/1200/2400

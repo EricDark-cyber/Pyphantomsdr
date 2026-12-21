@@ -184,3 +184,42 @@ def test_psk_constellation():
     pts = np.array(rx.digi.points)[-150:]
     assert len(pts) == 150 and np.mean(np.abs(np.abs(pts.real) - 1.0) < 0.35) > 0.9 and np.mean(np.abs(pts.imag)) < 0.2
     assert (pts.real > 0).any() and (pts.real < 0).any()
+
+
+def psk_audio(text, baud, f_audio=1000.0, fs=12500.0):
+    bits = [0] * 40
+    for ch in text:
+        bits += [int(b) for b in VARICODE[ord(ch)]] + [0, 0]
+    bits += [0] * 20
+    levels = np.cumprod([1.0] + [1.0 if b else -1.0 for b in bits])
+    sps = fs / baud
+    n = int(len(levels) * sps)
+    amp = levels[np.minimum((np.arange(n) / sps).astype(np.int64), len(levels) - 1)]
+    k = np.hanning(int(sps))
+    return 0.3 * np.convolve(amp, k / k.sum(), "same") * np.cos(2 * np.pi * f_audio * np.arange(n) / fs)
+
+
+@pytest.mark.parametrize("kind,baud,block", [("PSK31", 31.25, 600), ("PSK63", 62.5, 1200), ("PSK31", 31.25, 6000)])
+def test_psk_squelch(kind, baud, block):
+    """Sans signal PSK, rien n'est écrit (pas un caractère en trois minutes de bruit) ; le texte est lu dès qu'un
+    signal arrive, et le décodeur se tait à nouveau quand il s'arrête."""
+    from radiolab.dsp.hfdigi import make_decoder
+    fs = 12500.0
+    rng = np.random.default_rng(11)
+    out = []
+    d = make_decoder(kind, fs, 1000.0, out.append)
+
+    def feed(x):
+        for i in range(0, len(x), block):
+            d.process(x[i:i + block].astype(np.float32))
+
+    text = "cq cq de f4test f4test pse k"
+    sig = psk_audio(text, baud)
+    sigma = np.sqrt(np.mean(sig ** 2) / 10 ** (10 / 10) * (fs / 2) / baud)        # 10 dB dans la bande du signal
+    feed(sigma * rng.standard_normal(int(180 * fs)))
+    assert out == [] and not d.open and d.quality < d.OPEN
+    feed(sig + sigma * rng.standard_normal(len(sig)))
+    assert text in "".join(out) and d.open and d.quality > 0.6, ("".join(out), d.quality)
+    seen = len("".join(out))
+    feed(sigma * rng.standard_normal(int(120 * fs)))
+    assert not d.open and len("".join(out)) - seen <= 3, "".join(out)[seen:]      # au plus la fin de la dernière lettre

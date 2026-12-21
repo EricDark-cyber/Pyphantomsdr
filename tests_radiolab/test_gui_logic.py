@@ -325,7 +325,7 @@ def test_gui_hf_digital(window, tmp_path):
     deadline = time.time() + 20
     while time.time() < deadline and "CQ CQ de F4TEST pse k" not in win.digi_out.text_:
         time.sleep(0.2); win.update_info()
-    assert "CQ CQ de F4TEST pse k" in win.digi_out.text_ and "Qualité" in win.digi_status.text_
+    assert "CQ CQ de F4TEST pse k" in win.digi_out.text_ and "PSK" in win.digi_status.text_ and "qualité" in win.digi_status.text_
     win.digi_center.setValue(1500); assert r.rx.digi_center == 1500 and win.signal_to_vfo(signal_hz) == signal_hz - 1500
     win.mode_buttons["LSB"].clicked.emit(False); assert win.signal_to_vfo(signal_hz) == signal_hz + 1500
     win.digi_kind.setCurrentIndex(5); win.mode_buttons["CW"].clicked.emit(False)
@@ -1175,3 +1175,106 @@ def test_ais_acars_multicanal_in_gui(window):
     assert win.bank is None and r.iq_taps == [] and r.rx.external_digi is None and type(r.rx.digi).__name__ != "ChannelBank"
     assert r.rx.digi is not None
 
+
+
+def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
+    """La carte reçoit toujours la liste entière des points : un avion n'efface plus les autres ; les stations APRS
+    et les avions HFDL s'y ajoutent ; un point sans nouvelle finit par disparaître."""
+    import json
+    win = window
+    r = win.radio
+    sent = []
+
+    class Page:
+        def runJavaScript(self, js):
+            sent.append(js)
+
+    class Map:
+        def page(self):
+            return Page()
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        sample_rates = [250_000.0]
+        center_hz = 144_800_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    def points():
+        assert sent[-1].startswith("updateAircraft(") and sent[-1].endswith(");")
+        return {p["icao"]: p for p in json.loads(sent[-1][len("updateAircraft("):-2])}
+
+    win.adsb_map = Map()
+    win._map_points.clear()
+    win._map_flush()
+    assert sent == []                                         # rien à montrer : rien n'est envoyé
+    win._show_adsb({"icao": "4D2023", "callsign": "AMC421", "lat": 48.1, "lon": 2.2, "altitude": 36000, "df_name": "ADS-B"})
+    win._show_adsb({"icao": "3944E8", "callsign": "AFR066", "lat": 49.4, "lon": 0.0, "altitude": 12000, "df_name": "ADS-B"})
+    win._map_flush()
+    assert len(sent) == 1 and set(points()) == {"adsb:4D2023", "adsb:3944E8"}          # les deux avions, pas seulement le dernier
+    assert points()["adsb:3944E8"] == {"icao": "adsb:3944E8", "callsign": "AFR066", "lat": 49.4, "lon": 0.0, "altitude": 12000}
+    win._map_flush()
+    assert len(sent) == 1                                     # rien n'a changé : pas de nouvel envoi
+
+    r.source = DummySource()
+    r.rx = Receiver(250_000.0)
+    r.rx.set_mode("NFM")
+    r.rx.set_digi("APRS1200")
+    r.rx.digi.stations["F4ABC-9"] = {"call": "F4ABC-9", "lat": 49.44, "lon": 1.1, "symbol": "/>", "comment": "<b>en route</b>"}
+    win._show_positions("APRS1200")
+    win._map_flush()
+    assert set(points()) == {"adsb:4D2023", "adsb:3944E8", "aprs:F4ABC-9"}
+    assert points()["aprs:F4ABC-9"]["callsign"] == "F4ABC-9 <b>en route</b>" and points()["aprs:F4ABC-9"]["lat"] == 49.44
+
+    class FakeHFDL:
+        positions = {"3944E8": {"id": "3944E8", "flight": "AFR066", "icao": "3944E8", "lat": 48.8566, "lon": -12.3456, "utc": "13:37:42"}}
+        ground = {7: {"id": "sol-7", "name": "Station HFDL Shannon (Irlande)", "lat": 52.73, "lon": -8.93}}
+
+    r.rx.digi = FakeHFDL()
+    win._show_positions("HFDL")
+    win._map_flush()
+    got = points()
+    assert {"hfdl:3944E8", "hfdl-sol:sol-7"} <= set(got) and len(got) == 5
+    assert got["hfdl:3944E8"]["callsign"] == "AFR066 (HFDL 13:37:42)" and abs(got["hfdl:3944E8"]["lon"] + 12.3456) < 1e-9
+
+    # cinq minutes sans nouvelle : les avions ADS-B disparaissent ; les autres restent une heure
+    for key, (t, point, source) in list(win._map_points.items()):
+        win._map_points[key] = (t - 400.0, point, source)
+    win._map_flush()
+    assert set(points()) == {"aprs:F4ABC-9", "hfdl:3944E8", "hfdl-sol:sol-7"}
+    for key, (t, point, source) in list(win._map_points.items()):
+        win._map_points[key] = (t - 3600.0, point, source)
+    win._map_flush()
+    assert points() == {} and win._map_points == {}
+
+    # sans carte (PySide6-WebEngine absent) : rien ne casse
+    win.adsb_map = None
+    win._show_adsb({"icao": "4D2023", "callsign": "AMC421", "lat": 48.1, "lon": 2.2, "altitude": 36000, "df_name": "ADS-B"})
+    win._map_flush()
+    assert len(sent) == 5
+
+
+def test_psk_status_tells_whether_a_signal_is_recognised(window):
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        sample_rates = [250_000.0]
+        center_hz = 14_070_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.rx = Receiver(250_000.0)
+    r.rx.set_mode("USB")
+    r.rx.set_digi("PSK31")
+    win.update_info()
+    assert win.digi_status.text_.startswith("Pas de signal PSK (rien n'est écrit)")
+    r.rx.digi.open, r.rx.digi.quality = True, 0.8
+    win.update_info()
+    assert win.digi_status.text_.startswith("Signal PSK reconnu — qualité 80 %")

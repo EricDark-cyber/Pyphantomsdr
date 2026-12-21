@@ -215,6 +215,34 @@ def test_packet_rejects_damaged_and_endless_frames():
     assert s.frame is None
 
 
+def test_aprs_positions():
+    """Positions APRS : en clair et compressée (exemples de la spécification APRS 1.0.1), avec ou sans heure."""
+    from radiolab.dsp.packet import aprs_position
+    assert aprs_position("!4903.50N/07201.75W-Test 001234") == (49.05833, -72.02917, "/-", "Test 001234")
+    assert aprs_position("/092345z4903.50N/07201.75W>Test1234") == (49.05833, -72.02917, "/>", "Test1234")
+    assert aprs_position("=/5L!!<*e7>7P[essai") == (49.5, -72.75, "/>", "essai")              # compressée : 49°30' N, 72°45' O
+    assert aprs_position("@092345z/5L!!<*e7>{?!") == (49.5, -72.75, "/>", "")
+    assert aprs_position("!4925.00S\\00105.00E-") == (-49.41667, 1.08333, "\\-", "")
+    assert aprs_position("!49  .  N/001  .  E-") == (49.0, 1.0, "/-", "")                       # position floue : chiffres absents lus 0
+    for info in ("", ">statut sans position", "!0000.00N/00000.00E-", "!4925.00X/00105.00E-", "!9925.00N/00105.00E-", "!4925,00N/00105.00E-",
+                 "!4925.00N/00105.00E", "`(_fn\"Oj/", "=/5L!!<*e", "!/5L!!\x7f*e7>7P[", ":F4ABC    :message"):
+        assert aprs_position(info) is None, info
+
+
+def test_aprs_stations_for_the_map():
+    """Le décodeur retient la dernière position de chaque station ; un paquet sans position n'y change rien."""
+    frames = [ax25_frame("F4ABC-9", "APRS", ["WIDE1-1"], "!4925.00N/00105.00E>en route"),
+              ax25_frame("F1XYZ", "APRS", [], ">statut seul"),
+              ax25_frame("F5KAA-2", "APRS", [], "=/5L!!<*e7>7P[relais"),
+              ax25_frame("F4ABC-9", "APRS", ["WIDE1-1"], "!4926.50N/00106.00E>en route")]
+    x = np.concatenate([np.concatenate([np.asarray(afsk_audio([f], 1200, 1200.0, 2200.0, fs=AUDIO_FS)), np.zeros(2000)]) for f in frames])
+    lines, d = decode_audio(x)
+    assert len(lines) == 4
+    assert set(d.stations) == {"F4ABC-9", "F5KAA-2"}
+    assert d.stations["F4ABC-9"] == {"call": "F4ABC-9", "lat": 49.44167, "lon": 1.1, "symbol": "/>", "comment": "en route"}
+    assert (d.stations["F5KAA-2"]["lat"], d.stations["F5KAA-2"]["lon"]) == (49.5, -72.75)
+
+
 def level_at(audio, f, fs=48000, skip=0.4):
     a = audio[int(skip * fs):]
     w = np.hanning(len(a))

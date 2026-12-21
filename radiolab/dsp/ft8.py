@@ -50,7 +50,7 @@ import numpy as np
 
 from .ft8_crc import add_crc14, check_crc14
 from .ft8_ldpc import LDPCDecoder, build_H
-from .ft8_unpack import unpack_ft8
+from .ft8_unpack import pack_standard, unpack_ft8
 
 FT8_COSTAS = [3, 1, 4, 0, 6, 5, 2]
 FT8_SYMBOLS = 79
@@ -145,6 +145,10 @@ def synth(tones, fs, f0, mode="FT8", gfsk=True):
 # Décodeur
 # ---------------------------------------------------------------------------------------------
 class FT8Decoder:
+    AP_MAX = 40                   # hypothèse « CQ » : essayée sur au plus 40 signaux non lus par fenêtre (les plus nets)
+    AP_ITERS = 50
+    AP_ERRORS = 36                # ... et rejetée si elle change plus de 36 bits reçus sur 174
+
     def __init__(self, fs, emit=None, mode="FT8", center=1500.0, threaded=None):
         self.fs_in = float(fs)
         # Decimation d'entree : FT8/FT4 tient dans 100..3200 Hz, ~12 kHz suffisent (comme WSJT-X) :
@@ -212,6 +216,12 @@ class FT8Decoder:
         self.gray = np.array(p["gray"])
         self.bit_sets = [((vals >> (self.bps - 1 - b)) & 1).astype(bool) for b in range(self.bps)]
         self.ldpc = LDPCDecoder()
+        # bits communs à tous les appels généraux « CQ indicatif carré » : les 29 premiers et les 3 derniers
+        cq = np.array(pack_standard("CQ", "F1ABC", grid="JN18"), dtype=np.uint8)
+        if p["rvec"] is not None:
+            cq = cq ^ np.asarray(p["rvec"], dtype=np.uint8)
+        self._cq_pos = np.concatenate([np.arange(29), np.arange(74, 77)])
+        self._cq_val = cq[self._cq_pos]
 
         # état
         self.clean = np.zeros(0, dtype=np.float32)   # copie de buf ou les signaux deja decodes sont retires UNE FOIS
@@ -435,7 +445,9 @@ class FT8Decoder:
                 info.append(r)
         if not metrics:
             return []
-        ok, bits = self.ldpc.decode(np.array(metrics), iters=100)   # 100 tours : mesuré sur WAV réel, +6 décodages vs 30
+        metrics = np.array(metrics)
+        ok, bits = self.ldpc.decode(metrics, iters=100)             # 100 tours : mesuré sur WAV réel, +6 décodages vs 30
+        guessed = self._guess_cq(metrics, info, ok, bits)
         out = []
         for k in np.flatnonzero(ok):
             b = bits[k]
@@ -447,6 +459,8 @@ class FT8Decoder:
             text = unpack_ft8([int(v) for v in m77])
             if not text or text in seen:
                 continue
+            if guessed[k] and not _plain_cq(text):
+                continue
             seen.add(text)
             cs, freq, start = info[k]
             tones = self._tones_of(b)
@@ -456,6 +470,42 @@ class FT8Decoder:
             local = np.percentile(np.abs(X[a:z]) ** 2, 25) / 0.2877 + 1e-30 if z - a > 100 else noise_x
             out.append((text, self._snr(cs, tones, SPS * min(local, noise_x) / self.n_d), freq, start, tones))
         return out
+
+    def _guess_cq(self, metrics, info, ok, bits):
+        """Seconde chance pour les signaux que la correction d'erreurs n'a pas pu lire : on suppose que le
+        message est un appel général « CQ indicatif carré ».
+
+        Un appel général commence toujours par les mêmes 29 bits et finit par les mêmes 3 bits (type de
+        message).  En les tenant pour acquis, il reste 32 bits de moins à deviner, ce qui gagne environ
+        1 à 2 dB sur ces messages : c'est le « décodage a priori » de WSJT-X, réduit ici à l'hypothèse qui
+        sert à un écouteur.  Garde-fous : le contrôle CRC, un message qui se lit bien « CQ indicatif carré »,
+        et pas plus de AP_ERRORS bits changés par rapport à ce qui a été reçu.  `ok` et `bits` sont complétés
+        sur place ; retourne, pour chaque mesure, si elle a été lue grâce à l'hypothèse."""
+        guessed = np.zeros(len(ok), dtype=bool)
+        if not self.AP_MAX:
+            return guessed
+        read = {id(info[k]) for k in np.flatnonzero(ok)}             # candidats lus sans aide (par l'une des deux mesures)
+        todo, cands = [], []
+        for k in range(len(ok)):
+            c = id(info[k])
+            if c in read:
+                continue
+            if c not in cands:
+                if len(cands) >= self.AP_MAX:
+                    break
+                cands.append(c)
+            todo.append(k)
+        if not todo:
+            return guessed
+        llr = metrics[todo].copy()
+        llr[:, self._cq_pos] = np.where(self._cq_val > 0, 30.0, -30.0)[None, :]
+        ok2, bits2 = self.ldpc.decode(llr, iters=self.AP_ITERS)
+        for n in np.flatnonzero(ok2):
+            k = todo[n]
+            if int(((metrics[k] > 0) != (bits2[n] > 0)).sum()) > self.AP_ERRORS:
+                continue                                             # trop loin de ce qui a été reçu : ce serait une invention
+            ok[k], bits[k], guessed[k] = True, bits2[n], True
+        return guessed
 
     # ---------------------------------------------------------------- 1 et 2 : candidats
     def _candidates(self, x):
@@ -588,6 +638,13 @@ class FT8Decoder:
         seg = x[a:a + (rb - ra)] * np.conj(ref[ra:rb])
         amp = _smooth(seg, int(0.7 * self.nsps))
         x[a:a + (rb - ra)] -= (2.0 * np.real(amp * ref[ra:rb])).astype(np.float32)
+
+
+def _plain_cq(text):
+    """Vrai si le texte est exactement « CQ indicatif carré » (indicatif ordinaire, carré de 4 caractères)."""
+    w = text.split()
+    return (len(w) == 3 and w[0] == "CQ" and 3 <= len(w[1]) <= 6 and w[1].isalnum() and any(c.isdigit() for c in w[1])
+            and any(c.isalpha() for c in w[1]) and len(w[2]) == 4 and w[2][:2].isalpha() and w[2][2:].isdigit() and w[2] != "RR73")
 
 
 def _parabola(y):

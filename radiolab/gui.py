@@ -200,6 +200,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._meter_text = ("", "")                            # identité du compteur et commande wmbusmeters validées
         self.finder = None                                     # recherche du compteur par le signal le plus fort, ou None
         self.bank = None                                       # AIS / ACARS : banc de canaux en service, ou None
+        self._map_points = {}                                  # carte : identifiant -> (heure, point, source)
+        self._map_dirty = False                                # carte : des points ont changé depuis le dernier envoi
         self._bank_key = None                                  # réglages (genre, débit, centre) du banc en service
         self._finder_end = 0.0                                 # instant où la recherche s'arrête d'elle-même
         self._finder_key = None                                # (débit, fréquence centrale) au lancement de la recherche
@@ -2512,6 +2514,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._show_adsb(msg)
             except Exception:
                 pass
+        if self._ticks % 5 == 0:
+            self._map_flush()                                 # carte : avions, navires, stations APRS
         try:
             self._bank_sync()                                 # AIS / ACARS : tous les canaux de la bande reçue à la fois
         except Exception as e:
@@ -2631,6 +2635,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.sigmet_list.scrollToBottom()
         if new:
             kind = self.digi_kind.currentData() or ""
+            if kind in ("APRS1200", "PACKET300", "HFDL"):
+                self._show_positions(kind)
             if kind in ("AIS", "ACARS") and hasattr(self, "ais_list"):
                 self._show_ais_acars(kind, new)
             if kind in ("FT8", "FT4") and hasattr(self, "ft8_list"):
@@ -2732,7 +2738,8 @@ class MainWindow(QtWidgets.QMainWindow):
             elif rx.digi_kind == "CW":
                 self.digi_status.setText("Vitesse estimée : %.0f mots/min" % d.wpm())
             elif rx.digi_kind and rx.digi_kind and rx.digi_kind.startswith("PSK"):
-                self.digi_status.setText("Qualité %.0f %%, signal à %.0f Hz" % (100 * d.quality, d.bb.center))
+                self.digi_status.setText("%s — qualité %.0f %%, signal à %.0f Hz" % (
+                    "Signal PSK reconnu" if getattr(d, "open", True) else "Pas de signal PSK (rien n'est écrit)", 100 * d.quality, d.bb.center))
             elif rx.digi_kind in ("PACKET300", "APRS1200"):
                 self.digi_status.setText("Trames valides : %d" % d.frames)
             else:
@@ -2776,12 +2783,10 @@ class MainWindow(QtWidgets.QMainWindow):
             target.takeItem(0)
         target.scrollToBottom()
         d = self.radio.rx.digi if self.ready() else None
-        if kind == "AIS" and self.adsb_map and d is not None:
-            import json
-            ships = [{"icao": str(v["mmsi"]), "callsign": v.get("name") or "MMSI %s" % v["mmsi"], "lat": v["lat"], "lon": v["lon"], "altitude": 0}
-                     for v in list(getattr(d, "vessels", {}).values()) if "lat" in v]
-            if ships:
-                self.adsb_map.page().runJavaScript("updateAircraft(" + json.dumps(ships) + ");")
+        if kind == "AIS" and d is not None:
+            for v in list(getattr(d, "vessels", {}).values()):
+                if "lat" in v:
+                    self._map_put("ais", v["mmsi"], v.get("name") or "MMSI %s" % v["mmsi"], v["lat"], v["lon"])
 
     def on_rrc_changed(self, *_):
         if self.ready() and self.radio.rx.mode == "TETRA":
@@ -3132,10 +3137,52 @@ class MainWindow(QtWidgets.QMainWindow):
         while self.adsb_list.count() > 300:
             self.adsb_list.takeItem(0)
         self.adsb_list.scrollToBottom()
-        if self.adsb_map and lat is not None and lon is not None:
+        if lat is not None and lon is not None:
+            self._map_put("adsb", icao, cs or icao, lat, lon, alt)
+
+    # ---------------------------------------------------------------- carte commune (avions, navires, stations APRS)
+    MAP_AGE_S = {"adsb": 300.0}                               # durée d'affichage d'un point sans nouvelle (défaut : 1 h)
+
+    def _map_put(self, source, ident, label, lat, lon, altitude=0):
+        """Place ou déplace un point sur la carte.  Tous les décodeurs passent par ici : la carte reçoit toujours
+        la liste ENTIÈRE des points (elle efface ceux qui n'y sont plus), si bien qu'un nouvel avion n'efface
+        plus les autres."""
+        key = "%s:%s" % (source, ident)
+        point = {"icao": key, "callsign": str(label)[:60], "lat": float(lat), "lon": float(lon), "altitude": int(altitude or 0)}
+        old = self._map_points.get(key)
+        if old is None or old[1] != point:
+            self._map_dirty = True
+        self._map_points[key] = (time.monotonic(), point, source)
+
+    def _map_list(self):
+        """Les points à montrer (ceux restés trop longtemps sans nouvelle sont retirés)."""
+        now = time.monotonic()
+        for key in [k for k, (t, _, src) in self._map_points.items() if now - t > self.MAP_AGE_S.get(src, 3600.0)]:
+            del self._map_points[key]
+            self._map_dirty = True
+        return [point for _, point, _ in self._map_points.values()]
+
+    def _map_flush(self):
+        """Envoie la carte si elle a changé (appelé quelques fois par seconde)."""
+        points = self._map_list()
+        if self.adsb_map and self._map_dirty:
             import json
-            js = "updateAircraft([" + json.dumps({"icao": icao, "callsign": cs, "lat": lat, "lon": lon, "altitude": alt}) + "]);"
-            self.adsb_map.page().runJavaScript(js)
+            self.adsb_map.page().runJavaScript("updateAircraft(" + json.dumps(points) + ");")
+        self._map_dirty = False
+
+    def _show_positions(self, kind):
+        """APRS, packet et HFDL : reporte sur la carte les positions lues dans les messages."""
+        d = self.radio.rx.digi if self.ready() else None
+        if d is None:
+            return
+        if kind in ("APRS1200", "PACKET300"):
+            for st in list(getattr(d, "stations", {}).values()):
+                self._map_put("aprs", st["call"], (st["call"] + " " + st.get("comment", "")).strip(), st["lat"], st["lon"])
+        elif kind == "HFDL":
+            for ac in list(getattr(d, "positions", {}).values()):
+                self._map_put("hfdl", ac["id"], "%s (HFDL %s)" % (ac.get("flight") or ac["id"], ac.get("utc", "")), ac["lat"], ac["lon"])
+            for gs in list(getattr(d, "ground", {}).values()):
+                self._map_put("hfdl-sol", gs["id"], gs["name"], gs["lat"], gs["lon"])
 
     def on_metar_clear(self):
         self.metar.clear()
