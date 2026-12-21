@@ -33,8 +33,13 @@ PYBIND11_MODULE(sdr_dsp_acars, m) {
             if (buf.ndim != 1) throw std::runtime_error("Expected a 1D float32 array");
             const float* ptr = static_cast<const float*>(buf.ptr);
             std::vector<float> values(ptr, ptr + buf.shape[0]);
+            std::vector<ACARSMessage> messages;
+            {
+                py::gil_scoped_release release;
+                messages = self.process(values);
+            }
             py::list out;
-            for (const auto& msg : self.process(values)) out.append(message_to_dict(msg));
+            for (const auto& msg : messages) out.append(message_to_dict(msg));
             return out;
         })
         .def_property_readonly("count", &ACARSDecoder::count)

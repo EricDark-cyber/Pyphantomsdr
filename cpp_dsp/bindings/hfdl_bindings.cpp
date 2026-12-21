@@ -41,7 +41,13 @@ PYBIND11_MODULE(sdr_dsp_hfdl, m) {
         return to_array(hfdl_conv_encode(to_vector(bits)));
     });
     m.def("viterbi", [](py::array_t<double, py::array::c_style | py::array::forcecast> llr) {
-        return to_array(hfdl_viterbi(to_vector(llr)));
+        auto values = to_vector(llr);
+        std::vector<uint8_t> bits;
+        {
+            py::gil_scoped_release release;
+            bits = hfdl_viterbi(values);
+        }
+        return to_array(bits);
     });
     m.def("interleaver", [](int mode_index) { return to_array(hfdl_interleaver(mode_index)); });
     m.def("capacity", &hfdl_capacity);

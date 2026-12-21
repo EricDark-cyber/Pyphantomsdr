@@ -65,7 +65,12 @@ PYBIND11_MODULE(sdr_dsp_pictures, m) {
     py::class_<FrequencyTrack>(m, "FrequencyTrack")
         .def(py::init<double, double, double>())
         .def("process", [](FrequencyTrack& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
-            auto result = self.process(to_float_vector(audio));
+            auto values = to_float_vector(audio);
+            std::pair<std::vector<double>, std::vector<double>> result;
+            {
+                py::gil_scoped_release release;
+                result = self.process(values);
+            }
             return py::make_tuple(to_array(result.first), to_array(result.second));
         });
 
@@ -90,7 +95,9 @@ PYBIND11_MODULE(sdr_dsp_pictures, m) {
             return new FaxDecoder(fs, make_emit(emit), lpm);
         }), py::arg("fs"), py::arg("emit"), py::arg("lpm") = 120.0)
         .def("process", [](FaxDecoder& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
-            self.process(to_float_vector(audio));
+            auto values = to_float_vector(audio);
+            py::gil_scoped_release release;
+            self.process(values);
         })
         .def("take_rows", [](FaxDecoder& self) { return gray_rows(self.take_rows()); })
         .def("status", &FaxDecoder::status)
@@ -106,7 +113,9 @@ PYBIND11_MODULE(sdr_dsp_pictures, m) {
         }), py::arg("fs"), py::arg("emit"))
         .def("set_mode_lines", &SSTVDecoder::set_mode_lines)
         .def("process", [](SSTVDecoder& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
-            self.process(to_float_vector(audio));
+            auto values = to_float_vector(audio);
+            py::gil_scoped_release release;
+            self.process(values);
         })
         .def("take_rows", [](SSTVDecoder& self) { return color_rows(self.take_rows()); })
         .def("status", &SSTVDecoder::status)
@@ -123,7 +132,9 @@ PYBIND11_MODULE(sdr_dsp_pictures, m) {
             return new HellDecoder(fs, center, make_emit(emit));
         }), py::arg("fs"), py::arg("center"), py::arg("emit"))
         .def("process", [](HellDecoder& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
-            self.process(to_float_vector(audio));
+            auto values = to_float_vector(audio);
+            py::gil_scoped_release release;
+            self.process(values);
         })
         .def("take_rows", [](HellDecoder& self) { return gray_rows(self.take_rows()); })
         .def("tape", [](HellDecoder& self) {

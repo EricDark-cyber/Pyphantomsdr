@@ -71,13 +71,20 @@ PYBIND11_MODULE(sdr_dsp_wmbus_decoder, m) {
         py::arg("confirm") = py::none(), py::arg("channel_hz") = WMBusDecoder::F_TC)
         .def("process", [](WMBusDecoder& self,
                            py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq) {
-            self.process(to_complex_vector(iq));
+            auto values = to_complex_vector(iq);
+            py::gil_scoped_release release;
+            self.process(values);
         })
-        .def("flush", &WMBusDecoder::flush)
+        .def("flush", [](WMBusDecoder& self) {
+            py::gil_scoped_release release;
+            self.flush();
+        })
         .def("start", &WMBusDecoder::start)
         .def("feed", [](WMBusDecoder& self,
                         py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq) {
-            self.feed(to_complex_vector(iq));
+            auto values = to_complex_vector(iq);
+            py::gil_scoped_release release;
+            self.feed(values);
         })
         .def("wait", [](WMBusDecoder& self, double timeout_s) {
             py::gil_scoped_release release;

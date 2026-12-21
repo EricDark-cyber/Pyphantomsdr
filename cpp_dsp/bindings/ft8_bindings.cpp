@@ -33,13 +33,15 @@ PYBIND11_MODULE(sdr_dsp_ft8, m) {
     m.doc() = "FT8/FT4 CRC and tone synthesis";
 
     m.def("crc14", [](py::array_t<uint8_t, py::array::c_style | py::array::forcecast> bits) {
-        return to_array(ft8_crc14(to_vector(bits)));
+        auto crc = ft8_crc14(to_vector(bits));
+        return py::cast(crc);
     });
     m.def("check_crc14", [](py::array_t<uint8_t, py::array::c_style | py::array::forcecast> bits) {
         return ft8_check_crc14(to_vector(bits));
     });
     m.def("add_crc14", [](py::array_t<uint8_t, py::array::c_style | py::array::forcecast> bits) {
-        return to_array(ft8_add_crc14(to_vector(bits)));
+        auto message = ft8_add_crc14(to_vector(bits));
+        return py::cast(message);
     });
     m.def("encode_tones", [](py::array_t<uint8_t, py::array::c_style | py::array::forcecast> msg77,
                              const std::string& mode) {

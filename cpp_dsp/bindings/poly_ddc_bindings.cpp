@@ -47,11 +47,21 @@ PYBIND11_MODULE(sdr_dsp_poly, m) {
             }
             const auto* ptr = static_cast<const std::complex<float>*>(buf.ptr);
             std::vector<std::complex<float>> vec(ptr, ptr + buf.shape[0]);
-            return complex_to_numpy(self.process(vec));
+            std::vector<std::complex<float>> out;
+            {
+                py::gil_scoped_release release;
+                out = self.process(vec);
+            }
+            return complex_to_numpy(out);
         }, py::arg("x"))
         .def("process", [](PolyDDC& self, py::array_t<float> x) {
             auto vec = numpy_to_complex128(x);
-            return complex_to_numpy(self.process(vec));
+            std::vector<std::complex<float>> out;
+            {
+                py::gil_scoped_release release;
+                out = self.process(vec);
+            }
+            return complex_to_numpy(out);
         }, py::arg("x"))
         .def_property_readonly("decim", &PolyDDC::decim)
         .def_property_readonly("fs_in", &PolyDDC::fs_in)

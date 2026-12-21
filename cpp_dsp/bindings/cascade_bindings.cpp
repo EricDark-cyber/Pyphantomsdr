@@ -28,12 +28,16 @@ PYBIND11_MODULE(sdr_dsp_cascade, m) {
         .def("push", [](FineMemory& self,
                         py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq,
                         double fs, double center_hz, const std::string& window) {
-            return self.push(to_complex_vector(iq), fs, center_hz, window);
+            auto values = to_complex_vector(iq);
+            py::gil_scoped_release release;
+            return self.push(values, fs, center_hz, window);
         }, py::arg("iq"), py::arg("fs"), py::arg("center_hz"), py::arg("window") = "Blackman-Harris")
         .def("compute_now", [](FineMemory& self, int64_t seq,
                                py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq,
                                double fs, double center_hz, const std::string& window) {
-            self.compute_now(seq, to_complex_vector(iq), fs, center_hz, window);
+            auto values = to_complex_vector(iq);
+            py::gil_scoped_release release;
+            self.compute_now(seq, values, fs, center_hz, window);
         })
         .def("set_compute_callback", [](FineMemory& self, py::function callback) {
             self.set_compute_callback(
@@ -49,7 +53,11 @@ PYBIND11_MODULE(sdr_dsp_cascade, m) {
         .def("megabytes", &FineMemory::megabytes)
         .def("render", [](FineMemory& self, int64_t seq, double f_lo, double f_hi, int ncols,
                           double rbw_hz) -> py::object {
-            auto line = self.render(seq, f_lo, f_hi, ncols, rbw_hz);
+            std::optional<std::vector<float>> line;
+            {
+                py::gil_scoped_release release;
+                line = self.render(seq, f_lo, f_hi, ncols, rbw_hz);
+            }
             if (!line) return py::none();
             return py::array_t<float>(line->size(), line->data());
         })

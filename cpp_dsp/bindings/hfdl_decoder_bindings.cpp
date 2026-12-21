@@ -47,9 +47,14 @@ PYBIND11_MODULE(sdr_dsp_hfdl_decoder, m) {
             return new HFDLDemodulator(fs, std::move(cpp_callback));
         }), py::arg("fs"), py::arg("callback") = py::none())
         .def("process", [](HFDLDemodulator& self, py::array_t<float, py::array::c_style | py::array::forcecast> audio) {
-            self.process(to_float_vector(audio));
+            auto values = to_float_vector(audio);
+            py::gil_scoped_release release;
+            self.process(values);
         })
-        .def("flush", &HFDLDemodulator::flush)
+        .def("flush", [](HFDLDemodulator& self) {
+            py::gil_scoped_release release;
+            self.flush();
+        })
         .def_property_readonly("bursts", &HFDLDemodulator::bursts)
         .def_property_readonly("good", &HFDLDemodulator::good)
         .def_property_readonly("ok", &HFDLDemodulator::ok);
