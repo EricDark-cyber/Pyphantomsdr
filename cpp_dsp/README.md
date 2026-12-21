@@ -44,7 +44,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 
 | Module | Python Source | C++ File | Status |
 |--------|--------------|----------|--------|
-| PolyDDC | `filters.py` | `poly_ddc.cpp` | Numerically equivalent; performance optimization pending |
+| PolyDDC | `filters.py` | `poly_ddc.cpp` | ✓ Numerically equivalent; parallel C++ benchmark slightly faster than NumPy at 2.5 MS/s |
 | LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | ✓ Port and FT8/FT4 equivalence tests passed |
 | TETRA Demod | `tetra.py` | `tetra_demod.cpp` | Initial port; signal validation pending |
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |

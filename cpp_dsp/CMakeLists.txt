@@ -16,6 +16,7 @@ endif()
 
 # Find pybind11
 find_package(pybind11 CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 # Core library sources
 set(SDR_DSP_SOURCES
@@ -55,6 +56,7 @@ set(SDR_DSP_HEADERS
 # Create the C++ core library
 add_library(sdr_dsp_core STATIC ${SDR_DSP_SOURCES} ${SDR_DSP_HEADERS})
 target_include_directories(sdr_dsp_core PUBLIC include)
+target_link_libraries(sdr_dsp_core PUBLIC Threads::Threads)
 
 # Python bindings - one module per component for flexible loading
 pybind11_add_module(sdr_dsp_poly bindings/poly_ddc_bindings.cpp)

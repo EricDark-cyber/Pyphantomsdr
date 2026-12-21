@@ -3,6 +3,7 @@
 #include <cmath>
 #include <algorithm>
 #include <stdexcept>
+#include <thread>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -130,18 +131,38 @@ std::vector<std::complex<float>> PolyDDC::process(
 
     std::vector<std::complex<float>> out(n_out, {0.0f, 0.0f});
 
-    // Polyphase filtering: K matrix-vector products
-    // Each branch k processes samples at positions k, k+M, k+2M, ...
-    for (int k = 0; k < K_; ++k) {
-        const std::complex<float>* g_branch = &g_[k * M_];
-        for (int n = 0; n < n_out; ++n) {
-            int base = k * M_ + n * M_;
-            std::complex<float> acc = out[n];
-            for (int m = 0; m < M_; ++m) {
-                acc += buf[base + m] * g_branch[m];
+    auto work = [&](int begin, int end) {
+        for (int n = begin; n < end; ++n) {
+            float ar = 0.0f;
+            float ai = 0.0f;
+            for (int k = 0; k < K_; ++k) {
+                const std::complex<float>* g_branch = &g_[k * M_];
+                int base = k * M_ + n * M_;
+                for (int m = 0; m < M_; ++m) {
+                    float br = buf[base + m].real();
+                    float bi = buf[base + m].imag();
+                    float gr = g_branch[m].real();
+                    float gi = g_branch[m].imag();
+                    ar += br * gr - bi * gi;
+                    ai += br * gi + bi * gr;
+                }
             }
-            out[n] = acc;
+            out[n] = {ar, ai};
         }
+    };
+    unsigned int hardware = std::thread::hardware_concurrency();
+    int threads = n_out >= 20000 ? std::max(1, std::min(4, static_cast<int>(hardware))) : 1;
+    if (threads <= 1) {
+        work(0, n_out);
+    } else {
+        std::vector<std::thread> pool;
+        int block = (n_out + threads - 1) / threads;
+        for (int t = 0; t < threads; ++t) {
+            int begin = t * block;
+            int end = std::min(n_out, begin + block);
+            if (begin < end) pool.emplace_back(work, begin, end);
+        }
+        for (auto& thread : pool) thread.join();
     }
 
     // Update history: keep remaining samples
