@@ -49,8 +49,9 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |
 | WSPR | `wspr.py` | Planned | Pending |
 | HFDL | `hfdl.py` | Planned | Pending; real-recording validation required |
-| AIS / ACARS | `ais.py`, `acars.py` | Planned | Pending |
-| APRS / packet | `packet.py` | Planned | Pending |
+| AIS | `ais.py` | `ais_decoder.cpp` | ✓ Port and equivalence tests passed |
+| ACARS | `acars.py` | `acars_decoder.cpp` | ✓ Port and equivalence tests passed |
+| APRS / packet | `packet.py` | `packet_decoder.cpp` | ✓ Port and equivalence tests passed |
 | wireless M-Bus | `wmbus.py` | Planned | Pending |
 | FAX / SSTV / Hell | `pictures.py` | Planned | Pending |
 | FineMemory | `cascade.py` | *(requires FFT)* | Planned |
@@ -74,11 +75,14 @@ cmake .. -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR=$(python -m pybind11 --cmaked
 make -j$(nproc)
 ```
 
-This produces four Python extension modules in `build/`:
+This produces seven Python extension modules in `build/`:
 - `sdr_dsp_poly.so` (or `.pyd`)
 - `sdr_dsp_ldpc.so`
 - `sdr_dsp_tetra.so`
 - `sdr_dsp_adsb.so`
+- `sdr_dsp_ais.so`
+- `sdr_dsp_packet.so`
+- `sdr_dsp_acars.so`
 
 ### Using the accelerator
 
@@ -125,13 +129,15 @@ The wrapper automatically falls back to Python if C++ modules are not built.
 ```bash
 cd cpp_dsp
 python test_all.py
-python -m pytest test_adsb.py -q
+python -m pytest test_adsb.py test_ais.py test_packet.py test_acars.py -q
 ```
 
-The ADS-B tests verify:
-- Equivalence with Python at 2, 2.5 and 10 MS/s
-- Mode S fields and CPR positions
-- Single-bit repair and rejection of noise/invalid frames
+The decoder tests verify:
+- ADS-B equivalence with Python at 2, 2.5 and 10 MS/s, Mode S fields, CPR positions,
+  single-bit repair and rejection of noise/invalid frames
+- AIS reference messages, noisy bursts and noise rejection
+- APRS/AX.25 parsing, APRS positions and complete audio frames
+- ACARS reference frames, parity errors, bad block checks and noise rejection
 
 Performance must be measured separately; numerical equivalence does not imply a speedup.
 
@@ -146,7 +152,6 @@ Performance must be measured separately; numerical equivalence does not imply a 
 ## Future Work
 
 1. Complete FT8/FT4, WSPR and HFDL ports, including FFT and real-recording tests
-2. Port AIS, ACARS and APRS/packet
-3. Port wireless M-Bus and FAX/SSTV/Hell
-4. Optimize PolyDDC and validate LDPC/TETRA performance against Python
-5. Add FineMemory/cascade and the remaining P2 audio/NR kernels
+2. Port wireless M-Bus and FAX/SSTV/Hell
+3. Optimize PolyDDC and validate LDPC/TETRA performance against Python
+4. Add FineMemory/cascade and the remaining P2 audio/NR kernels
