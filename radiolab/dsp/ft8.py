@@ -252,6 +252,9 @@ class FT8Decoder:
         self.passes = 0
         self.dropped = 0                                               # analyses perdues (file pleine : CPU trop lent)
         self.last_error = None                                         # derniere exception du fil de calcul (diagnostic)
+        self._cpp_demo = None
+        if _ft8_decoder_cpp is not None:
+            self._cpp_demo = _ft8_decoder_cpp.FT8Demodulator(self.fs, self.mode, self._cq_pos, self._cq_val)
 
     # ---------------------------------------------------------------- arrivée de l'audio
     def process(self, audio):
@@ -432,6 +435,23 @@ class FT8Decoder:
         return out
 
     def _one_pass(self, x, seen):
+        if self._cpp_demo is not None:
+            results = self._cpp_demo.one_pass(np.asarray(x, dtype=np.float32))
+            self.last_candidates += self._cpp_demo.candidates
+            out = []
+            for result in results:
+                bits = result["bits"]
+                if not bits[:77].any():
+                    continue
+                m77 = bits[:77] ^ self.p["rvec"] if self.p["rvec"] is not None else bits[:77]
+                text = unpack_ft8([int(v) for v in m77])
+                if not text or text in seen:
+                    continue
+                if result["guessed"] and not _plain_cq(text):
+                    continue
+                seen.add(text)
+                out.append((text, result["snr"], result["frequency"], result["start"], result["tones"]))
+            return out
         cands = self._candidates(x)
         self.last_candidates += len(cands)
         if not cands:
@@ -711,3 +731,9 @@ if _ft8_cpp is not None:
 
     def _phase(tones, fs, f0, tsym, bt=None):
         return _ft8_cpp.phase(tones, fs, f0, tsym, 0.0 if bt is None else bt)
+
+
+try:
+    import sdr_dsp_ft8_decoder as _ft8_decoder_cpp
+except ImportError:
+    _ft8_decoder_cpp = None
