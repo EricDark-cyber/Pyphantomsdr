@@ -122,11 +122,19 @@ class ChannelBank:
     # ------------------------------------------------------------- décodeurs
     def _make_decoder(self, ch):
         if self.kind == "AIS":
-            from .ais import AISDecoder, format_ais
+            from .ais import format_ais
+            try:
+                from cpp_dsp.python_wrapper import AISDecoder
+            except ImportError:
+                from .ais import AISDecoder
             dec = AISDecoder(self.fs_ch, lambda m: self._message(ch, m, format_ais(m)))
             dec.vessels = self.vessels                       # même tableau pour les deux canaux
             return dec
-        from .acars import ACARSDecoder, format_acars
+        from .acars import format_acars
+        try:
+            from cpp_dsp.python_wrapper import ACARSDecoder
+        except ImportError:
+            from .acars import ACARSDecoder
         return ACARSDecoder(self.fs_ch, lambda m: self._message(ch, m, format_acars(m)))
 
     def _message(self, ch, msg, text):

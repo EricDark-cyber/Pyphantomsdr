@@ -390,10 +390,18 @@ def make_decoder(kind, fs, center, emit, mark_high=True):
     if kind == "CW":
         return CWDecoder(fs, center, emit)
     if kind == "AIS":                             # navires : signal pris en sortie du démodulateur FM
-        from .ais import AISDecoder, format_ais
+        from .ais import format_ais
+        try:
+            from cpp_dsp.python_wrapper import AISDecoder
+        except ImportError:
+            from .ais import AISDecoder
         return AISDecoder(fs, lambda m: emit(format_ais(m) + "\n"))
     if kind == "ACARS":                           # avions : audio AM
-        from .acars import ACARSDecoder, format_acars
+        from .acars import format_acars
+        try:
+            from cpp_dsp.python_wrapper import ACARSDecoder
+        except ImportError:
+            from .acars import ACARSDecoder
         return ACARSDecoder(fs, lambda m: emit(format_acars(m) + "\n"))
     if kind == "HFDL":                            # avions en ondes courtes : audio BLU supérieure, calcul dans un fil à part
         from .hfdl import HFDLDecoder, format_hfdl
@@ -423,10 +431,16 @@ def make_decoder(kind, fs, center, emit, mark_high=True):
         from .ft8 import FT8Decoder, FT4Decoder
         return FT4Decoder(fs, emit, center) if kind == "FT4" else FT8Decoder(fs, emit, center=center)
     if kind == "PACKET300":                       # packet HF : deux tonalités à 200 Hz d'écart, autour de `center`
-        from .packet import AFSKDecoder
+        try:
+            from cpp_dsp.python_wrapper import AFSKDecoder
+        except ImportError:
+            from .packet import AFSKDecoder
         return AFSKDecoder(fs, 300.0, center - 100.0, center + 100.0, emit)
     if kind == "APRS1200":                        # APRS / packet VHF (Bell 202), reçu en FM étroite
-        from .packet import AFSKDecoder
+        try:
+            from cpp_dsp.python_wrapper import AFSKDecoder
+        except ImportError:
+            from .packet import AFSKDecoder
         return AFSKDecoder(fs, 1200.0, 1200.0, 2200.0, emit)
     if kind in DRAFTS:                            # ébauche : aucun décodage, donc rien d'affiché à part l'avertissement
         return DraftDecoder(kind, emit)
