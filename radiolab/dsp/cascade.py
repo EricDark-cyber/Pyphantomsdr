@@ -406,62 +406,59 @@ except ImportError:
 if _cascade_cpp is not None:
     memory_bins = _cascade_cpp.memory_bins
 
-    class FineMemory(_PyFineMemory):
+    class FineMemory:
         def __init__(self, rows, threaded=True):
             self.threaded = bool(threaded)
-            self._cpp = not self.threaded
-            if self._cpp:
-                self._impl = _cascade_cpp.FineMemory(rows)
-            else:
-                super().__init__(rows, threaded=True)
+            self._cpp = True
+            self._impl = _cascade_cpp.FineMemory(rows, self.threaded)
+            if self.threaded:
+                self._impl.set_compute_callback(
+                    lambda seq, iq, fs, center, window: self._compute((seq, iq, fs, center, window)))
+
+        def _compute(self, job):
+            seq, iq, fs, center, window = job
+            return self._impl.compute_now(seq, iq, fs, center, window)
 
         @property
         def n(self):
-            if self._cpp:
-                return self._impl.n
-            return self.__dict__.get("_n", 0)
+            return self._impl.n
 
-        @n.setter
-        def n(self, value):
-            if not self._cpp:
-                self.__dict__["_n"] = value
+        @property
+        def dropped(self):
+            return self._impl.dropped
+
+        @property
+        def last_ms(self):
+            return self._impl.last_ms
+
+        @property
+        def error(self):
+            return self._impl.error or None
+
+        @property
+        def _waiting(self):
+            return set(self._impl.waiting())
 
         def push(self, iq, fs, center_hz, window=DEFAULT_WINDOW):
-            if self._cpp:
-                return self._impl.push(iq, fs, center_hz, window)
-            return super().push(iq, fs, center_hz, window)
+            return self._impl.push(iq, fs, center_hz, window)
 
         def state(self, seq):
-            if self._cpp:
-                return self._impl.state(seq)
-            return super().state(seq)
+            return self._impl.state(seq)
 
         def bin_hz(self, seq):
-            if self._cpp:
-                return self._impl.bin_hz(seq)
-            return super().bin_hz(seq)
+            return self._impl.bin_hz(seq)
 
         def megabytes(self):
-            if self._cpp:
-                return self._impl.megabytes()
-            return super().megabytes()
+            return self._impl.megabytes()
 
         def render(self, seq, f_lo, f_hi, ncols, rbw_hz):
-            if self._cpp:
-                return self._impl.render(seq, f_lo, f_hi, ncols, rbw_hz)
-            return super().render(seq, f_lo, f_hi, ncols, rbw_hz)
+            return self._impl.render(seq, f_lo, f_hi, ncols, rbw_hz)
 
         def wait(self, timeout=5.0):
-            if self._cpp:
-                return self._impl.wait()
-            return super().wait(timeout)
+            return self._impl.wait(timeout)
 
         def clear(self):
-            if self._cpp:
-                return self._impl.clear()
-            return super().clear()
+            return self._impl.clear()
 
         def close(self):
-            if self._cpp:
-                return self._impl.close()
-            return super().close()
+            return self._impl.close()

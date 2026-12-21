@@ -56,7 +56,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | APRS / packet | `packet.py` | `packet_decoder.cpp` | ✓ Port and equivalence tests passed |
 | wireless M-Bus | `wmbus.py` | `wmbus.cpp` | CRC, formats A/B and chip reading ported; demodulation remains Python |
 | FAX / SSTV / Hell | `pictures.py` | `pictures.cpp` | FrequencyTrack, tone strength and YCC→RGB ported; image decoders and Hell remain Python |
-| FineMemory | `cascade.py` | `cascade.cpp` | ✓ Synchronous FFT, fine/MIP memory and render ported; threaded mode remains Python |
+| FineMemory | `cascade.py` | `cascade.cpp` | ✓ FFT, fine/MIP memory, render and threaded worker ported |
 | FT8 / FT4 | `ft8.py`, `ft8_crc.py` | `ft8.cpp` | CRC-14, tone encoding and synthesis ported; FFT demodulation remains Python |
 
 ## Building
