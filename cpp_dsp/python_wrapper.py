@@ -29,6 +29,7 @@ _HAVE_AIS = False
 _HAVE_PACKET = False
 _HAVE_ACARS = False
 _HAVE_WSPR = False
+_HAVE_AUDIOFX = False
 
 try:
     import sdr_dsp_poly as _poly_cpp
@@ -75,6 +76,12 @@ except ImportError:
 try:
     import sdr_dsp_wspr as _wspr_cpp
     _HAVE_WSPR = True
+except ImportError:
+    pass
+
+try:
+    import sdr_dsp_audiofx as _audiofx_cpp
+    _HAVE_AUDIOFX = True
 except ImportError:
     pass
 
@@ -444,6 +451,102 @@ if not _HAVE_WSPR:
 
 
 # ============================================================================
+# Audio filters and noise reduction
+# ============================================================================
+if _HAVE_AUDIOFX:
+    class AudioFX:
+        def __init__(self, fs, sharp=True):
+            self._impl = _audiofx_cpp.AudioFX(fs, sharp)
+
+        @property
+        def active(self):
+            return self._impl.active
+
+        def configure(self, notches=(), bass_db=0.0, treble_db=0.0):
+            self._impl.configure(list(notches), bass_db, treble_db)
+
+        def process(self, x):
+            if not self._impl.active:
+                return x
+            return self._impl.process(np.asarray(x, dtype=np.float32))
+
+    class Contour:
+        def __init__(self, fs):
+            self._impl = _audiofx_cpp.Contour(fs)
+
+        @property
+        def enabled(self):
+            return self._impl.enabled
+
+        def configure(self, enabled, freq=1500.0, gain_db=0.0, width_hz=800.0):
+            self._impl.configure(enabled, freq, gain_db, width_hz)
+
+        def process(self, x):
+            if not self._impl.enabled:
+                return x
+            return self._impl.process(np.asarray(x, dtype=np.float32))
+
+    class APF:
+        def __init__(self, fs):
+            self._impl = _audiofx_cpp.APF(fs)
+
+        @property
+        def enabled(self):
+            return self._impl.enabled
+
+        def configure(self, enabled, center=700.0, width_hz=100.0, gain_db=12.0):
+            self._impl.configure(enabled, center, width_hz, gain_db)
+
+        def process(self, x):
+            if not self._impl.enabled:
+                return x
+            return self._impl.process(np.asarray(x, dtype=np.float32))
+
+    class DeepNotch:
+        def __init__(self, fs):
+            self._impl = _audiofx_cpp.DeepNotch(fs)
+
+        @property
+        def enabled(self):
+            return self._impl.enabled
+
+        def configure(self, enabled, freq=1000.0, q=30.0):
+            self._impl.configure(enabled, freq, q)
+
+        def process(self, x):
+            if not self._impl.enabled:
+                return x
+            return self._impl.process(np.asarray(x, dtype=np.float32))
+
+    class NeuralNR:
+        def __init__(self, fs=48000):
+            self._impl = _audiofx_cpp.NeuralNR(int(fs))
+
+        @property
+        def available(self):
+            return True
+
+        @property
+        def enabled(self):
+            return self._impl.enabled
+
+        @enabled.setter
+        def enabled(self, value):
+            self._impl.set_enabled(bool(value))
+
+        def set_enabled(self, on):
+            self._impl.set_enabled(bool(on))
+
+        def process(self, x):
+            if not self._impl.enabled or x is None or len(x) == 0:
+                return x
+            return self._impl.process(np.asarray(x, dtype=np.float32))
+else:
+    from radiolab.dsp.audiofx import AudioFX, Contour, APF, DeepNotch
+    from radiolab.dsp.neural_nr import NeuralNR
+
+
+# ============================================================================
 # Availability info
 # ============================================================================
 def get_status():
@@ -457,19 +560,20 @@ def get_status():
         "packet": _HAVE_PACKET,
         "acars": _HAVE_ACARS,
         "wspr": _HAVE_WSPR,
+        "audiofx": _HAVE_AUDIOFX,
     }
 
 
 def is_fully_accelerated():
     """True if all C++ modules are available."""
     return (_HAVE_POLY and _HAVE_LDPC and _HAVE_TETRA and _HAVE_ADSB
-            and _HAVE_AIS and _HAVE_PACKET and _HAVE_ACARS and _HAVE_WSPR)
+            and _HAVE_AIS and _HAVE_PACKET and _HAVE_ACARS and _HAVE_WSPR and _HAVE_AUDIOFX)
 
 
 def is_cpp_available():
     """Compatibility helper: true when at least one C++ module is loaded."""
     return (_HAVE_POLY or _HAVE_LDPC or _HAVE_TETRA or _HAVE_ADSB
-            or _HAVE_AIS or _HAVE_PACKET or _HAVE_ACARS or _HAVE_WSPR)
+            or _HAVE_AIS or _HAVE_PACKET or _HAVE_ACARS or _HAVE_WSPR or _HAVE_AUDIOFX)
 
 
 if __name__ == "__main__":

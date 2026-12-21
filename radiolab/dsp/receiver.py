@@ -23,7 +23,10 @@ from .tetra_voice import TetraVoiceDecoder
 from .noise import NoiseBlanker, AutoNotch, SpectralNR
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
-from .audiofx import AudioFX, Contour, APF, DeepNotch
+try:
+    from cpp_dsp.python_wrapper import AudioFX, Contour, APF, DeepNotch
+except ImportError:
+    from .audiofx import AudioFX, Contour, APF, DeepNotch
 from .hfdigi import make_decoder, DraftDecoder, DRAFTS
 from .tetra import TetraDecoder
 
