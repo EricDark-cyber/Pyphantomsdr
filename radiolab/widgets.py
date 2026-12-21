@@ -50,7 +50,8 @@ class FreqSpin(QtWidgets.QSpinBox):
         else:
             self.setValue(int(round(self.value() + steps * self.grid)))
 NR_METHODS = [("MMSE-LSA (recommandé)", "lsa"), ("Wiener", "wiener"),
-              ("Soustraction spectrale", "specsub"), ("Adaptatif LMS", "lms")]
+              ("Soustraction spectrale", "specsub")]
+AGC_SPEEDS = [("Rapide (morse)", "fast"), ("Moyenne", "medium"), ("Lente (voix)", "slow")]
 
 
 def waterfall_lut():

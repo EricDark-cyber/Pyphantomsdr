@@ -74,6 +74,18 @@ class Biquad:
         self.a1, self.a2 = a1 / a0, a2 / a0
         self.enabled = True
 
+    def set_notch(self, fs, f0, q):
+        """Vrai coupe-bande : rien ne passe à f0, et la bande retirée (à -3 dB) est large de f0 / q."""
+        if f0 <= 0 or f0 >= 0.49 * fs or q <= 0:
+            self.enabled = False
+            return
+        w0 = 2 * np.pi * f0 / fs
+        alpha = np.sin(w0) / (2 * q)
+        a0 = 1 + alpha
+        self.b0, self.b1, self.b2 = 1 / a0, -2 * np.cos(w0) / a0, 1 / a0
+        self.a1, self.a2 = -2 * np.cos(w0) / a0, (1 - alpha) / a0
+        self.enabled = True
+
     def process(self, x):
         if not self.enabled or len(x) == 0:
             return x
@@ -143,15 +155,19 @@ class APF:
 
 
 class DeepNotch:
-    """Notch IIR très profond destiné à protéger l'AGC.
+    """Coupe-bande étroit et profond, placé juste avant l'AGC.
 
-    Placé juste avant l'AGC, il empêche une porteuse parasite de faire baisser
-    le gain et d'affaiblir le signal utile.
+    Il empêche une porteuse parasite de faire baisser le gain et d'affaiblir le signal utile.
+    Deux vrais coupe-bande à la suite : pour Q = 30 à 1000 Hz, 29 dB retirés à 3 Hz de la fréquence
+    réglée, 11 dB à 10 Hz, 3 dB à 25 Hz, plus rien à 100 Hz.
+
+    (L'ancienne version était un « creux » de 40 dB dont les flancs s'étalaient : pour Q = 30 elle
+    retirait encore 6 dB à 100 Hz de la porteuse, soit 400 Hz de voix entamés.)
     """
 
     def __init__(self, fs):
         self.fs = fs
-        self.bq = Biquad()
+        self.bq, self.bq2 = Biquad(), Biquad()
         self.enabled = False
         self.freq = 1000.0
         self.q = 30.0
@@ -161,10 +177,10 @@ class DeepNotch:
         self.freq = float(freq)
         self.q = float(q)
         if self.enabled and 50 < freq < 0.45 * self.fs:
-            # Notch = peaking avec gain très négatif
-            self.bq.set_peaking(self.fs, self.freq, -40.0, self.q)
+            self.bq.set_notch(self.fs, self.freq, self.q)
+            self.bq2.set_notch(self.fs, self.freq, self.q)
         else:
-            self.bq.enabled = False
+            self.bq.enabled = self.bq2.enabled = False
 
     def process(self, x):
-        return self.bq.process(x) if self.enabled else x
+        return self.bq2.process(self.bq.process(x)) if self.enabled else x

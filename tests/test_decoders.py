@@ -374,10 +374,9 @@ def test_noise_kalman_neural() -> None:
     nb = NoiseBlanker(threshold=4.0, guard=2)
     nb.enabled = True
     out = nb.process(x)
-    assert len(out) == len(x)
+    assert len(x) - len(out) <= nb.hold + nb.SLICE      # la fin du bloc est gardee pour le suivant (voisinage a venir)
     assert nb.blanked > 0
-    # le retard d'anticipation (4*guard) decale la sortie : l'impulsion tombe vers 4008
-    assert np.max(np.abs(out[3990:4020])) < 1.0, np.max(np.abs(out[3990:4020]))
+    assert np.max(np.abs(out)) < 1.0, np.max(np.abs(out))
     nb_off = NoiseBlanker()
     nb_off.enabled = False
     assert np.max(np.abs(nb_off.process(x))) > 10.0  # desactive : l'impulsion passe
@@ -444,15 +443,13 @@ def test_noise_kalman_neural() -> None:
     # --- Receiver : les vrais blocs sont instancies et la chaine complete tourne avec
     r = Receiver(1_000_000)
     assert isinstance(r.nb, NoiseBlanker)
-    assert isinstance(r.anf, LineEnhancer) and isinstance(r.lms, LineEnhancer)
+    assert type(r.anf).__name__ == "AutoNotch"                  # notch automatique : porteuses fixes repérées dans le spectre
     assert isinstance(r.nr, SpectralNR)
-    assert isinstance(r.kalman, KalmanNR) and isinstance(r.neural_nr, NeuralNR)
+    assert not hasattr(r, "kalman") and not hasattr(r, "neural_nr")     # retirés de la chaîne d'écoute : ils dégradaient la voix
     r.set_mode("USB")
     r.set_nb(True)
     r.set_nr(True, method="lsa")
     r.set_anf(True)
-    r.kalman.set_enabled(True)
-    r.neural_nr.set_enabled(True)
     iq = (0.1 * (rng.standard_normal(100_000) + 1j * rng.standard_normal(100_000))).astype(np.complex64)
     audio = r.process(iq)
     assert len(audio) > 0

@@ -112,7 +112,7 @@ class Radio:
         self.rx = Receiver(self.sample_rate)
         if old is not None:                               # on conserve les réglages de l'auditeur
             for k in ("volume", "squelch_db", "nr_method", "nr_enabled", "anf_enabled",
-                      "nr_reduction_db", "agc_enabled", "stereo_enabled", "pocsag_enabled",
+                      "nr_reduction_db", "agc_enabled", "agc_speed", "stereo_enabled", "pocsag_enabled",
                       "raw_output", "notches", "bass_db", "treble_db", "pocsag_messages",
                       "digi_kind", "digi_center", "digi_reverse", "digi_text", "cw_wpm", "cw_threshold_db",
                       "cw_pitch", "am_sync", "anti_fading", "binaural", "filter_window", "filter_order"):
