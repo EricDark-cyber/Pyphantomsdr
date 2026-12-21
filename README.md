@@ -5,7 +5,7 @@ Récepteur SDR logiciel en **Python pur pour Windows**, inspiré de
 de [RadioLab 0.15](https://github.com/EricDark-cyber/RadioLab)** (package `radiolab/` :
 spectre + cascade cliquables, zoom, plan de bandes coloré, scanner, VFO B, TimeShift,
 AM synchrone, anti-bruit NB/NR/ANF, rigctl Hamlib sur 127.0.0.1:4532 pour Gpredict/WSJT-X,
-décodeurs : FT8/FT4, JS8Call, JT65, M17, D-STAR, NAVTEX, METAR, WSPR, PSK31/63, RTTY,
+décodeurs : FT8/FT4, NAVTEX, METAR, WSPR, PSK31/63, RTTY,
 morse, packet AX.25/APRS, SSTV, fax météo, Hellschreiber, ADS-B/ModeS+CPR, AIS, ACARS, HFDL,
 lecture de son propre compteur d'eau (wireless M-Bus),
 POCSAG/DCS, CTCSS, RDS, TETRA, SIGMET, DCF77/Allouis…).
@@ -335,26 +335,41 @@ autour de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
 RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
-FAX météo, SSTV, WSPR, Golay, Hellschreiber, DCF77, ALS162, JS8Call, JT65, M17, D-Star, DMR,
-C4FM, Olivia, Contestia — alimentés sur l'audio démodulé via `radiolab.dsp.hfdigi.make_decoder`,
-avec choix du **centre audio (Hz)** (1500 Hz pour WSPR, 1000 Hz sinon) et du mode de réception
-conseillé (NFM pour APRS/DMR/D-Star/C4FM/AIS/SSTV, AM pour ACARS, USB pour HFDL, CW pour le
-morse). FT8/FT4 restent dans leur panneau dédié avec réglage de l'offset.
+FAX météo, SSTV, WSPR, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
+`radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR,
+1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour ACARS, USB
+pour HFDL, CW pour le morse). FT8/FT4 restent dans leur panneau dédié avec réglage de l'offset.
+Les modes étiquetés **« ébauche »** (voir ci-dessous) y figurent pour mémoire : ils ne décodent rien.
 
 ## Décodeurs audio (panneau « Décodeurs »)
 
-Le combo **Décodeurs** couvre tous les modes audio de `radiolab/dsp/hfdigi.py` (RTTY, PSK, CW,
-packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, JS8, Olivia, Contestia,
-JT65, DMR, D-STAR, C4FM, M17, Golay, DCF77, Allouis, **FLEX**, **Sub-GHz OOK 433/868 MHz**), et
-les **modes d'analyse I/Q** (boutons de mode) vont aux décodeurs I/Q : **TETRA, VDL2, LoRa,
-ADS-B 978 MHz** (`receiver.py`, `IQ_ANALYSIS_MODES`) — résultats dans la fenêtre de décodage.
+Le combo **Décodeurs** couvre les modes audio de `radiolab/dsp/hfdigi.py` : RTTY, PSK, CW,
+packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, DCF77, Allouis. Le bouton
+de mode **TETRA** envoie le flux I/Q au décodeur TETRA (`receiver.py`, `IQ_ANALYSIS_MODES`).
+
+**Ébauches — rien n'est décodé.** JS8Call, Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
+Sub-GHz OOK, Golay, et les boutons de mode VDL2, LoRa et ADS-B 978 MHz sont des modes *prévus* :
+aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
+une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient
+« préambule détecté » dès qu'il y avait du niveau, même sur du bruit.) Liste : `hfdigi.DRAFTS`.
+Règle du projet, vérifiée par `tests/test_decoder_audit.py` : **sur du bruit, un silence ou une
+porteuse, aucun décodeur n'affiche de message** ; un nouveau décodeur n'entre dans les menus
+qu'après avoir lu un signal de référence.
+
+**Protection du son.** Si un décodeur lève une erreur, ou prend durablement plus de 1,5 fois le
+temps réel, lui seul est arrêté ; la ligne d'état dit pourquoi et la réception continue. Il
+suffit de le resélectionner pour le relancer.
+
+**APRS / packet.** Le décodeur travaille en flux (charge constante, quelle que soit la durée
+d'écoute), suit l'horloge de chaque station (±2 %) et compare les deux notes avec trois réglages
+pour s'accommoder d'une note aiguë plus faible ou plus forte que la grave.
 
 En NFM, cochez dans le panneau de droite : **CTCSS** (tonalité sous-audible affichée),
 **DCS** (code numérique, avec correction Golay), **POCSAG** (radiomessagerie 512/1200/2400
 bit/s, messages affichés avec RIC et texte), et **Notch 50 Hz** (filtre coupe-bande anti-
 ronflette appliqué à l'audio, via `decoders/audiofx.py`). La bibliothèque complète
-(`pyphantom/decoders/`) contient aussi ADS-B (1090 MHz, CPR), AIS (162 MHz), ACARS, C4FM,
-DMR, RDS/stéréo FM, FEC (Hamming/RS/Viterbi), EKF, et les blocs de réduction de bruit
+(`pyphantom/decoders/`) contient aussi ADS-B (1090 MHz, CPR), AIS (162 MHz), ACARS,
+RDS/stéréo FM, FEC (Hamming/RS/Viterbi), EKF, et les blocs de réduction de bruit
 branchés dans `decoders/receiver.py` : **NoiseBlanker** (impulsions, avant le filtre étroit),
 **LineEnhancer** NLMS (notch auto des porteuses ou "enhance"), **SpectralNR** (soustraction
 spectrale Wiener / MMSE-LSA, estimation MCRA), **KalmanNR** et **NeuralNR** sur l'audio —

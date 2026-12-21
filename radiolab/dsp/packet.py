@@ -1,7 +1,19 @@
 """Packet AX.25 (APRS 1200 bauds en FM, packet HF 300 bauds en BLU) : AFSK + HDLC complet.
 
-HDLC : drapeau 0x7E, codage NRZI (un 0 change de tonalité), bourrage d'un 0 après cinq 1,
-octets transmis bit de poids faible d'abord, FCS = CRC-16/X.25 (résidu 0xF0B8 sur la trame).
+Le signal : deux notes audio (APRS : 1200 Hz et 2200 Hz), 1200 ou 300 bits par seconde.
+HDLC : drapeau 0x7E, codage NRZI (un 0 change de note, un 1 la garde), bourrage d'un 0 après
+cinq 1, octets transmis bit de poids faible d'abord, FCS = CRC-16/X.25 (résidu 0xF0B8 sur la
+trame).  UNE TRAME N'EST AFFICHÉE QUE SI SON CRC EST JUSTE : du bruit ne passe pas pour un paquet.
+
+Le décodeur travaille EN FLUX : chaque échantillon n'est traité qu'une fois, la charge de calcul
+ne dépend donc pas de la durée d'écoute.
+    1. Deux corrélateurs mesurent, sur la durée d'un bit, la force de chaque note.
+    2. Leur différence change de signe quand la note change : ces passages par zéro tombent aux
+       frontières des bits.  Une boucle d'horloge se recale sur chacun d'eux, si bien que chaque
+       station est lue à son propre rythme, même si elle suit de près une autre station.
+    3. Trois « trancheurs » comparent les deux notes avec des poids différents : selon l'émetteur et
+       le récepteur FM, la note aiguë arrive plus faible ou plus forte que la grave.  Chacun a son
+       horloge et son décodage HDLC ; une trame trouvée par plusieurs n'est affichée qu'une fois.
 """
 import collections
 
@@ -56,11 +68,26 @@ def parse_ax25(frame):
     return "%s>%s%s:%s" % (src, dest, ("," + ",".join(path)) if path else "", info)
 
 
+class _Slicer:
+    """Un trancheur : son poids pour la note aiguë, son horloge, son décodage HDLC."""
+
+    def __init__(self, gain, sps, keep):
+        self.gain, self.sps = float(gain), float(sps)
+        self.d = np.zeros(keep)        # derniers échantillons de la différence des deux notes
+        self.boundary = 0.0            # instant (en échantillons, depuis le début) de la dernière frontière de bit
+        self.level = 1                 # dernière note lue (1 : grave / mark)
+        self.pattern = 0               # les 8 derniers bits (le plus récent en poids fort)
+        self.frame = None              # octets de la trame en cours, ou None hors trame
+        self.acc = self.nacc = 0       # octet en cours d'assemblage
+
+
 class AFSKDecoder:
     """Démodulateur AFSK (Bell 202 ou 300 bauds) + trames HDLC AX.25.
-
     `emit` reçoit chaque trame décodée (une ligne de texte).
     """
+    GAINS = (1.0, 1.9, 0.53)           # poids de la note aiguë pour chaque trancheur (0 dB, +5,6 dB, -5,6 dB)
+    ALPHA = 0.3                        # part de l'écart d'horloge corrigée à chaque changement de note
+    MAX_BYTES = 400                    # une trame plus longue n'existe pas : abandon
 
     def __init__(self, fs, baud=1200.0, f_mark=1200.0, f_space=2200.0, emit=None):
         self.fs = float(fs)
@@ -69,138 +96,121 @@ class AFSKDecoder:
         self.f_space = float(f_space)
         self.emit = emit
         self.sps = self.fs / self.baud
-        self.buf = np.zeros(0, dtype=np.float32)
-        self.phase = 0.0                # position (échantillons) du premier symbole
-        self.synced = False
-        self.bits = []
-        self._parsed = 0                # bits déjà passés au décodage HDLC
-        self._flags = []                # positions des drapeaux trouvés (persistantes)
-        self._pair_idx = 0              # paires de drapeaux déjà traitées
+        if self.sps < 3:
+            raise ValueError("débit audio trop faible pour %d bauds" % self.baud)
+        self.m = max(int(round(self.sps)), 2)             # durée d'un bit, en échantillons : fenêtre des corrélateurs
+        self._keep = self.m + 4
+        self._n = 0                                       # échantillons déjà reçus
+        self._phase = np.zeros(2)                         # phase courante des deux oscillateurs de corrélation
+        self._tail = np.zeros((2, self.m), dtype=np.complex128)     # derniers produits, pour la somme glissante
+        self._slicers = [_Slicer(g, self.sps, self._keep) for g in self.GAINS]
+        self._recent = collections.deque(maxlen=16)       # (trame, instant) : dédoublonnage entre trancheurs
         self.messages = []
         self.frames = 0                 # trames HDLC valides (FCS ok)
         self.history = collections.deque(maxlen=1500)   # niveaux en dB, pour l'affichage
         self.thr_db = None
+        self.synced = False             # une trame vient-elle d'être lue (2 dernières secondes) ?
+        self._last_frame_n = None
 
+    # ---------------------------------------------------------------- démodulation
     def process(self, audio):
         if audio is None or len(audio) == 0:
             return []
-        x = np.asarray(audio, dtype=np.float32).flatten()
+        x = np.asarray(audio, dtype=np.float64).flatten()
         self.history.extend((20 * np.log10(np.abs(x[::4]) + 1e-12)).tolist())
-        self.buf = np.concatenate([self.buf, x])
-        if len(self.buf) > self.fs * 120:
-            drop = int(len(self.buf) - self.fs * 120)
-            self.buf = self.buf[drop:]
-            self._parsed = 0
-        bits = self._demod(self.phase)
-        if not self.synced:
-            ph, run = self._search_phase()
-            if run >= 6:
-                self.phase, self.synced = ph, True
-                bits = self._demod(self.phase)
-                self._parsed = 0
-                self._flags = []
-                self._pair_idx = 0
-        self.bits = bits
-        self._parse()
+        n, m = len(x), self.m
+        k = np.arange(n)
+        power = []
+        for i, f in enumerate((self.f_mark, self.f_space)):
+            w = 2 * np.pi * f / self.fs
+            prod = np.concatenate([self._tail[i], x * np.exp(-1j * (self._phase[i] + w * k))])
+            self._phase[i] = (self._phase[i] + w * n) % (2 * np.pi)
+            c = np.cumsum(prod)
+            power.append(np.abs(c[m:] - c[:-m]))          # force de la note sur le dernier bit, pour chaque échantillon
+            self._tail[i] = prod[-m:]
+        for s in self._slicers:
+            self._slice(s, power[0] - s.gain * power[1])
+        self._n += n
+        self.synced = self._last_frame_n is not None and self._n - self._last_frame_n < 2 * self.fs
         return []
 
-    def _demod(self, phase):
-        """Bits NRZI démodulés à partir de la phase d'horloge donnée (vectorisé)."""
-        n = len(self.buf)
-        m = max(int(np.ceil(self.sps)), 2)
-        if n < m + 8:
-            return []
-        nbits = int((n - m - phase) // self.sps) + 1
-        if nbits <= 0:
-            return []
-        i0 = np.round(phase + self.sps * np.arange(nbits)).astype(np.int64)
-        i0 = np.minimum(i0, n - m)
-        idx = i0[:, None] + np.arange(m)[None, :]
-        seg = self.buf[idx].astype(np.complex64)
-        t = np.arange(m) / self.fs
-        cm = np.abs(seg @ np.exp(-2j * np.pi * self.f_mark * t))
-        cs = np.abs(seg @ np.exp(-2j * np.pi * self.f_space * t))
-        lvl = (cm > cs).astype(np.int8)
-        bits = np.ones(nbits, dtype=np.int8)
-        bits[1:] = (lvl[1:] == lvl[:-1]).astype(np.int8)   # NRZI : 0 = transition
-        return bits.tolist()
-
-    def _flag_run(self, bits):
-        """Plus longue rafale de drapeaux espacés de 8 bits (préambule HDLC)."""
-        b = np.asarray(bits, dtype=np.int8)
-        if len(b) < 8:
-            return 0
-        f = np.asarray(FLAG, dtype=np.int8)
-        match = (np.lib.stride_tricks.sliding_window_view(b, 8) == f).all(axis=1)
-        pos = np.nonzero(match)[0]
-        best = run = 0
-        prev = -10
-        for p in pos:
-            run = run + 1 if p == prev + 8 else 1
-            best = max(best, run)
-            prev = p
-        return best
-
-    def _search_phase(self):
-        best_ph, best_run = self.phase, 0
-        for k in range(24):
-            ph = k * self.sps / 24.0
-            run = self._flag_run(self._demod(ph))
-            if run > best_run:
-                best_ph, best_run = ph, run
-        return best_ph, best_run
-
-    def _parse(self):
-        bits = self.bits
-        n = len(bits)
-        if n < 16:
+    def _slice(self, s, fresh):
+        """Horloge et lecture des bits d'un trancheur sur les nouveaux échantillons `fresh`."""
+        d = np.concatenate([s.d, fresh])
+        base = self._n - len(s.d)                         # instant du premier échantillon de d
+        end = self._n + len(fresh) - 1                    # instant du dernier
+        T, tb = s.sps, s.boundary
+        if tb < base:                                     # première fois, ou silence très long
+            tb = float(base)
+        sign = d > 0
+        idx = np.flatnonzero(sign[1:] != sign[:-1])
+        idx = idx[idx >= len(s.d) - 1]                    # les changements déjà vus ont déjà servi
+        cross = base + idx + d[idx] / (d[idx] - d[idx + 1])           # instants où la note change (interpolés)
+        starts, counts = [], []
+        for c in cross.tolist():
+            nb = int((c - tb) / T + 0.5)                  # bits écoulés depuis la dernière frontière
+            if nb <= 0:
+                continue                                  # changement trop rapproché : du bruit
+            starts.append(tb)
+            counts.append(nb)
+            tb += nb * T + self.ALPHA * (c - (tb + nb * T))           # l'horloge se rapproche du changement observé
+        nb = int((end - tb) / T)                          # bits entiers restants avant la fin du bloc
+        if nb > 0:
+            starts.append(tb)
+            counts.append(nb)
+            tb += nb * T
+        s.boundary = tb
+        s.d = d[-self._keep:]
+        if not counts:
             return
-        b = np.asarray(bits, dtype=np.int8)
-        f = np.asarray(FLAG, dtype=np.int8)
-        k = max(self._parsed - 8, 0)
-        while k <= n - 8:
-            if (b[k:k + 8] == f).all():
-                if not self._flags or self._flags[-1] != k:
-                    self._flags.append(k)
-                k += 8
-            else:
-                k += 1
-        self._parsed = n
-        while self._pair_idx < len(self._flags) - 1:
-            a, c = self._flags[self._pair_idx], self._flags[self._pair_idx + 1]
-            self._pair_idx += 1
-            if c - a <= 8 + 16:
-                continue
-            frame = self._destuff(bits[a + 8:c])
-            if len(frame) < 18 or _crc16_raw(frame) != FCS_RESIDUE:
-                continue
-            text = parse_ax25(bytes(frame[:-2]))
-            if text:
-                self.frames += 1
-                if text not in self.messages[-10:]:
-                    self.messages.append(text)
-                    if self.emit:
-                        self.emit(text + "\n")
+        starts, counts = np.asarray(starts), np.asarray(counts)
+        seg = np.repeat(np.arange(len(counts)), counts)
+        k = np.arange(len(seg)) - np.repeat(np.cumsum(counts) - counts, counts)
+        at = starts[seg] + (k + 0.5) * T                  # milieu de chaque bit
+        levels = (np.interp(at - base, np.arange(len(d)), d) > 0).astype(np.int8)
+        previous = np.concatenate([[s.level], levels[:-1]])
+        s.level = int(levels[-1])
+        self._hdlc(s, (levels == previous).astype(np.int8).tolist(), at)      # NRZI : même note = 1, changement = 0
 
-    @staticmethod
-    def _destuff(bits):
-        """Supprime le bourrage (0 après cinq 1) et assemble les octets, bit faible d'abord."""
-        out, ones = [], 0
-        for b in bits:
-            if ones == 5:
-                if b == 1:
-                    return []           # six 1 : annulation de trame
-                ones = 0
-                continue
-            out.append(b)
-            ones = ones + 1 if b else 0
-        by = bytearray()
-        for i in range(0, len(out) - 7, 8):
-            v = 0
-            for k in range(8):
-                v |= out[i + k] << k
-            by.append(v)
-        return by
+    # ----------------------------------------------------------------------- HDLC
+    def _hdlc(self, s, bits, at):
+        pattern, frame, acc, nacc = s.pattern, s.frame, s.acc, s.nacc
+        for i, bit in enumerate(bits):
+            pattern = (pattern >> 1) | (bit << 7)
+            if pattern == 0x7E:                           # drapeau : fin d'une trame, début de la suivante
+                if frame is not None and nacc == 7 and len(frame) >= 17:
+                    self._frame(bytes(frame), at[i])
+                frame, acc, nacc = bytearray(), 0, 0
+            elif pattern & 0xFE == 0xFE:                  # sept 1 de suite : trame annulée (ou bruit)
+                frame = None
+            elif pattern & 0xFC == 0x7C:                  # un 0 après cinq 1 : bit de bourrage, retiré
+                pass
+            elif frame is not None:
+                acc = (acc >> 1) | (bit << 7)             # octets transmis bit de poids faible d'abord
+                nacc += 1
+                if nacc == 8:
+                    frame.append(acc)
+                    acc = nacc = 0
+                    if len(frame) > self.MAX_BYTES:
+                        frame = None
+        s.pattern, s.frame, s.acc, s.nacc = pattern, frame, acc, nacc
+
+    def _frame(self, frame, when):
+        if _crc16_raw(frame) != FCS_RESIDUE:
+            return
+        text = parse_ax25(frame[:-2])
+        if not text:
+            return
+        span = 0.9 * len(frame) * 8 * self.sps            # la même trame ne peut pas être réémise avant sa propre fin
+        if any(f == frame and abs(when - t) < span for f, t in self._recent):
+            return                                        # déjà trouvée par un autre trancheur
+        self._recent.append((frame, when))
+        self._last_frame_n = when
+        self.frames += 1
+        self.messages.append(text)
+        del self.messages[:-200]
+        if self.emit:
+            self.emit(text + "\n")
 
 
 PacketDecoder = AFSKDecoder             # ancien nom

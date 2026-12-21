@@ -14,6 +14,7 @@ from .dsp_optimized import OptimizedDSP
 """
 import collections
 import threading
+import time
 from .filters import (StreamFIR, PolyDDC, Mixer, LinearResampler, lowpass_taps,
                       bandpass_taps, taps_for_transition, exp_taps)
 from .ekf import EKFFilter
@@ -26,7 +27,7 @@ from .noise import NoiseBlanker, LineEnhancer, SpectralNR
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 from .audiofx import AudioFX, Contour, APF, DeepNotch
-from .hfdigi import make_decoder
+from .hfdigi import make_decoder, DraftDecoder, DRAFTS
 from .tetra import TetraDecoder
 
 # mode : (filtre par défaut bas, haut en Hz ; largeur de transition du filtre)
@@ -38,9 +39,9 @@ MODES = {
     "DSB": (-3000.0, 3000.0, 300.0),   # double bande latérale : les deux côtés de la porteuse
     "RAW": (-5000.0, 5000.0, 500.0),   # I/Q brut : I sur la voie gauche, Q sur la voie droite
     "TETRA": (-12500.0, 12500.0, 0.0), # analyse d'un canal TETRA de 25 kHz (pas de son)
-    "VDL2": (-12500.0, 12500.0, 0.0),  # VDL2 aviation (136,975 MHz), canal 25 kHz, pas de son
-    "LORA": (-62500.0, 62500.0, 0.0),  # LoRa 868/433 MHz, canal 125 kHz, pas de son
-    "ADSB978": (-500000.0, 500000.0, 0.0),  # ADS-B UAT 978 MHz, canal ~1 MHz, pas de son
+    "VDL2": (-12500.0, 12500.0, 0.0),  # ÉBAUCHE (rien n'est décodé) : VDL2 aviation (136,975 MHz), canal 25 kHz
+    "LORA": (-62500.0, 62500.0, 0.0),  # ÉBAUCHE : LoRa 868/433 MHz, canal 125 kHz
+    "ADSB978": (-500000.0, 500000.0, 0.0),  # ÉBAUCHE : ADS-B UAT 978 MHz, canal ~1 MHz
     "NFM": (-6000.0, 6000.0, 1500.0),
     "WFM": (-90000.0, 90000.0, 0.0),
 }
@@ -48,25 +49,6 @@ CW_PITCH = 700.0
 
 # modes "analyse I/Q seule" : le flux complexe apres DDC va au decodeur, pas de son
 IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "ADSB978")
-
-
-def _list_emit(dec, emit):
-    """Adapte un decodeur qui RETOURNE une liste de messages (dicts) en decodeur a
-    callback emit(str), comme ceux de hfdigi._audio_decoder."""
-    import json
-    orig = dec.process
-
-    def process(x):
-        try:
-            r = orig(x)
-        except Exception:
-            return
-        if r:
-            for m in r:
-                emit(json.dumps(m, ensure_ascii=False) if isinstance(m, dict) else str(m))
-
-    dec.process = process
-    return dec
 
 
 class AGC:
@@ -131,6 +113,8 @@ class Receiver:
         self.fade_choice = ""
         self.am_sync = False               # AM synchrone : démodulation par la porteuse reconstituée
         self.digi = None
+        self.digi_error = ""                                   # pourquoi le décodeur a été arrêté (erreur, lenteur)
+        self._digi_cpu = self._digi_span = 0.0
         self.cw_wpm, self.cw_threshold_db = None, None        # None = réglage automatique
         self.digi_text = collections.deque(maxlen=5000)       # caractères décodés, lus par l'interface
         self.nb = NoiseBlanker()
@@ -243,8 +227,38 @@ class Receiver:
         with self.lock:
             self.binaural = bool(enabled)
 
+    DIGI_BUDGET = 1.5          # un décodeur qui prend durablement plus de 1,5 fois le temps réel est arrêté
+    DIGI_WINDOW_S = 10.0       # durée de signal sur laquelle cette charge est mesurée
+
+    def _feed_digi(self, x, fs):
+        """Donne un bloc au décodeur en protégeant le son : une erreur ou une lenteur du décodeur l'arrête,
+        lui seul, avec un message ; la réception continue.  (Le mode TETRA garde son appel direct.)"""
+        d = self.digi
+        if d is None:
+            return
+        t = time.perf_counter()
+        try:
+            d.process(x)
+        except Exception as e:
+            self._stop_digi("erreur interne (%s : %s)" % (type(e).__name__, e))
+            return
+        self._digi_cpu += time.perf_counter() - t
+        self._digi_span += len(x) / fs
+        if self._digi_span >= self.DIGI_WINDOW_S:
+            if self._digi_cpu > self.DIGI_BUDGET * self._digi_span:
+                self._stop_digi("trop lent pour cet ordinateur (%.0f %% du temps réel)" % (100 * self._digi_cpu / self._digi_span))
+            self._digi_cpu = self._digi_span = 0.0
+
+    def _stop_digi(self, why):
+        name = self.mode if self.mode in IQ_ANALYSIS_MODES else self.digi_kind
+        self.digi = None
+        self.digi_error = "Décodeur %s arrêté : %s. Le son continue ; resélectionner le décodeur pour le relancer." % (name, why)
+        self.digi_text.append("\n[%s]\n" % self.digi_error)
+
     def _make_digi(self):
         self.digi = None
+        self.digi_error = ""
+        self._digi_cpu = self._digi_span = 0.0
         wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS") else ("USB", "LSB", "CW")
         if self.digi_kind == "ACARS":                         # ACARS : en modulation d'amplitude
             wanted = ("AM",)
@@ -259,16 +273,14 @@ class Receiver:
                     self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
                 else:
                     self.digi = TetraDecoder(self.fs1, self.digi_text.append)
-            else:
-                import importlib
-                cls = {"VDL2": ("vdl2", "VDL2Decoder"), "LORA": ("lora_decoder", "LoRaDecoder"),
-                       "ADSB978": ("adsb978", "ADSB978Decoder")}[self.mode]
-                dec_cls = getattr(importlib.import_module("." + cls[0], __package__), cls[1])
-                self.digi = _list_emit(dec_cls(self.fs1), self.digi_text.append)
+            else:                                             # VDL2, LoRa, ADS-B 978 : ébauches, rien n'est décodé
+                self.digi = DraftDecoder(self.mode, self.digi_text.append)
+        elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
+            self.digi = DraftDecoder(self.digi_kind, self.digi_text.append)
         elif self.digi_kind and self.mode in wanted:
             # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse
             mark_high = (self.mode != "LSB") != self.digi_reverse
-            fs = self.fs1 if self.digi_kind in ("AIS", "SUBGHZ") else self.fs2   # AIS/SUBGHZ : avant réduction de débit
+            fs = self.fs1 if self.digi_kind == "AIS" else self.fs2     # AIS : avant réduction de débit
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),
                                      self.digi_text.append, mark_high)
             if self.digi is not None and self.digi_kind == "CW":
@@ -438,7 +450,10 @@ class Receiver:
             m = self.mode
             if m in IQ_ANALYSIS_MODES:                       # analyse I/Q seule : pas de son
                 self._measure(z)
-                self.digi.process(z)
+                if m == "TETRA":
+                    self.digi.process(z)
+                else:
+                    self._feed_digi(z, self.fs1)
                 return self.resampler.process(np.zeros(len(z), dtype=np.float32))
             if m != "WFM":
                 z = self.nb.process(z)
@@ -453,7 +468,7 @@ class Receiver:
                 if m == "WFM":
                     return self._wfm_audio(a)
                 if self.digi is not None and self.digi_kind == "AIS":       # trop rapide pour le débit audio
-                    self.digi.process(a)
+                    self._feed_digi(a, self.fs1)
                 a = self.post.process(a)
                 self.tones.process(a)
                 self.ctcss_hz = self.tones.tone
@@ -462,7 +477,7 @@ class Receiver:
                 if self.pocsag_enabled:
                     self.pocsag.process(a)
                 if self.digi is not None and self.digi_kind != "AIS":       # APRS / packet 1200 bauds
-                    self.digi.process(a)
+                    self._feed_digi(a, self.fs2)
                 if self.raw_output:
                     return self.resampler.process(np.clip(a * self.volume, -1.0, 1.0).astype(np.float32))
                 a = self.deemph.process(a)
@@ -479,11 +494,11 @@ class Receiver:
                         self.dc += 0.1 * (float(env.mean()) - self.dc)
                     a = (env - self.dc).astype(np.float32)
                     if self.digi is not None:                # ACARS
-                        self.digi.process(a)
+                        self._feed_digi(a, self.fs2)
                 else:                                        # BLU / CW : la partie réelle suffit,
                     a = (z.real * 2.0).astype(np.float32)    # le filtre a déjà supprimé l'autre bande
                     if self.digi is not None:
-                        self.digi.process(a)
+                        self._feed_digi(a, self.fs2)
                     if self.binaural:                        # partie réelle à gauche, partie imaginaire à droite
                         return self._raw_audio(z * 2.0)
             a = self.anf.process(a)

@@ -128,3 +128,30 @@ def test_hell():
     cols = black[:42].mean(axis=0)
     assert (cols > 0.9).sum() >= 4 * 5 - 2 and (cols < 0.05).sum() >= 16 * 2 - 4      # colonnes pleines (blocs) et vides (espaces)
     assert tape[:, 300:].min() == 255 and "colonnes" in d.status()                     # le reste de la bande est blanc
+
+
+def test_als162_silent_without_signal_then_decodes():
+    """Bruit, porteuse nue ou silence : aucun bit affiché, aucune erreur (autrefois : ValueError sur du bruit).
+    Puis le signal arrive : il est reconnu en moins de 30 s et lu normalement ; quand il repart, plus rien."""
+    m1 = ts.encode_minute(59, 23, 31, 4, 12, 2026)
+    m2 = ts.encode_minute(0, 0, 1, 5, 1, 2027)
+    stream = [0, 1] + seconds_stream([m1, m1, m2], 52) + [0, 1, 0]           # débuts de minute 9 s, 69 s et 129 s après le début
+    quiet = int(40 * FS)
+    carrier = 0.3 * np.cos(2 * np.pi * TONE * np.arange(quiet) / FS)
+    for name, lead in (("bruit", noise(quiet, 0.2, 1)), ("porteuse", carrier + noise(quiet, 0.002, 2)), ("silence", np.zeros(quiet))):
+        d, out = run("ALS162", lead)
+        assert out == "" and not d.locked and not d.started and "pas de signal" in d.status(), (name, out)
+    signal = 0.3 * als162_audio(stream) + noise(int(len(stream) * FS), 0.03, 3)
+    out = []
+    d = make_decoder("ALS162", FS, TONE, out.append)
+    x = np.concatenate([noise(quiet, 0.2, 1), signal, noise(quiet, 0.2, 4)])
+    locked_at = None
+    for i in range(0, len(x), 4096):
+        d.process(x[i:i + 4096])
+        if d.locked and locked_at is None:
+            locked_at = i / FS - 40.0
+    out = "".join(out)
+    assert locked_at is not None and 4.0 < locked_at < 30.0, locked_at       # 9 s de trop pour le premier début de minute
+    assert "vendredi 01/01/2027 00:00 (heure d'hiver)" in out and d.minutes == 1, out
+    assert not d.locked and not d.started                    # le signal est reparti : le décodeur se tait de nouveau
+    assert out[out.index("00:00"):] == "00:00 (heure d'hiver)\n010", out      # les 3 dernières secondes du signal, puis plus rien

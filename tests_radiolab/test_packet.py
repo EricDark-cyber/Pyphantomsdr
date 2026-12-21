@@ -126,6 +126,95 @@ def test_packet_silent_on_noise():
         assert "".join(rx.digi_text) == ""
 
 
+# ---------------------------------------------------------------- décodeur en flux
+AUDIO_FS = 12500.0                                           # débit audio que le récepteur donne aux décodeurs
+
+
+def beacon(i, baud=1200, rate=1.0):
+    frame = ax25_frame("F4ABC-%d" % (i % 15), "APRS", ["WIDE1-1"], "!4925.00N/00105.00E-balise %d" % i)
+    return np.asarray(afsk_audio([frame], baud * rate, 1200.0, 2200.0, fs=AUDIO_FS))
+
+
+def decode_audio(x, block=1250, baud=1200.0):
+    from radiolab.dsp.packet import AFSKDecoder
+    out = []
+    d = AFSKDecoder(AUDIO_FS, baud, 1200.0, 2200.0, out.append)
+    for k in range(0, len(x), block):
+        d.process(x[k:k + block].astype(np.float32))
+    return [o.strip() for o in out], d
+
+
+def numbers(lines):
+    return [int(line.rsplit(" ", 1)[-1]) for line in lines]
+
+
+def test_packet_stream_many_stations_constant_cost():
+    """Deux minutes et demie d'écoute, une station toutes les 4 s, chacune avec sa propre horloge :
+    tout est lu, et l'état du décodeur ne grossit pas (l'ancien décodeur redémodulait tout son tampon)."""
+    r = np.random.default_rng(2)
+    total = int(AUDIO_FS * 150)
+    x = 0.01 * r.standard_normal(total)
+    at, i = int(AUDIO_FS), 0
+    while at + int(AUDIO_FS * 1.5) < total:
+        p = 0.3 * beacon(i, rate=float(r.uniform(0.985, 1.015)))             # rythme à 1,5 % près
+        start = at + int(r.integers(0, 10))                                   # phase d'horloge quelconque
+        x[start:start + len(p)] += p
+        at += int(AUDIO_FS * 4) + 3
+        i += 1
+    lines, d = decode_audio(x)
+    assert numbers(lines) == list(range(i)) and d.frames == i >= 36
+    assert all(len(s.d) == d._keep and (s.frame is None or len(s.frame) <= d.MAX_BYTES + 1) for s in d._slicers)
+    assert d._tail.shape == (2, d.m) and len(d._recent) <= 16 and len(d.messages) == i
+
+
+def test_packet_clock_and_tone_balance():
+    """Horloge de l'émetteur décalée de 2 % ; note aiguë affaiblie ou renforcée de 6 dB (selon l'émetteur et le récepteur FM)."""
+    r = np.random.default_rng(3)
+    for k, rate in enumerate((0.98, 0.99, 1.01, 1.02)):
+        x = np.concatenate([np.zeros(3000), 0.3 * beacon(k, rate=rate), np.zeros(3000)]) + 0.005 * r.standard_normal(6000 + len(beacon(k, rate=rate)))
+        assert numbers(decode_audio(x)[0]) == [k], rate
+    for k, tilt_db in enumerate((-6.0, 6.0)):
+        a = beacon(k)
+        spec, f = np.fft.rfft(a), np.fft.rfftfreq(len(a), 1 / AUDIO_FS)
+        a = np.fft.irfft(spec * 10 ** (tilt_db / 20 * np.clip((f - 1200.0) / 1000.0, -0.5, 1.5)), len(a))
+        x = np.concatenate([np.zeros(3000), 0.3 * a, np.zeros(3000)])
+        x = x + 0.03 * r.standard_normal(len(x))
+        assert numbers(decode_audio(x)[0]) == [k], tilt_db    # lu une seule fois, bien que trois trancheurs travaillent
+
+
+def test_packet_block_size_repeats_and_300_bauds():
+    r = np.random.default_rng(4)
+    same = 0.3 * beacon(7)
+    x = np.concatenate([np.zeros(2000), same, np.zeros(900), 0.2 * beacon(8, rate=1.01), np.zeros(6000), same, np.zeros(2000)])
+    x = x + 0.005 * r.standard_normal(len(x))
+    for block in (1, 97, 1250, len(x)):                      # même résultat quelle que soit la taille des blocs
+        if block == 1 and len(x) > 60000:
+            continue
+        assert numbers(decode_audio(x, block)[0]) == [7, 8, 7], block       # une balise répétée est affichée à chaque réception
+    frame = ax25_frame("F4ABC-1", "APRS", [], ">HF 300 bauds 9")
+    hf = np.asarray(afsk_audio([frame], 300 * 1.01, 1200.0, 2200.0, fs=AUDIO_FS))
+    lines, d = decode_audio(np.concatenate([np.zeros(3000), 0.3 * hf, np.zeros(3000)]), baud=300.0)
+    assert lines == ["F4ABC-1>APRS:>HF 300 bauds 9"] and d.synced
+    from radiolab.dsp.packet import AFSKDecoder
+    with pytest.raises(ValueError):
+        AFSKDecoder(3000.0, 1200.0)                          # moins de 3 échantillons par bit
+
+
+def test_packet_rejects_damaged_and_endless_frames():
+    """Un seul bit faux : le CRC écarte la trame.  Un flot de bits sans drapeau de fin : abandon, pas d'accumulation."""
+    from radiolab.dsp.packet import AFSKDecoder
+    frame = bytearray(ax25_frame("F4ABC-2", "APRS", [], ">intact"))
+    good = np.asarray(afsk_audio([bytes(frame)], 1200, 1200.0, 2200.0, fs=AUDIO_FS))
+    frame[20] ^= 0x04
+    bad = np.asarray(afsk_audio([bytes(frame)], 1200, 1200.0, 2200.0, fs=AUDIO_FS))
+    lines, d = decode_audio(np.concatenate([np.zeros(2000), 0.3 * bad, np.zeros(2000), 0.3 * good, np.zeros(2000)]))
+    assert lines == ["F4ABC-2>APRS:>intact"] and d.frames == 1
+    d = AFSKDecoder(AUDIO_FS, 1200.0, 1200.0, 2200.0, None)
+    s = d._slicers[0]
+    d._hdlc(s, [0, 1, 1, 1, 1, 1, 1, 0] + [1, 0] * 4000, np.zeros(8008))    # un drapeau, puis 1000 octets sans fin
+    assert s.frame is None
+
+
 def level_at(audio, f, fs=48000, skip=0.4):
     a = audio[int(skip * fs):]
     w = np.hanning(len(a))

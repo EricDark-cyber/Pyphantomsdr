@@ -1,3 +1,6 @@
+# ÉBAUCHE NON BRANCHÉE : ce module ne lit aucune trame réelle et peut produire du texte sans signification.
+# Il n'est proposé nulle part dans l'interface (voir radiolab/dsp/hfdigi.py, DRAFTS) ; à réécrire avant usage,
+# puis à vérifier sur un signal de référence.
 from .fec_advanced import ViterbiDecoder, BerlekampMassey, TurboDecoder
 from .fec import ReedSolomon63
 """Décodeur JT65 complet avec Reed-Solomon.

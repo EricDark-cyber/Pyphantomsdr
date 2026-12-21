@@ -10,6 +10,7 @@ pg.setConfigOptions(antialias=False, useOpenGL=True)
 
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
 from .dsp.receiver import IQ_ANALYSIS_MODES
+from .dsp.hfdigi import DRAFTS
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
@@ -290,6 +291,8 @@ class MainWindow(QtWidgets.QMainWindow):
             b = QtWidgets.QPushButton(mode)
             b.setObjectName("modeButton")
             b.setCheckable(True)
+            if mode in DRAFTS:                                # VDL2, LORA, ADSB978 : rien n'est encore décodé
+                b.setToolTip("%s : ébauche, ce mode n'est pas encore décodé (pas de son, rien ne s'affichera)." % DRAFTS[mode])
             b.clicked.connect(lambda _=False, m=mode: self.on_mode(m))
             group.addButton(b)
             self.mode_buttons[mode] = b
@@ -1141,10 +1144,20 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
-                           ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"), ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"), ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("Olivia (ébauche, non vérifiée)", "OLIVIA"), ("Contestia (ébauche, non vérifiée)", "CONTESTIA"), ("JT65 (ébauche, non vérifiée)", "JT65"), ("DMR (numérique)", "DMR"), ("D-STAR (numérique)", "DSTAR"), ("C4FM (Yaesu)", "C4FM"), ("M17 (libre)", "M17"), ("Golay (24,12)", "GOLAY"),
-                           ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
-                           ("FLEX (pagers US, ~1600 bauds)", "FLEX"),
-                           ("Sub-GHz OOK 433/868 MHz (télécommandes, en AM)", "SUBGHZ")):
+                           ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"), ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"), ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
+                           # Ébauches : ces modes ne sont pas encore décodés (voir radiolab/dsp/hfdigi.py, DRAFTS).
+                           # Ils restent visibles pour mémoire, mais n'affichent rien d'inventé.
+                           ("JS8Call (ébauche : ne décode pas encore)", "JS8"),
+                           ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"),
+                           ("Contestia (ébauche : ne décode pas encore)", "CONTESTIA"),
+                           ("JT65 (ébauche : ne décode pas encore)", "JT65"),
+                           ("M17 (ébauche : ne décode pas encore)", "M17"),
+                           ("D-STAR (ébauche : ne décode pas encore)", "DSTAR"),
+                           ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
+                           ("DMR (ébauche : ne décode pas encore)", "DMR"),
+                           ("FLEX, pagers (ébauche : ne décode pas encore)", "FLEX"),
+                           ("Sub-GHz OOK 433/868 MHz (ébauche : ne décode pas encore)", "SUBGHZ"),
+                           ("Golay 24,12 (ébauche : un code correcteur, pas un mode radio)", "GOLAY")):
             self.digi_kind.addItem(label, key)
         self.digi_kind.currentIndexChanged.connect(self.on_decoders)
         self.digi_kind.currentIndexChanged.connect(self._on_digi_kind_changed)
@@ -2717,6 +2730,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.digi_status.setText("Trames valides : %d" % d.frames)
             else:
                 self.digi_status.setText("Qualité %.0f %%" % (100 * d.q))
+        elif getattr(rx, "digi_error", ""):                   # décodeur arrêté (erreur interne ou trop lent) : le dire
+            self.digi_status.setText(rx.digi_error)
         else:
             self.digi_status.setText("" if rx.digi_kind is None else
                                      ("Passer en NFM" if rx.digi_kind == "APRS1200" else "Passer en USB, LSB ou CW"))

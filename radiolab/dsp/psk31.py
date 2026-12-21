@@ -1,3 +1,6 @@
+# ÉBAUCHE NON BRANCHÉE : ce module ne lit aucune trame réelle et peut produire du texte sans signification.
+# Il n'est proposé nulle part dans l'interface (voir radiolab/dsp/hfdigi.py, DRAFTS) ; à réécrire avant usage,
+# puis à vérifier sur un signal de référence.
 """Décodeur PSK31 avec synchronisation fine.
 
 PSK31 : Phase Shift Keying à 31.25 bauds.
