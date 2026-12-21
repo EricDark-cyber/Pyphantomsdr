@@ -24,12 +24,26 @@ PYBIND11_MODULE(sdr_dsp_cascade, m) {
     m.doc() = "FineMemory synchronous fine spectrum memory";
 
     py::class_<FineMemory>(m, "FineMemory")
-        .def(py::init<int>(), py::arg("rows"))
+        .def(py::init<int, bool>(), py::arg("rows"), py::arg("threaded") = false)
         .def("push", [](FineMemory& self,
                         py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq,
                         double fs, double center_hz, const std::string& window) {
             return self.push(to_complex_vector(iq), fs, center_hz, window);
         }, py::arg("iq"), py::arg("fs"), py::arg("center_hz"), py::arg("window") = "Blackman-Harris")
+        .def("compute_now", [](FineMemory& self, int64_t seq,
+                               py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> iq,
+                               double fs, double center_hz, const std::string& window) {
+            self.compute_now(seq, to_complex_vector(iq), fs, center_hz, window);
+        })
+        .def("set_compute_callback", [](FineMemory& self, py::function callback) {
+            self.set_compute_callback(
+                [callback](int64_t seq, const std::vector<std::complex<float>>& iq, double fs, double center_hz,
+                           const std::string& window) {
+                    py::gil_scoped_acquire gil;
+                    py::array_t<std::complex<float>> array(iq.size(), iq.data());
+                    callback(seq, array, fs, center_hz, window);
+                });
+        })
         .def("state", &FineMemory::state)
         .def("bin_hz", &FineMemory::bin_hz)
         .def("megabytes", &FineMemory::megabytes)
@@ -39,9 +53,16 @@ PYBIND11_MODULE(sdr_dsp_cascade, m) {
             if (!line) return py::none();
             return py::array_t<float>(line->size(), line->data());
         })
-        .def("wait", &FineMemory::wait)
+        .def("wait", [](FineMemory& self, double timeout_s) {
+            py::gil_scoped_release release;
+            self.wait(timeout_s);
+        }, py::arg("timeout_s") = 5.0)
+        .def("waiting", &FineMemory::waiting)
         .def("clear", &FineMemory::clear)
-        .def("close", &FineMemory::close)
+        .def("close", [](FineMemory& self) {
+            py::gil_scoped_release release;
+            self.close();
+        })
         .def_property_readonly("n", &FineMemory::n)
         .def_property_readonly("dropped", &FineMemory::dropped)
         .def_property_readonly("last_ms", &FineMemory::last_ms)

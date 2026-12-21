@@ -2721,12 +2721,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.audio_marker.setVisible(d is not None)
         if d is not None:
             self.audio_marker.setValue(rx.digi_audio_center())
-            levels = np.array(d.history, dtype=np.float32)
+            history = getattr(d, "history", None)
+            levels = np.array(history if history is not None else [], dtype=np.float32)
             if len(levels) > 10:
                 self.level_curve.setData(np.arange(len(levels)), levels)
                 top = float(np.percentile(levels, 99)) + 6
                 self.level_plot.setYRange(top - 50, top, padding=0)
-                self.level_plot.setXRange(0, d.history.maxlen, padding=0)
+                self.level_plot.setXRange(0, getattr(history, "maxlen", 1500), padding=0)
             thr_db = getattr(d, "thr_db", None)
             self.level_thr.setVisible(thr_db is not None)
             if thr_db is not None:

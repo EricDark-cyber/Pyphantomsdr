@@ -187,7 +187,7 @@ def test_unexpected_error_does_not_stall(monkeypatch):
     f1, f2 = some_frame(rng), some_frame(rng)
     sig = np.concatenate([burst(f1, "T1"), burst(f2, "T1")])
     got = []
-    d = w.WMBusDecoder(FS, w.F_TC, EVERYONE, got.append)
+    d = w.PyWMBusDecoder(FS, w.F_TC, EVERYONE, got.append)
     original, calls = d._demodulate, []
 
     def flaky(x, i0, i1):
@@ -224,10 +224,10 @@ def test_other_meters_stop_at_header(monkeypatch):
     sig = np.concatenate([burst(some_frame(rng, 60), m, snr_db=25, rng=rng) for m in ("T1", "C1A", "C1B", "T1")])
     asked, seen = [], []
     for name in ("_read_t1", "_read_c1"):
-        original = getattr(w.WMBusDecoder, name)
-        monkeypatch.setattr(w.WMBusDecoder, name, staticmethod(lambda chips, start, n, f=original: asked.append(n) or f(chips, start, n)))
+        original = getattr(w.PyWMBusDecoder, name)
+        monkeypatch.setattr(w.PyWMBusDecoder, name, staticmethod(lambda chips, start, n, f=original: asked.append(n) or f(chips, start, n)))
     emitted = []
-    d = w.WMBusDecoder(FS, w.F_TC, lambda header: seen.append(len(header)) or False, emitted.append)
+    d = w.PyWMBusDecoder(FS, w.F_TC, lambda header: seen.append(len(header)) or False, emitted.append)
     d.process(sig)
     d.flush()
     assert d.others == 4 and d.count == 0 and d.damaged == 0
@@ -369,10 +369,11 @@ def test_finder_other_kinds():
 
 def test_finder_reads_headers_only(monkeypatch):
     """Pendant la recherche : 12 octets au plus par salve, sauf LA trame de l'émetteur qui se détache."""
+    monkeypatch.setattr(meters, "WMBusDecoder", w.PyWMBusDecoder)
     asked = []
     for name in ("_read_t1", "_read_c1"):
-        original = getattr(w.WMBusDecoder, name)
-        monkeypatch.setattr(w.WMBusDecoder, name, staticmethod(lambda chips, start, n, f=original: asked.append(n) or f(chips, start, n)))
+        original = getattr(w.PyWMBusDecoder, name)
+        monkeypatch.setattr(w.PyWMBusDecoder, name, staticmethod(lambda chips, start, n, f=original: asked.append(n) or f(chips, start, n)))
     f = search(scene((0.25, 0.06, 0.12, 0.10)))              # personne ne se détache : en-têtes seulement
     assert f.found is None and f.heard == 16 and max(asked) <= 12
     asked.clear()

@@ -259,7 +259,7 @@ def _corr_segments(windows):
     return c.reshape(len(windows), SEGMENTS, SEG_LEN).sum(axis=2)
 
 
-class HFDLDecoder:
+class PyHFDLDecoder:
     def __init__(self, fs, emit=None, threaded=None):
         self.fs = float(fs)
         self.emit = emit
@@ -982,3 +982,135 @@ if _hfdl_cpp is not None:
 
     def interleaver(mode):
         return _hfdl_cpp.interleaver(mode.index if hasattr(mode, "index") else int(mode))
+
+
+try:
+    import sdr_dsp_hfdl_decoder as _hfdl_decoder_cpp
+except ImportError:
+    _hfdl_decoder_cpp = None
+
+
+if _hfdl_decoder_cpp is None:
+    class HFDLDecoder(PyHFDLDecoder):
+        pass
+else:
+    class HFDLDecoder:
+        def __init__(self, fs, emit=None, threaded=None):
+            self.fs = float(fs)
+            self.emit = emit
+            self.threaded = (emit is not None) if threaded is None else bool(threaded)
+            self._impl = _hfdl_decoder_cpp.HFDLDemodulator(self.fs, self._on_pdu)
+            self.messages = collections.deque(maxlen=300)
+            self.history = collections.deque(maxlen=400)
+            self.aircraft = {}
+            self.positions = {}
+            self.ground = {}
+            self.count = 0
+            self.last = None
+            self.samples = 0
+            self._jobs = queue.Queue()
+            self._thread = None
+
+        @property
+        def bursts(self):
+            return self._impl.bursts
+
+        @property
+        def good(self):
+            return self._impl.good
+
+        @property
+        def ok(self):
+            return self._impl.ok
+
+        def _on_pdu(self, info):
+            try:
+                messages = parse_pdu(info["data"], self.aircraft)
+            except Exception:
+                return False
+            self.last = {"rate": info["rate"], "slot": "simple" if info["simple"] else "double",
+                         "snr": info["snr"], "offset": info["offset"], "mode": info["mode"],
+                         "taps": info["taps"], "signs": info["signs"], "start": info["start"], "ok": False}
+            if not messages:
+                return False
+            self.last["ok"] = True
+            for message in messages:
+                message.update(rate=info["rate"], snr=round(float(info["snr"]), 1),
+                               offset=round(float(info["offset"]), 1), time=info["start"])
+                self.count += 1
+                self.messages.append(message)
+                self._locate(message)
+                if self.emit is not None:
+                    self.emit(message)
+            return True
+
+        def _locate(self, message):
+            return PyHFDLDecoder._locate(self, message)
+
+        def _ensure_thread(self):
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._worker, name="hfdl", daemon=True)
+                self._thread.start()
+
+        def _worker(self):
+            while True:
+                try:
+                    item = self._jobs.get(timeout=30.0)
+                except queue.Empty:
+                    return
+                try:
+                    if item is None:
+                        self._impl.flush()
+                    else:
+                        self._impl.process(item)
+                except Exception:
+                    pass
+                finally:
+                    self._jobs.task_done()
+
+        def process(self, audio):
+            if audio is None or len(audio) == 0 or not self.ok:
+                return
+            values = np.asarray(audio, dtype=np.float32).ravel()
+            self.samples += len(values)
+            self.history.append(20 * np.log10(float(np.sqrt(np.mean(values.astype(np.float64) ** 2))) + 1e-9))
+            if self.threaded:
+                self._jobs.put(values.copy())
+                self._ensure_thread()
+            else:
+                self._impl.process(values)
+
+        def feed(self, audio):
+            self.process(audio)
+
+        def start(self):
+            if self.threaded:
+                self._ensure_thread()
+
+        def wait(self):
+            if self.threaded and self._thread is not None and self._thread.is_alive():
+                self._jobs.join()
+
+        def flush(self):
+            if self.samples:
+                if self.threaded:
+                    self._jobs.put(None)
+                    self._ensure_thread()
+                else:
+                    self._impl.flush()
+            self.wait()
+            return list(self.messages)
+
+        def on_timer(self):
+            pass
+
+        def status(self):
+            if not self.ok:
+                return "HFDL : débit audio trop faible (il faut au moins 5,5 kHz)"
+            if not self.bursts:
+                return "HFDL : écoute, aucune salve reçue pour l'instant"
+            text = "HFDL : %d salve(s), %d au contrôle juste, %d message(s)" % (self.bursts, self.good, self.count)
+            if self.last:
+                text += " | dernière : %d bit/s, %+.0f dB, décalage %+.1f Hz" % (
+                    self.last["rate"], self.last["snr"], self.last["offset"])
+            return text

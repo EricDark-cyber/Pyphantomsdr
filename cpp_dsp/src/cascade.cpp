@@ -132,12 +132,20 @@ int memory_bins(double fs) {
     return 1 << bits;
 }
 
-FineMemory::FineMemory(int rows) : rows_(rows), seq_of_(rows, -1), center_(rows, 0.0), fs_(rows, 0.0) {
+FineMemory::FineMemory(int rows, bool threaded)
+    : rows_(rows), seq_of_(rows, -1), center_(rows, 0.0), fs_(rows, 0.0), threaded_(threaded) {
     if (rows <= 0) throw std::invalid_argument("FineMemory rows must be positive");
+    if (threaded_) worker_ = std::thread(&FineMemory::worker_loop, this);
+}
+
+FineMemory::~FineMemory() {
+    close();
+    if (worker_.joinable()) worker_.join();
 }
 
 int64_t FineMemory::push(const std::vector<std::complex<float>>& iq, double fs, double center_hz,
                          const std::string& window) {
+    std::unique_lock<std::mutex> lock(mutex_);
     int64_t seq = next_seq_++;
     int n = memory_bins(fs);
     if (n != n_) {
@@ -145,15 +153,35 @@ int64_t FineMemory::push(const std::vector<std::complex<float>>& iq, double fs, 
         data_.assign(static_cast<size_t>(rows_) * n, 0);
         mip_.assign(static_cast<size_t>(rows_) * (n / MIP), 0);
         seq_of_.assign(rows_, -1);
+        waiting_.clear();
     }
     seq_of_[seq % rows_] = -1;
     if (static_cast<int>(iq.size()) < n || closed_) return seq;
+    if (threaded_) {
+        waiting_.insert(seq);
+        while (jobs_.size() >= 2) {
+            int64_t old = jobs_.front().seq;
+            jobs_.pop();
+            waiting_.erase(old);
+            ++dropped_;
+        }
+        jobs_.push(Job{seq, iq, fs, center_hz, window});
+        cv_.notify_one();
+        return seq;
+    }
+    lock.unlock();
     try {
         compute(seq, iq, fs, center_hz, window);
     } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> error_lock(mutex_);
         error_ = e.what();
     }
     return seq;
+}
+
+void FineMemory::compute_now(int64_t seq, const std::vector<std::complex<float>>& iq, double fs, double center_hz,
+                             const std::string& window) {
+    compute(seq, iq, fs, center_hz, window);
 }
 
 void FineMemory::compute(int64_t seq, const std::vector<std::complex<float>>& iq, double fs, double center_hz,
@@ -178,44 +206,132 @@ void FineMemory::compute(int64_t seq, const std::vector<std::complex<float>>& iq
         coarse_power[i] = sum / MIP;
     }
     auto coarse = quantize(coarse_power);
-    int slot = static_cast<int>(seq % rows_);
-    std::copy(fine.begin(), fine.end(), data_.begin() + static_cast<size_t>(slot) * n);
-    std::copy(coarse.begin(), coarse.end(), mip_.begin() + static_cast<size_t>(slot) * (n / MIP));
-    center_[slot] = center_hz;
-    fs_[slot] = fs;
-    seq_of_[slot] = seq;
-    last_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (n != n_ || next_seq_ - seq > rows_) return;
+        int slot = static_cast<int>(seq % rows_);
+        std::copy(fine.begin(), fine.end(), data_.begin() + static_cast<size_t>(slot) * n);
+        std::copy(coarse.begin(), coarse.end(), mip_.begin() + static_cast<size_t>(slot) * (n / MIP));
+        center_[slot] = center_hz;
+        fs_[slot] = fs;
+        seq_of_[slot] = seq;
+        last_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    }
+    cv_.notify_all();
+}
+
+void FineMemory::worker_loop() {
+    while (true) {
+        Job job;
+        std::function<void(int64_t, const std::vector<std::complex<float>>&, double, double,
+                           const std::string&)> callback;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+            if (stop_) return;
+            job = jobs_.front();
+            jobs_.pop();
+            callback = compute_callback_;
+        }
+        try {
+            if (callback) {
+                callback(job.seq, job.iq, job.fs, job.center_hz, job.window);
+            } else {
+                compute(job.seq, job.iq, job.fs, job.center_hz, job.window);
+            }
+        } catch (const std::exception& e) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            error_ = e.what();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            waiting_.erase(job.seq);
+        }
+        cv_.notify_all();
+    }
 }
 
 std::string FineMemory::state(int64_t seq) const {
     if (seq < 0) return "gone";
+    std::lock_guard<std::mutex> lock(mutex_);
     int slot = static_cast<int>(seq % rows_);
-    return seq_of_[slot] == seq ? "ready" : "gone";
+    if (seq_of_[slot] == seq) return "ready";
+    return waiting_.count(seq) ? "waiting" : "gone";
 }
 
 std::optional<double> FineMemory::bin_hz(int64_t seq) const {
     if (seq < 0) return std::nullopt;
+    std::lock_guard<std::mutex> lock(mutex_);
     int slot = static_cast<int>(seq % rows_);
     if (seq_of_[slot] != seq || n_ == 0) return std::nullopt;
     return fs_[slot] / n_;
 }
 
 double FineMemory::megabytes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (data_.empty()) return 0.0;
     return static_cast<double>(data_.size() + mip_.size()) / 1e6;
 }
 
+void FineMemory::wait(double timeout_s) const {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cv_.wait_for(lock, std::chrono::duration<double>(timeout_s),
+                 [&] { return waiting_.empty() || stop_; });
+}
+
 void FineMemory::clear() {
+    std::lock_guard<std::mutex> lock(mutex_);
     std::fill(seq_of_.begin(), seq_of_.end(), -1);
+    waiting_.clear();
+    cv_.notify_all();
 }
 
 void FineMemory::close() {
-    closed_ = true;
-    clear();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        closed_ = true;
+        stop_ = true;
+        std::fill(seq_of_.begin(), seq_of_.end(), -1);
+        waiting_.clear();
+    }
+    cv_.notify_all();
+}
+
+int FineMemory::n() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return n_;
+}
+
+int FineMemory::dropped() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return dropped_;
+}
+
+double FineMemory::last_ms() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_ms_;
+}
+
+std::string FineMemory::error() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return error_;
+}
+
+std::vector<int64_t> FineMemory::waiting() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return std::vector<int64_t>(waiting_.begin(), waiting_.end());
+}
+
+void FineMemory::set_compute_callback(
+    std::function<void(int64_t, const std::vector<std::complex<float>>&, double, double,
+                       const std::string&)> callback) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    compute_callback_ = std::move(callback);
 }
 
 std::optional<std::vector<float>> FineMemory::render(int64_t seq, double f_lo, double f_hi, int ncols,
                                                      double rbw_hz) const {
+    std::unique_lock<std::mutex> lock(mutex_);
     if (seq < 0) return std::nullopt;
     int slot = static_cast<int>(seq % rows_);
     if (seq_of_[slot] != seq || n_ == 0) return std::nullopt;
@@ -235,6 +351,7 @@ std::optional<std::vector<float>> FineMemory::render(int64_t seq, double f_lo, d
     int j0 = static_cast<int>(std::clamp(j0_ll, 0LL, static_cast<long long>(src_len)));
     int j1 = static_cast<int>(std::clamp(j1_ll, 0LL, static_cast<long long>(src_len)));
     std::vector<uint8_t> part(src + j0, src + j1);
+    lock.unlock();
     double p = (f_hi - f_lo) / ncols;
     std::vector<float> out(ncols, std::numeric_limits<float>::quiet_NaN());
     if (part.empty() || p <= 0) return out;

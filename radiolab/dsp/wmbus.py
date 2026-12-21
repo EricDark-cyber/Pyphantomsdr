@@ -250,7 +250,7 @@ def _moving_average(x, n):
     return np.concatenate([np.full(left, y[0]), y, np.full(n - 1 - left, y[-1])])
 
 
-class WMBusDecoder:
+class PyWMBusDecoder:
     FS2 = 500e3              # débit de travail visé : 5 échantillons par chip
     PASS_HZ = 150e3          # demi-largeur du filtre de canal
     SQUELCH_DB = 6.0         # une salve dépasse le bruit de fond d'au moins cette valeur
@@ -656,10 +656,18 @@ if _wmbus_cpp is not None:
     encode_3of6 = _wmbus_cpp.encode_3of6
     chips_t1 = _wmbus_cpp.chips_t1
     chips_c1 = _wmbus_cpp.chips_c1
-    WMBusDecoder._read_t1 = staticmethod(_wmbus_cpp.read_t1)
-    WMBusDecoder._read_c1 = staticmethod(_wmbus_cpp.read_c1)
-    WMBusDecoder._find_sync = staticmethod(_wmbus_cpp.find_sync)
+    PyWMBusDecoder._read_t1 = staticmethod(_wmbus_cpp.read_t1)
+    PyWMBusDecoder._read_c1 = staticmethod(_wmbus_cpp.read_c1)
+    PyWMBusDecoder._find_sync = staticmethod(_wmbus_cpp.find_sync)
 
 
-__all__ = ["WMBusDecoder", "F_TC", "CHIP_RATE", "DEVIATION", "CODE_3OF6", "crc16", "length_a", "add_crc_a", "add_crc_b",
+try:
+    from sdr_dsp_wmbus_decoder import WMBusDecoder as _CppWMBusDecoder
+except ImportError:
+    _CppWMBusDecoder = None
+
+WMBusDecoder = _CppWMBusDecoder if _CppWMBusDecoder is not None else PyWMBusDecoder
+
+
+__all__ = ["WMBusDecoder", "PyWMBusDecoder", "F_TC", "CHIP_RATE", "DEVIATION", "CODE_3OF6", "crc16", "length_a", "add_crc_a", "add_crc_b",
            "strip_crc_a", "strip_crc_b", "manufacturer_code", "build_frame", "encode_3of6", "chips_t1", "chips_c1", "modulate"]
