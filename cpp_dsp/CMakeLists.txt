@@ -31,6 +31,7 @@ set(SDR_DSP_SOURCES
     src/wmbus.cpp
     src/hfdl.cpp
     src/ft8.cpp
+    src/pictures.cpp
 )
 
 set(SDR_DSP_HEADERS
@@ -46,6 +47,7 @@ set(SDR_DSP_HEADERS
     include/wmbus.h
     include/hfdl.h
     include/ft8.h
+    include/pictures.h
 )
 
 # Create the C++ core library
@@ -89,8 +91,11 @@ target_link_libraries(sdr_dsp_hfdl PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_ft8 bindings/ft8_bindings.cpp)
 target_link_libraries(sdr_dsp_ft8 PRIVATE sdr_dsp_core)
 
+pybind11_add_module(sdr_dsp_pictures bindings/pictures_bindings.cpp)
+target_link_libraries(sdr_dsp_pictures PRIVATE sdr_dsp_core)
+
 # Installation
-install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_core
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_pictures sdr_dsp_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
