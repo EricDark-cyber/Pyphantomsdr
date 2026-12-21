@@ -965,3 +965,20 @@ def build_logon(icao, assigned=None):
     if assigned is None:
         return build_lpdu(0x8F, _rev(icao))
     return build_lpdu(0x9F, _rev(icao) + bytes([assigned, 0, 0, 0]))
+
+
+try:
+    import sdr_dsp_hfdl as _hfdl_cpp
+except ImportError:
+    _hfdl_cpp = None
+
+if _hfdl_cpp is not None:
+    crc16 = _hfdl_cpp.crc16
+    conv_encode = _hfdl_cpp.conv_encode
+    viterbi = _hfdl_cpp.viterbi
+    capacity = _hfdl_cpp.capacity
+    preamble_symbols = _hfdl_cpp.preamble_symbols
+    burst_symbols = _hfdl_cpp.burst_symbols
+
+    def interleaver(mode):
+        return _hfdl_cpp.interleaver(mode.index if hasattr(mode, "index") else int(mode))

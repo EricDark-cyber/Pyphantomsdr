@@ -50,7 +50,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |
 | WSPR | `wspr.py` | `wspr_decoder.cpp` | ✓ Port and equivalence tests passed |
 | Audio / NR | `audiofx.py`, `neural_nr.py` | `audio_fx.cpp` | ✓ Port and equivalence tests passed |
-| HFDL | `hfdl.py` | Planned | Pending; real-recording validation required |
+| HFDL | `hfdl.py` | `hfdl.cpp` | CRC, convolutional code, Viterbi, interleaver and burst generator ported; demodulation remains Python |
 | AIS | `ais.py` | `ais_decoder.cpp` | ✓ Port and equivalence tests passed |
 | ACARS | `acars.py` | `acars_decoder.cpp` | ✓ Port and equivalence tests passed |
 | APRS / packet | `packet.py` | `packet_decoder.cpp` | ✓ Port and equivalence tests passed |
