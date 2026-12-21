@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <complex>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <numeric>
 #include <stdexcept>
+#include <thread>
+#include <utility>
 
 #include "ft8.h"
 #include "ldpc_decoder.h"
@@ -154,6 +157,40 @@ Complex exp_phase(double phase) {
     return {std::cos(phase), std::sin(phase)};
 }
 
+unsigned int worker_count(size_t count) {
+    unsigned int workers = std::thread::hardware_concurrency();
+    if (workers == 0) workers = 1;
+    workers = std::min(4U, workers);
+    return static_cast<unsigned int>(std::max<size_t>(1, std::min<size_t>(workers, count)));
+}
+
+template <typename Function>
+void parallel_for(size_t count, Function&& function, size_t minimum = 32) {
+    const unsigned int workers = worker_count(count);
+    if (count < minimum || workers == 1) {
+        for (size_t i = 0; i < count; ++i) function(i);
+        return;
+    }
+    const size_t block = (count + workers - 1) / workers;
+    std::vector<std::thread> threads;
+    std::vector<std::exception_ptr> errors(workers);
+    threads.reserve(workers);
+    for (unsigned int worker = 0; worker < workers; ++worker) {
+        const size_t begin = worker * block;
+        const size_t end = std::min(count, begin + block);
+        if (begin >= end) continue;
+        threads.emplace_back([&, worker, begin, end] {
+            try {
+                for (size_t i = begin; i < end; ++i) function(i);
+            } catch (...) {
+                errors[worker] = std::current_exception();
+            }
+        });
+    }
+    for (auto& thread : threads) thread.join();
+    for (const auto& error : errors) if (error) std::rethrow_exception(error);
+}
+
 }  // namespace
 
 struct FT8Demodulator::Impl {
@@ -263,6 +300,8 @@ struct FT8Demodulator::Impl {
     bool demodulate(const std::vector<Complex>& spectrum, double f0, int j0, int candidate,
                     DemodResult& result) const;
     std::vector<std::array<double, 174>> bit_metrics(const std::vector<Complex>& cs) const;
+    std::pair<std::vector<bool>, std::vector<std::array<uint8_t, 174>>> decode_batch(
+        const std::vector<std::array<double, 174>>& metrics, int iters);
     std::vector<int> tones_of(const std::array<uint8_t, 174>& bits) const;
     int snr(const std::vector<Complex>& cs, const std::vector<int>& tones, double noise_sym) const;
     std::vector<FT8DecodeResult> one_pass(const std::vector<float>& audio);
@@ -274,13 +313,14 @@ std::vector<std::pair<double, int>> FT8Demodulator::Impl::candidates(const std::
     const int nj = nstarts;
     if (ni <= 0 || nj <= 0 || columns <= 0) return {};
     std::vector<std::vector<double>> power(nframes, std::vector<double>(columns, 0.0));
-    for (int frame = 0; frame < nframes; ++frame) {
+    parallel_for(static_cast<size_t>(nframes), [&](size_t frame_index) {
+        const int frame = static_cast<int>(frame_index);
         const int start = static_cast<int>(std::nearbyint(frame * step));
         std::vector<Complex> row(nfft, Complex(0.0, 0.0));
         for (int j = 0; j < nsps && start + j < static_cast<int>(x.size()); ++j) row[j] = x[start + j];
         const auto spectrum = fft_transform(row);
         for (int k = 0; k < columns && k < static_cast<int>(spectrum.size()); ++k) power[frame][k] = std::norm(spectrum[k]);
-    }
+    });
     std::vector<std::vector<double>> band(nframes, std::vector<double>(ni, 0.0));
     for (int frame = 0; frame < nframes; ++frame) {
         for (int tone_index = 0; tone_index < ntones; ++tone_index) {
@@ -468,6 +508,36 @@ int FT8Demodulator::Impl::snr(const std::vector<Complex>& cs, const std::vector<
     return static_cast<int>(std::nearbyint(std::max(10.0 * std::log10(ratio) + 10.0 * std::log10(tone / 2500.0), -30.0)));
 }
 
+std::pair<std::vector<bool>, std::vector<std::array<uint8_t, 174>>> FT8Demodulator::Impl::decode_batch(
+    const std::vector<std::array<double, 174>>& metrics, int iters) {
+    if (metrics.size() < 32) return ldpc.decode(metrics, iters);
+    const unsigned int workers = worker_count(metrics.size());
+    const size_t block = (metrics.size() + workers - 1) / workers;
+    std::vector<std::vector<std::array<double, 174>>> inputs(workers);
+    std::vector<std::vector<bool>> done_parts(workers);
+    std::vector<std::vector<std::array<uint8_t, 174>>> bits_parts(workers);
+    parallel_for(workers, [&](size_t worker) {
+        const size_t begin = worker * block;
+        const size_t end = std::min(metrics.size(), begin + block);
+        inputs[worker] = std::vector<std::array<double, 174>>(metrics.begin() + begin, metrics.begin() + end);
+        LDPCDecoder local = ldpc;
+        auto result = local.decode(inputs[worker], iters);
+        done_parts[worker] = std::move(result.first);
+        bits_parts[worker] = std::move(result.second);
+    }, 1);
+    std::vector<bool> done(metrics.size(), false);
+    std::vector<std::array<uint8_t, 174>> bits(metrics.size());
+    for (unsigned int worker = 0; worker < workers; ++worker) {
+        const size_t begin = worker * block;
+        const size_t end = std::min(metrics.size(), begin + block);
+        for (size_t i = begin; i < end; ++i) {
+            done[i] = done_parts[worker][i - begin];
+            bits[i] = bits_parts[worker][i - begin];
+        }
+    }
+    return {done, bits};
+}
+
 std::vector<FT8DecodeResult> FT8Demodulator::Impl::one_pass(const std::vector<float>& audio) {
     std::vector<float> x = audio;
     if (static_cast<int>(x.size()) < n_win) x.resize(n_win, 0.0f);
@@ -498,18 +568,27 @@ std::vector<FT8DecodeResult> FT8Demodulator::Impl::one_pass(const std::vector<fl
     const double noise_x = percentile(band, 25.0) / 0.2877 + 1e-30;
     const double noise_sym = SPS * noise_x / n_d;
     std::vector<std::array<double, 174>> metrics;
-    std::vector<DemodResult> info;
-    for (size_t candidate = 0; candidate < candidate_list.size(); ++candidate) {
+    std::vector<DemodResult> demodulated(candidate_list.size());
+    std::vector<std::vector<std::array<double, 174>>> candidate_metrics(candidate_list.size());
+    std::vector<uint8_t> valid(candidate_list.size(), 0);
+    parallel_for(candidate_list.size(), [&](size_t candidate) {
         DemodResult result;
         if (!demodulate(spectrum, candidate_list[candidate].first, candidate_list[candidate].second,
-                        static_cast<int>(candidate), result)) continue;
-        for (const auto& metric : bit_metrics(result.cs)) {
+                        static_cast<int>(candidate), result)) return;
+        candidate_metrics[candidate] = bit_metrics(result.cs);
+        demodulated[candidate] = std::move(result);
+        valid[candidate] = 1;
+    });
+    std::vector<DemodResult> info;
+    for (size_t candidate = 0; candidate < candidate_list.size(); ++candidate) {
+        if (!valid[candidate]) continue;
+        for (const auto& metric : candidate_metrics[candidate]) {
             metrics.push_back(metric);
-            info.push_back(result);
+            info.push_back(demodulated[candidate]);
         }
     }
     if (metrics.empty()) return {};
-    auto decoded = ldpc.decode(metrics, 100);
+    auto decoded = decode_batch(metrics, 100);
     std::vector<bool> ok = decoded.first;
     auto bits = decoded.second;
     std::vector<bool> guessed(metrics.size(), false);
@@ -531,7 +610,7 @@ std::vector<FT8DecodeResult> FT8Demodulator::Impl::one_pass(const std::vector<fl
         for (auto& row : adjusted) {
             for (size_t i = 0; i < cq_pos.size(); ++i) row[cq_pos[i]] = cq_val[i] ? 30.0 : -30.0;
         }
-        auto second = ldpc.decode(adjusted, AP_ITERS);
+        auto second = decode_batch(adjusted, AP_ITERS);
         for (size_t n = 0; n < second.first.size(); ++n) {
             if (!second.first[n]) continue;
             const int k = todo[n];
