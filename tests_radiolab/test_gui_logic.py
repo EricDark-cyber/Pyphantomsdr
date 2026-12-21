@@ -1105,3 +1105,73 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     win.update_info()
     assert win.digi_status.text_ == "Passer en NFM"
 
+
+def test_ais_acars_multicanal_in_gui(window):
+    """AIS ou ACARS choisi : tous les canaux connus de la bande reçue sont écoutés à la fois, quel que soit le mode."""
+    import test_channels as tc
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        sample_rates = [250_000.0]
+        center_hz = 162_000_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(250_000.0)
+    r.center_hz = 162_000_000.0
+    r.vfo_hz = 161_975_000.0
+    r.rx.set_offset(-25_000.0)
+    labels = dict((it[1], it[0]) for it in win.digi_kind.items)
+    assert "deux canaux à la fois" in labels["AIS"] and "tous les canaux" in labels["ACARS"]
+    win._bank_sync()
+    assert win.bank is None and r.iq_taps == []               # aucun décodeur choisi : pas de banc
+
+    r.rx.set_mode("USB")                                      # même en USB : le banc ne dépend pas du mode
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("AIS"))
+    win._bank_sync()
+    bank = win.bank
+    assert bank is not None and r.rx.digi is bank and r.iq_taps == [bank.feed]
+    assert [c.label for c in bank.channels] == ["A", "B"]
+    x = tc.ais_scene(250_000.0, 162.000e6, ships=6, seed=7)
+    for i in range(0, len(x), 32768):
+        for tap in r.iq_taps:
+            tap(x[i:i + 32768])
+        r.rx.process(x[i:i + 32768])
+    bank.wait()
+    win.update_info()
+    assert len(bank.vessels) == 6 and "AIS sur 2 canaux à la fois" in win.digi_title.text_ and "6 navire(s)" in win.digi_title.text_
+    rows = [str(row) for row in win.ais_list.rows]
+    assert len(rows) == 6 and sum("[A]" in row for row in rows) == 3 and sum("[B]" in row for row in rows) == 3
+    win._bank_sync()
+    assert win.bank is bank                                   # rien n'a changé : le banc reste en service
+
+    r.center_hz = 162_010_000.0                               # le centre a bougé : nouveau banc
+    win._bank_sync()
+    assert win.bank is not bank and win.bank is not None and r.rx.digi is win.bank and r.iq_taps == [win.bank.feed]
+    r.center_hz = 145_000_000.0                               # plus aucun canal AIS dans la bande : écoute de la fréquence affichée
+    r.rx.set_mode("NFM")
+    win._bank_sync()
+    assert win.bank is None and r.iq_taps == [] and type(r.rx.digi).__name__ == "AISDecoder" and r.rx.external_digi is None
+
+    r.center_hz = 131_700_000.0
+    r.vfo_hz = 131_725_000.0
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("ACARS"))
+    win._bank_sync()
+    assert win.bank is not None and win.bank.kind == "ACARS" and r.rx.digi is win.bank
+    assert [c.label for c in win.bank.channels] == ["131,725"] or "131,725" in [c.label for c in win.bank.channels]
+    r.vfo_hz = 131_650_000.0                                  # fréquence affichée hors liste : écoutée en plus
+    win._bank_sync()
+    assert "131,650" in [c.label for c in win.bank.channels]
+
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("RTTY45"))
+    r.rx.set_mode("USB")
+    win._bank_sync()                                          # autre décodeur : le banc s'arrête, le récepteur reprend la main
+    assert win.bank is None and r.iq_taps == [] and r.rx.external_digi is None and type(r.rx.digi).__name__ != "ChannelBank"
+    assert r.rx.digi is not None
+

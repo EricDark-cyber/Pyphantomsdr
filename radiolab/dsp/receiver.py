@@ -114,6 +114,7 @@ class Receiver:
         self.am_sync = False               # AM synchrone : démodulation par la porteuse reconstituée
         self.digi = None
         self.digi_error = ""                                   # pourquoi le décodeur a été arrêté (erreur, lenteur)
+        self.external_digi = None                              # décodeur alimenté ailleurs (radiolab/dsp/channels.py), ou None
         self._digi_cpu = self._digi_span = 0.0
         self.cw_wpm, self.cw_threshold_db = None, None        # None = réglage automatique
         self.digi_text = collections.deque(maxlen=5000)       # caractères décodés, lus par l'interface
@@ -259,6 +260,10 @@ class Receiver:
         self.digi = None
         self.digi_error = ""
         self._digi_cpu = self._digi_span = 0.0
+        ext = self.external_digi
+        if ext is not None and ext.kind == self.digi_kind and self.mode not in IQ_ANALYSIS_MODES:
+            self.digi = ext              # banc de canaux (AIS, ACARS) : il travaille sur le flux I/Q, quel que soit le mode
+            return
         wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS") else ("USB", "LSB", "CW")
         if self.digi_kind == "ACARS":                         # ACARS : en modulation d'amplitude
             wanted = ("AM",)
