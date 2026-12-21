@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.15)
+project(sdr_dsp VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# Optimization flags
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    if(MSVC)
+        add_compile_options(/O2 /arch:AVX2)
+    else()
+        add_compile_options(-O3 -march=native -ffast-math)
+    endif()
+endif()
+
+# Find pybind11
+find_package(pybind11 CONFIG REQUIRED)
+
+# Core library sources
+set(SDR_DSP_SOURCES
+    src/poly_ddc.cpp
+    src/ldpc_decoder.cpp
+    src/tetra_demod.cpp
+)
+
+set(SDR_DSP_HEADERS
+    include/poly_ddc.h
+    include/ldpc_decoder.h
+    include/tetra_demod.h
+)
+
+# Create the C++ core library
+add_library(sdr_dsp_core STATIC ${SDR_DSP_SOURCES} ${SDR_DSP_HEADERS})
+target_include_directories(sdr_dsp_core PUBLIC include)
+
+# Python bindings - one module per component for flexible loading
+pybind11_add_module(sdr_dsp_poly bindings/poly_ddc_bindings.cpp)
+target_link_libraries(sdr_dsp_poly PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_ldpc bindings/ldpc_bindings.cpp)
+target_link_libraries(sdr_dsp_ldpc PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_tetra bindings/tetra_bindings.cpp)
+target_link_libraries(sdr_dsp_tetra PRIVATE sdr_dsp_core)
+
+# Installation
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_core
+    LIBRARY DESTINATION lib
+    ARCHIVE DESTINATION lib
+)
+install(DIRECTORY include/ DESTINATION include)
