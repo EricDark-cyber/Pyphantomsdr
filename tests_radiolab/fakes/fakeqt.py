@@ -132,6 +132,7 @@ class Combo(Widget):
         if i >= 0:
             self.setCurrentIndex(i)
     def itemText(self, i): return self.items[i][0] if 0 <= i < len(self.items) else ""
+    def setItemText(self, i, t): self.items[i] = (t, self.items[i][1])
 
 
 class ViewBox(Widget):

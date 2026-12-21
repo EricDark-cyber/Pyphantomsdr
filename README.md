@@ -134,6 +134,10 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   la bande : le logiciel ramène la bande regardée à 0 Hz, réduit le débit et analyse ce signal réduit
   (`dsp/spectrum.py`, « loupe »). La finesse ne dépend plus que de la durée observée : jusqu'à 1,7 Hz.
   Case **Cascade nette au zoom** : raies fines et bon suivi du temps à la fois.
+- **Résolution au choix, comme dans SDR#.** Section Affichage, liste **Résolution (FFT)** :
+  « Automatique (suit le zoom) » ou un nombre de points imposé, de 4 096 à 1 048 576. La liste
+  indique la finesse obtenue au débit actuel (« 262 144 points (9,5 Hz) » à 2,5 MS/s) et le choix
+  est retenu d'une fois sur l'autre. Plus de points : raies plus fines, image plus lente à réagir.
 - **Le passé.** Chaque ligne de la cascade garde aussi le spectre fin de **toute** la bande reçue
   (grande FFT de 262 144 points à 2,5 MS/s : 9,5 Hz par point). Après un zoom ou un déplacement, les
   lignes déjà tracées sont retracées à la nouvelle échelle en une fraction de seconde, y compris là

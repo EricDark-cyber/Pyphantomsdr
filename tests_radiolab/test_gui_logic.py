@@ -453,11 +453,18 @@ def test_gui_zoom_spectrum(window, tmp_path):
     x, y = got["af"]
     assert x[-1] <= 4000 and abs(x[np.argmax(y)] - 1075) < 120                      # la même chose, vue côté audio
     win.show_if.setChecked(False); win.show_af.setChecked(False)
-    win.fft_size.setCurrentIndex(1); draw()                      # finesse imposée : 4096 points
-    assert win.resolution_hz == fs / 4096
+    assert win.fft_size.currentData() is None and win.fft_size.itemText(0) == "Automatique (suit le zoom)"
+    win.fft_size.setCurrentIndex(1); draw()                      # résolution imposée, comme dans SDR# : 4096 points
+    assert win.resolution_hz == fs / 4096 and win.cfg["fft_size"] == 4096           # choix retenu pour la prochaine fois
+    win._ticks = 4; draw()                                       # la liste indique la finesse de chaque choix au débit actuel
+    assert win.fft_size.itemText(1) == "4 096 points (244 Hz)" and win.fft_size.itemText(7) == "262 144 points (3,8 Hz)"
+    win.fft_size.setCurrentIndex(7); draw()
+    assert win.resolution_hz == fs / 262144 and win.cfg["fft_size"] == 262144
+    win.fft_size.setCurrentIndex(1); draw()
     win.fft_window.setCurrentIndex(win.fft_window.findData("Hamming")); draw()
     assert win.cfg["fft_window"] == "Hamming" and r.error is None
     win.fft_size.setCurrentIndex(0)
+    assert win.cfg["fft_size"] is None
     view["range"] = [14_099_000.0, 14_101_000.0]
     win.freq.setValue(14_100_000)                                # accord au milieu de la vue : rien ne bouge
     draw(); assert view["range"] == [14_099_000.0, 14_101_000.0]

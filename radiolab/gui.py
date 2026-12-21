@@ -843,6 +843,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fft_size.addItem("Automatique (suit le zoom)", None)
         for n in FFT_SIZES:
             self.fft_size.addItem("{:,} points".format(n).replace(",", " "), n)
+        self.fft_size.setCurrentIndex(max(self.fft_size.findData(cfg.get("fft_size")), 0))     # choix retenu d'une fois sur l'autre
+        self.fft_size.currentIndexChanged.connect(lambda i: self.cfg.__setitem__("fft_size", self.fft_size.currentData()))
+        self.fft_size.setToolTip("Résolution du spectre et de la cascade, comme « Resolution » dans SDR#.\n"
+                                 "Automatique : la finesse suit le zoom (jusqu'à 1,7 Hz en zoom serré).\n"
+                                 "Nombre de points imposé : la finesse vaut le débit divisé par ce nombre, quel que soit\n"
+                                 "le zoom.  Plus de points : raies plus fines, mais image plus lente à réagir\n"
+                                 "(il faut observer le signal plus longtemps) et plus de calcul.")
+        self._fft_labels_fs = None
         self.fft_window = QtWidgets.QComboBox()
         for name, (hint, _) in WINDOWS.items():
             self.fft_window.addItem(name, name)
@@ -873,7 +881,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.show_bands); form.addRow(self.show_mem); form.addRow(self.lock)
         form.addRow(self.show_if); form.addRow(self.show_af)
         form.addRow(self.peak_hold); form.addRow("Moyennage", self.avg_n); form.addRow("Étalonnage S-mètre", self.s_cal)
-        form.addRow("Finesse (FFT)", self.fft_size); form.addRow("Fenêtre", self.fft_window); form.addRow(self.fft_info)
+        form.addRow("Résolution (FFT)", self.fft_size); form.addRow("Fenêtre", self.fft_window); form.addRow(self.fft_info)
         self.wf_auto = QtWidgets.QCheckBox("Cascade : niveaux automatiques"); self.wf_auto.setChecked(bool(cfg.get("wf_auto", True)))
         self.wf_sharp = QtWidgets.QCheckBox("Cascade nette au zoom (temps et fréquence)")
         self.wf_sharp.setChecked(bool(cfg.get("wf_sharp", True)))
@@ -2592,6 +2600,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.img.setImage(self.wf, autoLevels=False, levels=self.waterfall_levels())
         self.img.setRect(QtCore.QRectF(x0, 0, x1 - x0, WF_ROWS))
         if self._ticks % 5 == 0:
+            self.update_fft_labels(fs)
             fine = ("%.2f" if self.resolution_hz < 10 else "%.1f") % self.resolution_hz
             if getattr(r, "zoom_div", 0):                    # loupe : débit réduit autour de la bande regardée
                 self.fft_info.setText("Finesse %s Hz (loupe : débit divisé par %d, %.0f ms de signal)" % (
@@ -2617,6 +2626,17 @@ class MainWindow(QtWidgets.QMainWindow):
             msg += "  |  ERREUR : %s" % r.error
         if not (self.rec_audio.isChecked() or self.rec_iq.isChecked()):
             self.status.showMessage(msg)
+
+    def update_fft_labels(self, fs):
+        """Liste « Résolution » : à côté de chaque nombre de points, la finesse qu'il donne au débit actuel."""
+        if fs == self._fft_labels_fs or not fs:
+            return
+        self._fft_labels_fs = fs
+        for i in range(1, self.fft_size.count()):
+            n = self.fft_size.itemData(i)
+            hz = fs / n
+            fine = ("%.1f" if hz < 100 else "%.0f") % hz
+            self.fft_size.setItemText(i, "%s points (%s Hz)" % ("{:,}".format(n).replace(",", " "), fine.replace(".", ",")))
 
     def scroll_waterfall(self, x0, x1, freqs, db):
         """Ajoute une ligne à la cascade.  Si le zoom a changé, les anciennes lignes sont recalées tout de suite,
