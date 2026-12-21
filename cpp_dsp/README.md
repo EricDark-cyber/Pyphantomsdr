@@ -54,7 +54,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | AIS | `ais.py` | `ais_decoder.cpp` | ✓ Port and equivalence tests passed |
 | ACARS | `acars.py` | `acars_decoder.cpp` | ✓ Port and equivalence tests passed |
 | APRS / packet | `packet.py` | `packet_decoder.cpp` | ✓ Port and equivalence tests passed |
-| wireless M-Bus | `wmbus.py` | Planned | Pending |
+| wireless M-Bus | `wmbus.py` | `wmbus.cpp` | CRC, formats A/B and chip reading ported; demodulation remains Python |
 | FAX / SSTV / Hell | `pictures.py` | Planned | Pending |
 | FineMemory | `cascade.py` | *(requires FFT)* | Planned |
 | FT8 candidates | `ft8.py` | *(requires FFT)* | Planned |

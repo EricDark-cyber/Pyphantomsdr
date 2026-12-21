@@ -639,5 +639,27 @@ class WMBusDecoder:
         return np.packbits((seg > 0).astype(np.uint8)).tobytes()
 
 
+try:
+    import sdr_dsp_wmbus as _wmbus_cpp
+except ImportError:
+    _wmbus_cpp = None
+
+if _wmbus_cpp is not None:
+    crc16 = _wmbus_cpp.crc16
+    length_a = _wmbus_cpp.length_a
+    add_crc_a = _wmbus_cpp.add_crc_a
+    add_crc_b = _wmbus_cpp.add_crc_b
+    strip_crc_a = _wmbus_cpp.strip_crc_a
+    strip_crc_b = _wmbus_cpp.strip_crc_b
+    manufacturer_code = _wmbus_cpp.manufacturer_code
+    build_frame = _wmbus_cpp.build_frame
+    encode_3of6 = _wmbus_cpp.encode_3of6
+    chips_t1 = _wmbus_cpp.chips_t1
+    chips_c1 = _wmbus_cpp.chips_c1
+    WMBusDecoder._read_t1 = staticmethod(_wmbus_cpp.read_t1)
+    WMBusDecoder._read_c1 = staticmethod(_wmbus_cpp.read_c1)
+    WMBusDecoder._find_sync = staticmethod(_wmbus_cpp.find_sync)
+
+
 __all__ = ["WMBusDecoder", "F_TC", "CHIP_RATE", "DEVIATION", "CODE_3OF6", "crc16", "length_a", "add_crc_a", "add_crc_b",
            "strip_crc_a", "strip_crc_b", "manufacturer_code", "build_frame", "encode_3of6", "chips_t1", "chips_c1", "modulate"]
