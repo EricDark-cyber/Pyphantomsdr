@@ -38,8 +38,9 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 
 ## Modules
 
-> Work in progress: the ADS-B/Mode S port is implemented and validated. The other P1/P2
-> decoder ports remain to be completed; this document does not claim a completed migration.
+> Work in progress: the ADS-B/Mode S, AIS, ACARS, APRS/packet and WSPR ports are implemented
+> and validated. The other P1/P2 decoder ports remain to be completed; this document does not
+> claim a completed migration.
 
 | Module | Python Source | C++ File | Status |
 |--------|--------------|----------|--------|
@@ -47,7 +48,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | Initial port; full FT8 validation pending |
 | TETRA Demod | `tetra.py` | `tetra_demod.cpp` | Initial port; signal validation pending |
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |
-| WSPR | `wspr.py` | Planned | Pending |
+| WSPR | `wspr.py` | `wspr_decoder.cpp` | ✓ Port and equivalence tests passed |
 | HFDL | `hfdl.py` | Planned | Pending; real-recording validation required |
 | AIS | `ais.py` | `ais_decoder.cpp` | ✓ Port and equivalence tests passed |
 | ACARS | `acars.py` | `acars_decoder.cpp` | ✓ Port and equivalence tests passed |

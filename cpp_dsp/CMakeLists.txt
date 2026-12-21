@@ -26,6 +26,7 @@ set(SDR_DSP_SOURCES
     src/ais_decoder.cpp
     src/packet_decoder.cpp
     src/acars_decoder.cpp
+    src/wspr_decoder.cpp
 )
 
 set(SDR_DSP_HEADERS
@@ -36,6 +37,7 @@ set(SDR_DSP_HEADERS
     include/ais_decoder.h
     include/packet_decoder.h
     include/acars_decoder.h
+    include/wspr_decoder.h
 )
 
 # Create the C++ core library
@@ -64,8 +66,11 @@ target_link_libraries(sdr_dsp_packet PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_acars bindings/acars_bindings.cpp)
 target_link_libraries(sdr_dsp_acars PRIVATE sdr_dsp_core)
 
+pybind11_add_module(sdr_dsp_wspr bindings/wspr_bindings.cpp)
+target_link_libraries(sdr_dsp_wspr PRIVATE sdr_dsp_core)
+
 # Installation
-install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_core
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
