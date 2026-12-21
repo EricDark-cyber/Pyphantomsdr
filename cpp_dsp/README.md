@@ -38,24 +38,26 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 
 ## Modules
 
-> Work in progress: the ADS-B/Mode S port is implemented and validated. The other P1/P2
-> decoder ports remain to be completed; this document does not claim a completed migration.
+> Work in progress: the ADS-B/Mode S, AIS, ACARS, APRS/packet, WSPR and audio/NR ports are
+> implemented and validated. The other P1/P2 decoder ports remain to be completed; this document
+> does not claim a completed migration.
 
 | Module | Python Source | C++ File | Status |
 |--------|--------------|----------|--------|
-| PolyDDC | `filters.py` | `poly_ddc.cpp` | Numerically equivalent; performance optimization pending |
-| LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | Initial port; full FT8 validation pending |
+| PolyDDC | `filters.py` | `poly_ddc.cpp` | ✓ Numerically equivalent; parallel C++ benchmark slightly faster than NumPy at 2.5 MS/s |
+| LDPC Decoder | `ft8_ldpc.py` | `ldpc_decoder.cpp` | ✓ Port and FT8/FT4 equivalence tests passed |
 | TETRA Demod | `tetra.py` | `tetra_demod.cpp` | Initial port; signal validation pending |
 | ADS-B / Mode S | `adsb.py`, `modes.py`, `adsb_cpr.py` | `adsb_decoder.cpp` | ✓ Port and equivalence tests passed |
-| WSPR | `wspr.py` | Planned | Pending |
-| HFDL | `hfdl.py` | Planned | Pending; real-recording validation required |
+| WSPR | `wspr.py` | `wspr_decoder.cpp` | ✓ Port and equivalence tests passed |
+| Audio / NR | `audiofx.py`, `neural_nr.py` | `audio_fx.cpp` | ✓ Port and equivalence tests passed |
+| HFDL | `hfdl.py` | `hfdl.cpp` | CRC, convolutional code, Viterbi, interleaver and burst generator ported; demodulation remains Python |
 | AIS | `ais.py` | `ais_decoder.cpp` | ✓ Port and equivalence tests passed |
 | ACARS | `acars.py` | `acars_decoder.cpp` | ✓ Port and equivalence tests passed |
 | APRS / packet | `packet.py` | `packet_decoder.cpp` | ✓ Port and equivalence tests passed |
-| wireless M-Bus | `wmbus.py` | Planned | Pending |
-| FAX / SSTV / Hell | `pictures.py` | Planned | Pending |
-| FineMemory | `cascade.py` | *(requires FFT)* | Planned |
-| FT8 candidates | `ft8.py` | *(requires FFT)* | Planned |
+| wireless M-Bus | `wmbus.py` | `wmbus.cpp` | CRC, formats A/B and chip reading ported; demodulation remains Python |
+| FAX / SSTV / Hell | `pictures.py` | `pictures.cpp` | FrequencyTrack, tone strength and YCC→RGB ported; image decoders and Hell remain Python |
+| FineMemory | `cascade.py` | `cascade.cpp` | ✓ Synchronous FFT, fine/MIP memory and render ported; threaded mode remains Python |
+| FT8 / FT4 | `ft8.py`, `ft8_crc.py` | `ft8.cpp` | CRC-14, tone encoding and synthesis ported; FFT demodulation remains Python |
 
 ## Building
 

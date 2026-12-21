@@ -498,3 +498,18 @@ class HellDecoder:
             cols = np.array(self.columns).T[::-1]                               # première valeur reçue = bas de la colonne
             strip[:, :cols.shape[1]] = 1.0 - np.vstack([cols, cols])
         return np.repeat(np.round(strip * 255).astype(np.uint8), self.ZOOM, axis=0)
+
+
+_PyFrequencyTrack = FrequencyTrack
+_Py_tone_strength = _tone_strength
+_Py_ycc_to_rgb = ycc_to_rgb
+
+try:
+    import sdr_dsp_pictures as _pictures_cpp
+except ImportError:
+    _pictures_cpp = None
+
+if _pictures_cpp is not None:
+    FrequencyTrack = _pictures_cpp.FrequencyTrack
+    _tone_strength = _pictures_cpp.tone_strength
+    ycc_to_rgb = _pictures_cpp.ycc_to_rgb

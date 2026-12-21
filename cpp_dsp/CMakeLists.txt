@@ -16,6 +16,7 @@ endif()
 
 # Find pybind11
 find_package(pybind11 CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 
 # Core library sources
 set(SDR_DSP_SOURCES
@@ -26,6 +27,13 @@ set(SDR_DSP_SOURCES
     src/ais_decoder.cpp
     src/packet_decoder.cpp
     src/acars_decoder.cpp
+    src/wspr_decoder.cpp
+    src/audio_fx.cpp
+    src/wmbus.cpp
+    src/hfdl.cpp
+    src/ft8.cpp
+    src/pictures.cpp
+    src/cascade.cpp
 )
 
 set(SDR_DSP_HEADERS
@@ -36,11 +44,19 @@ set(SDR_DSP_HEADERS
     include/ais_decoder.h
     include/packet_decoder.h
     include/acars_decoder.h
+    include/wspr_decoder.h
+    include/audio_fx.h
+    include/wmbus.h
+    include/hfdl.h
+    include/ft8.h
+    include/pictures.h
+    include/cascade.h
 )
 
 # Create the C++ core library
 add_library(sdr_dsp_core STATIC ${SDR_DSP_SOURCES} ${SDR_DSP_HEADERS})
 target_include_directories(sdr_dsp_core PUBLIC include)
+target_link_libraries(sdr_dsp_core PUBLIC Threads::Threads)
 
 # Python bindings - one module per component for flexible loading
 pybind11_add_module(sdr_dsp_poly bindings/poly_ddc_bindings.cpp)
@@ -64,8 +80,29 @@ target_link_libraries(sdr_dsp_packet PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_acars bindings/acars_bindings.cpp)
 target_link_libraries(sdr_dsp_acars PRIVATE sdr_dsp_core)
 
+pybind11_add_module(sdr_dsp_wspr bindings/wspr_bindings.cpp)
+target_link_libraries(sdr_dsp_wspr PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_audiofx bindings/audio_fx_bindings.cpp)
+target_link_libraries(sdr_dsp_audiofx PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_wmbus bindings/wmbus_bindings.cpp)
+target_link_libraries(sdr_dsp_wmbus PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_hfdl bindings/hfdl_bindings.cpp)
+target_link_libraries(sdr_dsp_hfdl PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_ft8 bindings/ft8_bindings.cpp)
+target_link_libraries(sdr_dsp_ft8 PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_pictures bindings/pictures_bindings.cpp)
+target_link_libraries(sdr_dsp_pictures PRIVATE sdr_dsp_core)
+
+pybind11_add_module(sdr_dsp_cascade bindings/cascade_bindings.cpp)
+target_link_libraries(sdr_dsp_cascade PRIVATE sdr_dsp_core)
+
 # Installation
-install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_core
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_pictures sdr_dsp_cascade sdr_dsp_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )

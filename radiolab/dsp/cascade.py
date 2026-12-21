@@ -393,3 +393,75 @@ class Cascade:
         self.image[i] = new
         self.redrawn += 1
         return True
+
+
+_PyFineMemory = FineMemory
+_Py_memory_bins = memory_bins
+
+try:
+    import sdr_dsp_cascade as _cascade_cpp
+except ImportError:
+    _cascade_cpp = None
+
+if _cascade_cpp is not None:
+    memory_bins = _cascade_cpp.memory_bins
+
+    class FineMemory(_PyFineMemory):
+        def __init__(self, rows, threaded=True):
+            self.threaded = bool(threaded)
+            self._cpp = not self.threaded
+            if self._cpp:
+                self._impl = _cascade_cpp.FineMemory(rows)
+            else:
+                super().__init__(rows, threaded=True)
+
+        @property
+        def n(self):
+            if self._cpp:
+                return self._impl.n
+            return self.__dict__.get("_n", 0)
+
+        @n.setter
+        def n(self, value):
+            if not self._cpp:
+                self.__dict__["_n"] = value
+
+        def push(self, iq, fs, center_hz, window=DEFAULT_WINDOW):
+            if self._cpp:
+                return self._impl.push(iq, fs, center_hz, window)
+            return super().push(iq, fs, center_hz, window)
+
+        def state(self, seq):
+            if self._cpp:
+                return self._impl.state(seq)
+            return super().state(seq)
+
+        def bin_hz(self, seq):
+            if self._cpp:
+                return self._impl.bin_hz(seq)
+            return super().bin_hz(seq)
+
+        def megabytes(self):
+            if self._cpp:
+                return self._impl.megabytes()
+            return super().megabytes()
+
+        def render(self, seq, f_lo, f_hi, ncols, rbw_hz):
+            if self._cpp:
+                return self._impl.render(seq, f_lo, f_hi, ncols, rbw_hz)
+            return super().render(seq, f_lo, f_hi, ncols, rbw_hz)
+
+        def wait(self, timeout=5.0):
+            if self._cpp:
+                return self._impl.wait()
+            return super().wait(timeout)
+
+        def clear(self):
+            if self._cpp:
+                return self._impl.clear()
+            return super().clear()
+
+        def close(self):
+            if self._cpp:
+                return self._impl.close()
+            return super().close()
