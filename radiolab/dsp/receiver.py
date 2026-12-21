@@ -7,8 +7,8 @@ from .dsp_optimized import OptimizedDSP
       -> PolyDDC        : sélection de la fréquence + décimation      (~50 kHz ou ~250 kHz)
       -> NoiseBlanker   : effacement des impulsions
       -> filtre de canal + démodulation (AM / BLU / CW / NFM / WFM)   (~12,5 kHz ou ~50 kHz)
-      -> LineEnhancer   : notch automatique
-      -> SpectralNR ou LineEnhancer("enhance") : réduction de bruit
+      -> AutoNotch      : notch automatique (porteuses fixes)
+      -> SpectralNR     : réduction de bruit
       -> squelch, AGC, volume
       -> LinearResampler: 48 kHz pour la carte son
 """
@@ -17,13 +17,10 @@ import threading
 import time
 from .filters import (StreamFIR, PolyDDC, Mixer, LinearResampler, lowpass_taps,
                       bandpass_taps, taps_for_transition, exp_taps)
-from .ekf import EKFFilter
 from .tetra_voice import TetraVoiceDecoder
 
 
-from .kalman import KalmanNR
-from .neural_nr import NeuralNR
-from .noise import NoiseBlanker, LineEnhancer, SpectralNR
+from .noise import NoiseBlanker, AutoNotch, SpectralNR
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 from .audiofx import AudioFX, Contour, APF, DeepNotch
@@ -52,30 +49,87 @@ IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "ADSB978")
 
 
 class AGC:
-    """Commande automatique de gain : attaque immédiate, remontée lente."""
+    """Commande automatique de gain.
 
-    def __init__(self, fs, target=0.25, decay_s=0.5, max_gain=1e4):
+    Le gain suit le niveau SOUTENU du signal (présent depuis 12 ms au moins) : il baisse tout de suite
+    quand le signal monte, se maintient un moment après (« hang »), puis remonte à vitesse constante
+    en décibels par seconde.  Entre deux mots, le bruit de fond ne remonte donc presque pas.
+
+    Un claquement bref ne touche pas à ce gain : il est seulement écrêté le temps de son passage, et
+    la voix retrouve aussitôt son niveau.
+
+    Le son est retardé de 4 ms : le gain est déjà baissé quand une pointe arrive, sans dépassement.
+
+    (L'ancienne version remontait le gain vers sa valeur maximale dès qu'un silence commençait : le
+    bruit de fond montait de plus de 20 dB dans chaque silence entre deux mots.)
+    """
+    SPEEDS = {                      # maintien (s), remontée (dB/s)
+        "fast": (0.10, 60.0),
+        "medium": (0.40, 25.0),
+        "slow": (1.00, 10.0),
+    }
+
+    def __init__(self, fs, target=0.25, speed="medium", max_gain=1e4):
         self.fs, self.target, self.max_gain = fs, target, max_gain
         self.step = max(int(fs * 0.004), 1)                  # le gain est recalculé toutes les 4 ms
-        self.rise = 1.0 - np.exp(-self.step / (decay_s * fs))
-        self.gain = 1.0
+        self.gain = 1.0                                      # gain soutenu (celui du signal, hors claquements)
         self.enabled = True
+        self.set_speed(speed)
+        self.reset()
+
+    def set_speed(self, speed):
+        self.speed = speed if speed in self.SPEEDS else "medium"
+        hang_s, release_db_s = self.SPEEDS[self.speed]
+        self.hang_steps = int(round(hang_s * self.fs / self.step))
+        self.release = 10.0 ** (release_db_s * self.step / self.fs / 20.0)     # facteur de remontée par pas
+
+    def reset(self):
+        self.pending = np.zeros(0, dtype=np.float32)         # échantillons d'un pas incomplet
+        self.held = np.zeros(0, dtype=np.float32)            # dernier pas reçu, pas encore sorti (retard de 4 ms)
+        self.recent = [0.0, 0.0]                             # crêtes des deux pas précédents
+        self.hang_left = 0
+        self.g_held = None                                   # gain instantané du pas tenu ...
+        self.g_before = None                                 # ... et de celui d'avant
 
     def process(self, x):
         if not self.enabled or len(x) == 0:
             return x
-        n = len(x)
-        edges = np.arange(0, n, self.step)
-        peaks = np.maximum.reduceat(np.abs(x), edges)
-        gains = np.empty(len(edges) + 1)
-        gains[0] = g = self.gain
+        data = np.concatenate([self.pending, np.asarray(x, dtype=np.float32)])
+        s = self.step
+        nsteps = len(data) // s
+        self.pending = data[nsteps * s:]
+        if nsteps == 0:
+            return data[:0]
+        blocks = data[:nsteps * s].reshape(nsteps, s)
+        peaks = np.abs(blocks).max(axis=1)
+        fast = np.empty(nsteps)
+        g, hang = self.gain, self.hang_left
         for i, pk in enumerate(peaks):
-            want = min(self.target / max(float(pk), 1e-9), self.max_gain)
-            g = want if want < g else g + (want - g) * self.rise
-            gains[i + 1] = g
-        self.gain = g
-        pos = np.append(edges, n)
-        return (x * np.interp(np.arange(n), pos, gains)).astype(np.float32)
+            sustained = min(pk, self.recent[0], self.recent[1])                # niveau tenu pendant trois pas
+            self.recent = [self.recent[1], float(pk)]
+            want = min(self.target / max(float(sustained), 1e-9), self.max_gain)
+            if want < g:
+                g, hang = want, self.hang_steps
+            elif hang > 0:
+                hang -= 1
+            else:
+                g = min(g * self.release, want)
+            fast[i] = min(g, self.target / max(float(pk), 1e-9))               # un claquement est écrêté, sans plus
+        self.gain, self.hang_left = g, hang
+        # Sortie retardée d'un pas.  Le gain d'un pas va, en ligne droite, du plus petit de (pas précédent, lui)
+        # au plus petit de (lui, pas suivant) : jamais au-dessus de ce que ce pas supporte, et sans à-coup.
+        if self.g_held is None:
+            G, audio = fast, blocks[:-1].ravel()
+        else:
+            G, audio = np.concatenate([[self.g_held], fast]), np.concatenate([self.held, blocks[:-1].ravel()])
+        m = len(G) - 1                                       # pas sortis maintenant
+        before = np.concatenate([[G[0] if self.g_before is None else self.g_before], G[:-1]])
+        knots = np.minimum(before, G)
+        self.held, self.g_held = blocks[-1].copy(), float(G[m])
+        if m == 0:
+            return data[:0]
+        self.g_before = float(G[m - 1])
+        return (audio * np.interp(np.arange(m * s), np.arange(m + 1) * s, knots)).astype(np.float32)
 
 
 class Receiver:
@@ -94,6 +148,7 @@ class Receiver:
         self.nr_enabled = self.anf_enabled = False
         self.nr_reduction_db = 18.0
         self.agc_enabled = True
+        self.agc_speed = "medium"        # "fast" (morse), "medium" ou "slow" (voix)
         self.stereo_enabled = True
         self.rds_enabled = True
         self.is_stereo = False
@@ -160,7 +215,7 @@ class Receiver:
         with self.lock:
             self.nr_enabled = bool(enabled)
             if method is not None:
-                self.nr_method = method
+                self.nr_method = method if method in SpectralNR.METHODS else "lsa"
             if reduction_db is not None:
                 self.nr_reduction_db = float(reduction_db)
             self._apply_audio_options()
@@ -312,9 +367,13 @@ class Receiver:
                 self.treble_db = float(treble_db)
             self._apply_audio_options()
 
-    def set_agc(self, enabled):
+    def set_agc(self, enabled, speed=None):
+        """AGC en service ou non ; `speed` : "fast" (morse), "medium" ou "slow" (voix)."""
         with self.lock:
             self.agc_enabled = bool(enabled)
+            if speed is not None:
+                self.agc_speed = speed if speed in AGC.SPEEDS else "medium"
+                self.agc.set_speed(self.agc_speed)
             self.agc.enabled = self.agc_enabled and self.mode not in ("NFM", "WFM")
 
     def set_contour(self, enabled, freq=1500.0, gain_db=0.0, width_hz=800.0):
@@ -351,14 +410,10 @@ class Receiver:
         self.prev = np.zeros(1, dtype=np.complex64)         # dernier échantillon (démodulation FM)
         self.dc = 0.0
         self._build_channel()
-        self.anf = LineEnhancer(ntaps=64, delay=max(int(self.fs2 * 0.005), 8), mu=0.5, mode="notch")
-        self.lms = LineEnhancer(ntaps=128, delay=1, mu=0.3, leak=1e-4, mode="enhance")
+        self.anf = AutoNotch(self.fs2)
         self.nr = SpectralNR(self.fs2)
-        self.neural_nr = NeuralNR(self.fs2)
-        self.kalman = KalmanNR(self.fs2)
-        self.ekf = EKFFilter(self.fs2)
         self.tetra_voice = TetraVoiceDecoder()
-        self.agc = AGC(self.fs2)
+        self.agc = AGC(self.fs2, speed=self.agc_speed)
         self.resampler = LinearResampler(self.fs2, self.audio_rate)
         self.resampler_r = LinearResampler(self.fs2, self.audio_rate)      # voie droite (FM stéréo)
         self.is_stereo, self.ctcss_hz = False, None
@@ -432,13 +487,13 @@ class Receiver:
 
     def _apply_audio_options(self):
         narrow = self.mode != "WFM"
+        had = self.anf.enabled
         self.anf.enabled = self.anf_enabled and self.mode in ("AM", "LSB", "USB", "DSB", "NFM")
-        use_lms = self.nr_method == "lms"
+        if self.anf.enabled and not had:
+            self.anf.reset()
         was = self.nr.enabled
-        self.lms.enabled = self.nr_enabled and narrow and use_lms
-        self.nr.enabled = self.nr_enabled and narrow and not use_lms
-        if not use_lms:
-            self.nr.method = self.nr_method
+        self.nr.enabled = self.nr_enabled and narrow
+        self.nr.method = self.nr_method if self.nr_method in SpectralNR.METHODS else "lsa"
         self.nr.reduction_db = self.nr_reduction_db
         if self.nr.enabled and not was:
             self.nr.reset()
@@ -507,14 +562,7 @@ class Receiver:
                     if self.binaural:                        # partie réelle à gauche, partie imaginaire à droite
                         return self._raw_audio(z * 2.0)
             a = self.anf.process(a)
-            a = self.lms.process(a)
             a = self.nr.process(a)
-            if self.ekf.enabled:
-                a = self.ekf.process(a)
-            if self.kalman.enabled:
-                a = self.kalman.process(a)
-            if self.neural_nr.enabled:
-                a = self.neural_nr.process(a)
             a = self.fx.process(a)
             a = self.contour.process(a)
             if self.mode == "CW":

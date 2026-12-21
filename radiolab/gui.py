@@ -793,6 +793,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bw.setSingleStep(100); self.bw.setKeyboardTracking(False); self.bw.valueChanged.connect(self.on_bw)
         self.agc = QtWidgets.QCheckBox("AGC (gain automatique)"); self.agc.setChecked(True)
         self.agc.toggled.connect(self.on_audio)
+        self.agc_speed = QtWidgets.QComboBox()
+        for label, key in AGC_SPEEDS:
+            self.agc_speed.addItem(label, key)
+        self.agc_speed.setCurrentIndex(max(self.agc_speed.findData(cfg.get("agc_speed", "medium")), 0))
+        self.agc_speed.setToolTip("Temps pendant lequel le gain se maintient après un signal fort, puis vitesse à laquelle il remonte.\n"
+                                  "Rapide : suit le morse et les signaux qui varient vite.  Lente : le bruit de fond ne remonte\n"
+                                  "presque pas entre les mots.  Un claquement bref ne fait jamais baisser le gain.")
+        self.agc_speed.currentIndexChanged.connect(self.on_audio)
         self.smeter = QtWidgets.QLabel("— dB")
         form.addRow("Squelch", self.squelch)
         self.stereo = QtWidgets.QCheckBox("FM stéréo"); self.stereo.setChecked(True)
@@ -802,7 +810,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cw_pitch = QtWidgets.QSpinBox(); self.cw_pitch.setRange(300, 1200); self.cw_pitch.setSingleStep(50)
         self.cw_pitch.setSuffix(" Hz"); self.cw_pitch.setValue(int(cfg.get("cw_pitch", 700)))
         self.cw_pitch.setKeyboardTracking(False); self.cw_pitch.valueChanged.connect(self.on_audio)
-        form.addRow("Largeur du filtre", self.bw); form.addRow(self.agc); form.addRow(self.stereo)
+        form.addRow("Largeur du filtre", self.bw); form.addRow(self.agc); form.addRow("Vitesse de l'AGC", self.agc_speed); form.addRow(self.stereo)
         self.edge_lo = QtWidgets.QSpinBox(); self.edge_hi = QtWidgets.QSpinBox()
         for w in (self.edge_lo, self.edge_hi):
             w.setRange(-100000, 100000); w.setSuffix(" Hz"); w.setSingleStep(50); w.setKeyboardTracking(False)
@@ -911,42 +919,23 @@ class MainWindow(QtWidgets.QMainWindow):
         box = Section("Anti-bruit"); form = QtWidgets.QFormLayout(box); noise_tab.addWidget(box)
         noise_tab.addStretch(1)
         self.nb = QtWidgets.QCheckBox("NB : noise blanker (impulsions)"); self.nb.toggled.connect(self.on_noise)
-        self.nb_thr = self.slider(20, 100, 40, self.on_noise)                 # seuil x10
+        self.nb.setToolTip("Efface les parasites brefs (clôture électrique, allumage, variateur) avant le filtre étroit.\n"
+                           "Seuil : vers la gauche il efface plus de choses.  Sans parasite, il ne change rien au son.")
+        self.nb_thr = self.slider(25, 100, 40, self.on_noise)                 # seuil x10 (en dessous de 2,5 il effacerait du bruit ordinaire)
         self.nr = QtWidgets.QCheckBox("NR : réduction de bruit"); self.nr.toggled.connect(self.on_noise)
-        self.ekf_enable = QtWidgets.QCheckBox("Filtre de Kalman étendu (EKF)")
-        self.ekf_enable.setToolTip("Kalman pour systèmes non linéaires (saturation, phase)")
-        self.ekf_enable.toggled.connect(self.on_ekf)
-        self.kalman_nr = QtWidgets.QCheckBox("Filtre de Kalman")
-        self.kalman_nr.setToolTip("Lissage adaptatif du signal (réduction de bruit)")
-        self.kalman_nr.toggled.connect(self.on_kalman)
-        self.kalman_q = QtWidgets.QDoubleSpinBox()
-        self.kalman_q.setRange(1e-7, 1e-2)
-        self.kalman_q.setDecimals(6)
-        self.kalman_q.setSingleStep(1e-5)
-        self.kalman_q.setValue(1e-5)
-        self.kalman_q.setToolTip("Bruit de processus Q (petit = lissage fort)")
-        self.kalman_q.valueChanged.connect(self.on_kalman_params)
-        self.kalman_r = QtWidgets.QDoubleSpinBox()
-        self.kalman_r.setRange(1e-5, 1.0)
-        self.kalman_r.setDecimals(4)
-        self.kalman_r.setSingleStep(1e-3)
-        self.kalman_r.setValue(1e-3)
-        self.kalman_r.setToolTip("Bruit de mesure R (petit = suit le signal)")
-        self.kalman_r.valueChanged.connect(self.on_kalman_params)
-        self.neural_nr = QtWidgets.QCheckBox("Débruitage neuronal (RNNoise)")
-        self.neural_nr.setToolTip("Supprime le bruit de fond par réseau de neurones")
-        self.neural_nr.toggled.connect(self.on_neural_nr)
         self.nr_method = QtWidgets.QComboBox()
         for label, key in NR_METHODS:
             self.nr_method.addItem(label, key)
         self.nr_method.currentIndexChanged.connect(self.on_noise)
         self.nr_level = self.slider(6, 30, 18, self.on_noise)
         self.anf = QtWidgets.QCheckBox("ANF : notch automatique (porteuses)"); self.anf.toggled.connect(self.on_noise)
+        self.anf.setToolTip("Retire les sifflements : toute porteuse fixe et permanente disparaît en une demi-seconde.\n"
+                            "La voix, le morse et les modes numériques ne sont pas touchés.  Le son est retardé de 60 ms.")
+        self.anf_info = QtWidgets.QLabel("")
+        self.anf_info.setWordWrap(True)
         form.addRow(self.nb); form.addRow("Seuil NB", self.nb_thr); form.addRow(self.nr)
         form.addRow("Méthode", self.nr_method); form.addRow("Réduction (dB)", self.nr_level)
-        form.addRow(self.ekf_enable); form.addRow(self.kalman_nr)
-        form.addRow("Kalman Q", self.kalman_q)
-        form.addRow("Kalman R", self.kalman_r); form.addRow(self.neural_nr); form.addRow(self.anf)
+        form.addRow(self.anf); form.addRow(self.anf_info)
 
         # Contour (façonnage de bande passante, style FT-710)
         self.contour_on = QtWidgets.QCheckBox("Contour (façonnage)")
@@ -979,6 +968,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Notch profond dans la boucle AGC
         self.deep_notch_on = QtWidgets.QCheckBox("Notch AGC (profond)")
+        self.deep_notch_on.setToolTip("Coupe-bande manuel, étroit et profond, placé avant l'AGC : une porteuse parasite ne fait\n"
+                                      "plus baisser le gain.  Largeur retirée = fréquence / Q (33 Hz à 1000 Hz pour Q = 30).\n"
+                                      "Pour un sifflement dont on ne connaît pas la fréquence, le notch automatique (ANF) suffit.")
         self.deep_notch_on.setChecked(bool(cfg.get("deep_notch_on", False)))
         self.deep_notch_on.toggled.connect(self.on_deep_notch)
         self.deep_notch_freq = QtWidgets.QSpinBox(); self.deep_notch_freq.setRange(100, 4000)
@@ -1844,11 +1836,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_audio(self, *_):
         self.cfg["volume"] = self.volume.value() / 100.0
+        self.cfg["agc_speed"] = self.agc_speed.currentData()
         if self.ready():
             rx = self.radio.rx
             rx.volume = 0.0 if self.mute.isChecked() else self.volume.value() / 100.0
             rx.squelch_db = float(self.squelch.value())
-            rx.set_agc(self.agc.isChecked())
+            rx.set_agc(self.agc.isChecked(), self.agc_speed.currentData())
             rx.stereo_enabled = self.stereo.isChecked()
             rx.set_am_sync(self.am_sync.isChecked(), self.anti_fading.isChecked())
             rx.set_binaural(self.binaural.isChecked())
@@ -2418,24 +2411,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.deep_notch_q.value()
         )
 
-    def on_ekf(self, *_):
-        if self.ready() and hasattr(self.radio.rx, "ekf"):
-            self.radio.rx.ekf.set_enabled(self.ekf_enable.isChecked())
-
-    def on_kalman(self, *_):
-        if self.ready() and hasattr(self.radio.rx, "kalman"):
-            self.radio.rx.kalman.set_enabled(self.kalman_nr.isChecked())
-            self.on_kalman_params()
-
-    def on_kalman_params(self, *_):
-        if self.ready() and hasattr(self.radio.rx, "kalman"):
-            self.radio.rx.kalman.kf.q = self.kalman_q.value()
-            self.radio.rx.kalman.kf.r = self.kalman_r.value()
-
-    def on_neural_nr(self, *_):
-        if self.ready() and hasattr(self.radio.rx, "neural_nr"):
-            self.radio.rx.neural_nr.set_enabled(self.neural_nr.isChecked())
-
     def on_noise(self, *_):
         if self.ready():
             rx = self.radio.rx
@@ -2672,6 +2647,12 @@ class MainWindow(QtWidgets.QMainWindow):
             self.stereo_label.setText("Stéréo" if rx.is_stereo else "Mono")
         else:
             self.rds_ps.setText("—"); self.rds_rt.setText(""); self.rds_misc.setText(""); self.stereo_label.setText("—")
+        anf = getattr(rx, "anf", None)
+        if anf is not None and anf.enabled:
+            found = getattr(anf, "carriers", [])
+            self.anf_info.setText("Porteuses retirées : " + ", ".join("%.0f Hz" % f for f in found) if found else "Aucune porteuse fixe pour l'instant")
+        else:
+            self.anf_info.setText("")
         tone = rx.ctcss_hz if rx.mode == "NFM" else None
         self.ctcss_label.setText("%.1f Hz" % tone if tone else "—")
         self.dcs_label.setText((rx.dcs_label if rx.mode == "NFM" else None) or "—")

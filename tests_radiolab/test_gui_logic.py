@@ -122,7 +122,16 @@ def test_gui_with_file(window, tmp_path):
     win.freq.setValue(9_000_000); assert win.freq.value() == int(7_100_000 + 0.48 * 250000)   # borné au fichier
     win.nb.setChecked(True); win.nr.setChecked(True); win.anf.setChecked(True); win.nr_level.setValue(24)
     assert r.rx.nb.enabled and r.rx.nr.enabled and r.rx.anf.enabled and r.rx.nr.reduction_db == 24
-    win.nr_method.setCurrentIndex(3); assert r.rx.lms.enabled and not r.rx.nr.enabled
+    win.nr_method.setCurrentIndex(1); assert r.rx.nr.method == "wiener" and r.rx.nr.enabled
+    assert [key for _, key in win.nr_method.items] == ["lsa", "wiener", "specsub"]
+    for gone in ("kalman_nr", "ekf_enable", "neural_nr", "kalman_q", "kalman_r"):      # retirés : ils dégradaient la voix (mesuré)
+        assert gone not in vars(win), gone
+    assert win.agc_speed.currentData() == "medium" and r.rx.agc.speed == "medium"
+    win.agc_speed.setCurrentIndex(2); assert r.rx.agc.speed == "slow" and win.cfg["agc_speed"] == "slow"
+    win.agc_speed.setCurrentIndex(1)
+    win.update_info(); assert win.anf_info.text_ == "Aucune porteuse fixe pour l'instant"
+    r.rx.anf.carriers = [1000.2, 1730.0]; win.update_info(); assert win.anf_info.text_ == "Porteuses retirées : 1000 Hz, 1730 Hz"
+    win.anf.setChecked(False); win.update_info(); assert win.anf_info.text_ == ""; win.anf.setChecked(True)
     win.volume.setValue(80); win.squelch.setValue(-100); assert r.rx.volume == 0.8 and r.rx.squelch_db == -100
     win.rec_audio.setChecked(True); time.sleep(0.3); win.rec_audio.setChecked(False)
     win.rec_iq.setChecked(True); time.sleep(0.3); win.rec_iq.setChecked(False)
