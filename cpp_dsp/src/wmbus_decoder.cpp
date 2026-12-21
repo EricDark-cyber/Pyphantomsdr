@@ -92,8 +92,12 @@ WMBusDecoder::WMBusDecoder(double fs, double center_hz,
       win_(std::max(static_cast<int>(std::nearbyint(fs2_ * 80e-6)), 4)),
       pad_(static_cast<int>(std::nearbyint(12 * spc_))), chunk_(static_cast<int>(fs2_ * 8e-3)),
       accept_(std::move(accept)), emit_(std::move(emit)), confirm_(std::move(confirm)) {
-    if (fs2_ < 380e3) throw std::invalid_argument("I/Q rate too low for wireless M-Bus");
-    if (std::abs(offset_hz_) + PASS_HZ > fs / 2) throw std::invalid_argument("channel outside received band");
+    if (fs2_ < 380e3) throw std::invalid_argument("débit I/Q trop faible pour le wireless M-Bus : il faut au moins 400 kHz");
+    if (std::abs(offset_hz_) + PASS_HZ > fs / 2) {
+        char text[256];
+        std::snprintf(text, sizeof(text), "%.3f MHz n'est pas dans la bande reçue : accorder le récepteur dessus", channel_hz / 1e6);
+        throw std::invalid_argument(text);
+    }
     ddc_.set_offset(offset_hz_);
 }
 

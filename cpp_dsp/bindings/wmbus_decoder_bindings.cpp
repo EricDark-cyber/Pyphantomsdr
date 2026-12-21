@@ -100,6 +100,7 @@ PYBIND11_MODULE(sdr_dsp_wmbus_decoder, m) {
         .def_property("unreadable", &WMBusDecoder::unreadable, &WMBusDecoder::set_unreadable)
         .def_property("dropped", &WMBusDecoder::dropped, &WMBusDecoder::set_dropped)
         .def_property_readonly("fs2", &WMBusDecoder::fs2)
+        .def_property_readonly("offset_hz", &WMBusDecoder::offset_hz)
         .def_property_readonly("base", &WMBusDecoder::base)
         .def_property_readonly("burst_level_db", [](WMBusDecoder& self) -> py::object {
             const auto value = self.burst_level_db();

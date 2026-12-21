@@ -355,6 +355,7 @@ if not _HAVE_ACARS:
 class AFSKDecoder:
     def __init__(self, fs, baud=1200.0, f_mark=1200.0, f_space=2200.0, emit=None):
         self.emit = emit
+        self._stations_cache = None
         if _HAVE_PACKET:
             self._impl = _packet_cpp.PacketDecoder(fs, baud, f_mark, f_space)
             self._cpp = True
@@ -376,8 +377,12 @@ class AFSKDecoder:
     def stations(self):
         if not self._cpp:
             return self._impl.stations
-        stations = self._impl.stations()
-        return {call: dict(position, call=call) for call, position in stations.items()}
+        current = self._impl.stations()
+        if self._stations_cache is None:
+            self._stations_cache = {}
+        for call, position in current.items():
+            self._stations_cache[call] = dict(position, call=call)
+        return self._stations_cache
 
     @property
     def frames(self):

@@ -519,6 +519,12 @@ class _PictureFacade:
     def _sync_history(self):
         self.history = collections.deque(self._impl.history, maxlen=1500)
 
+    def take_rows(self):
+        out = list(self.rows)
+        self.rows.clear()
+        out.extend(self._impl.take_rows())
+        return out
+
     def __getattr__(self, name):
         return getattr(self._impl, name)
 
@@ -528,6 +534,7 @@ class FaxDecoder(_PictureFacade):
         self._cpp = _pictures_cpp is not None
         self._impl = (_pictures_cpp.FaxDecoder(fs, emit, lpm) if self._cpp
                       else PyFaxDecoder(fs, emit, lpm))
+        self.rows = collections.deque()
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
 
@@ -543,6 +550,7 @@ class SSTVDecoder(_PictureFacade):
         if self._cpp:
             for mode in SSTV_BY_VIS.values():
                 self._impl.set_mode_lines(mode["vis"], mode["lines"])
+        self.rows = collections.deque()
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
 
@@ -562,9 +570,19 @@ class HellDecoder(_PictureFacade):
     def __init__(self, fs, center, emit):
         self._cpp = _pictures_cpp is not None
         self._impl = _pictures_cpp.HellDecoder(fs, center, emit) if self._cpp else PyHellDecoder(fs, center, emit)
+        self.rows = collections.deque()
+        self.columns = collections.deque(maxlen=420)
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
 
     def process(self, audio):
         self._impl.process(audio)
         self._sync_history()
+
+    def tape(self):
+        if not self.columns:
+            return self._impl.tape()
+        strip = np.ones((2 * 14, 420))
+        columns = np.array(self.columns).T[::-1]
+        strip[:, :columns.shape[1]] = 1.0 - np.vstack([columns, columns])
+        return np.repeat(np.round(strip * 255).astype(np.uint8), 3, axis=0)

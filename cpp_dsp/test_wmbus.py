@@ -47,9 +47,9 @@ def test_chips_layout_and_reading():
         assert np.array_equal(cpp_wmbus.chips_c1(frame, fmt), py_wmbus.chips_c1(frame, fmt))
     soft = np.linspace(-1, 1, 2000)
     for start, nbytes in ((100, 5), (200, 20)):
-        assert cpp_wmbus.read_t1(soft, start, nbytes) == py_wmbus.WMBusDecoder._read_t1(soft, start, nbytes)
-        assert cpp_wmbus.read_c1(soft, start, nbytes) == py_wmbus.WMBusDecoder._read_c1(soft, start, nbytes)
-    assert cpp_wmbus.find_sync(soft) == py_wmbus.WMBusDecoder._find_sync(soft)
+        assert cpp_wmbus.read_t1(soft, start, nbytes) == py_wmbus.PyWMBusDecoder._read_t1(soft, start, nbytes)
+        assert cpp_wmbus.read_c1(soft, start, nbytes) == py_wmbus.PyWMBusDecoder._read_c1(soft, start, nbytes)
+    assert cpp_wmbus.find_sync(soft) == py_wmbus.PyWMBusDecoder._find_sync(soft)
 
 
 def test_python_module_uses_cpp_when_available():

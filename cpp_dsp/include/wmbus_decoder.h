@@ -66,6 +66,7 @@ public:
     void set_unreadable(int value) { unreadable_ = value; }
     void set_dropped(int value) { dropped_ = value; }
     double fs2() const { return fs2_; }
+    double offset_hz() const { return offset_hz_; }
     int64_t base() const { return base_; }
     const std::vector<std::complex<float>>& buf() const { return buf_; }
     std::optional<double> burst_level_db() const { return burst_level_db_; }
