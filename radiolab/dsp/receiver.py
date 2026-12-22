@@ -17,7 +17,7 @@ import threading
 import time
 from .filters import (StreamFIR, PolyDDC, Mixer, LinearResampler, lowpass_taps,
                       bandpass_taps, taps_for_transition, exp_taps)
-from .tetra_voice import TetraVoiceDecoder
+from .tetra_voice_pipeline import TetraVoicePipeline
 
 
 from .noise import NoiseBlanker, AutoNotch, SpectralNR
@@ -244,6 +244,10 @@ class Receiver:
             self.tetra_improved = bool(on)
             self._make_digi()
 
+    def set_tetra_voice(self, enabled):
+        with self.lock:
+            self.tetra_voice_pipeline.set_enabled(enabled)
+
     def set_cw_options(self, wpm=None, threshold_db=None):
         """Décodeur CW : vitesse et seuil imposés, ou None pour les laisser automatiques."""
         with self.lock:
@@ -336,6 +340,7 @@ class Receiver:
                     self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
                 else:
                     self.digi = TetraDecoder(self.fs1, self.digi_text.append)
+                self.digi.voice_pipeline = self.tetra_voice_pipeline
             else:                                             # VDL2, LoRa, ADS-B 978 : ébauches, rien n'est décodé
                 self.digi = DraftDecoder(self.mode, self.digi_text.append)
         elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
@@ -415,7 +420,16 @@ class Receiver:
         self._build_channel()
         self.anf = AutoNotch(self.fs2)
         self.nr = SpectralNR(self.fs2)
-        self.tetra_voice = TetraVoiceDecoder()
+        previous_voice = getattr(self, "tetra_voice_pipeline", None)
+        previous_enabled = previous_voice.enabled if previous_voice is not None else False
+        previous_timeslot = previous_voice.timeslot if previous_voice is not None else 0
+        if previous_voice is not None:
+            previous_voice.close()
+        self.tetra_voice_pipeline = TetraVoicePipeline()
+        self.tetra_voice_pipeline.set_enabled(previous_enabled)
+        self.tetra_voice_pipeline.set_timeslot(previous_timeslot)
+        self.tetra_voice = self.tetra_voice_pipeline.voice
+        self.tetra_voice_resampler = LinearResampler(8000, self.audio_rate)
         self.agc = AGC(self.fs2, speed=self.agc_speed)
         self.resampler = LinearResampler(self.fs2, self.audio_rate)
         self.resampler_r = LinearResampler(self.fs2, self.audio_rate)      # voie droite (FM stéréo)
@@ -515,6 +529,14 @@ class Receiver:
                 self._measure(z)
                 if m == "TETRA":
                     self.digi.process(z)
+                    self.tetra_voice_pipeline.set_timeslot(getattr(self.digi, "timeslot_filter", 0))
+                    take_bursts = getattr(self.digi, "take_bursts", None)
+                    if take_bursts is not None:
+                        for burst in take_bursts():
+                            self.tetra_voice_pipeline.process_burst(burst)
+                    count = int(round(len(z) * 8000.0 / self.fs1))
+                    pcm = self.tetra_voice_pipeline.read_audio(count)
+                    return self.tetra_voice_resampler.process(pcm)
                 else:
                     self._feed_digi(z, self.fs1)
                 return self.resampler.process(np.zeros(len(z), dtype=np.float32))

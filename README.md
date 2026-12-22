@@ -372,11 +372,13 @@ verrouillage porteuse, qualité %, erreur de fréquence, compteurs par timeslot 
 de timeslot sélectionnable), version « Standard » ou « Amélioré (expérimental) ». Le décodage
 BSCH et l'identification MCC/MNC/couleur ont été validés sur des enregistrements réels. La case
 **Voix ACELP** peut utiliser `sdecoder` ou le backend optionnel OpenACELP compilé avec
-`OPENACELP_ENABLE=ON`. L'adaptateur attend des trames TCH/S validées avec leur BFI ; l'extraction
-complète du canal de trafic et le branchement de la voix en temps réel ne sont pas encore faits.
-Les salves de données TETRA ne sont pas encore décodées nativement. Lancer l'analyse TETRA demande
-un débit d'au moins ~54 kHz autour de la porteuse (tous les débits proposés, 250 kS/s et plus,
-conviennent).
+`OPENACELP_ENABLE=ON`. La chaîne logicielle relie les salves normales, l'AACH, le décodage TCH/S
+avec BFI, OpenACELP/`sdecoder`, puis la sortie PCM 8 kHz ré-échantillonnée à 48 kHz. Un timeslot
+est sélectionné à la fois (Auto ou TS1–TS4) pour ne pas mélanger les appels ; les communications
+chiffrées TEA ne sont pas déchiffrées. Les vecteurs TCH/S et le routage audio sont testés, mais une
+validation sur un enregistrement vocal réel reste nécessaire. Les salves de données TETRA ne sont
+pas encore décodées nativement. Lancer l'analyse TETRA demande un débit d'au moins ~54 kHz autour
+de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent).
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
 RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,

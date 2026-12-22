@@ -90,6 +90,9 @@ class TetraDecoder:
         self.mac_pdus = []
         self.sds_messages = []
         self.messages = []
+        self.frame = None
+        self.multiframe = None
+        self._burst_queue = collections.deque()
         self.history = collections.deque(maxlen=1500)
         self._freq_corr = 0.0
 
@@ -181,7 +184,7 @@ class TetraDecoder:
             self._next_burst = start
         while self._next_burst is not None:
             start = self._next_burst
-            if start < 0 or start + NORMAL_TRAIN_START + 22 > n:
+            if start < 0 or start + BURST_BITS > n:
                 break
             sync_pos = start + SYNC_TRAIN_START
             normal_pos = start + NORMAL_TRAIN_START
@@ -208,12 +211,38 @@ class TetraDecoder:
                     if info:
                         self.bsch_ok += 1
                         self.timeslot = info["timeslot"]
+                        self.frame = info["frame"]
+                        self.multiframe = info["multiframe"]
                         self.cell = info
                         self.timeslots[info["timeslot"]].append(info)
                         self._emit("Cellule : MCC %d MNC %d TS%d" % (info["mcc"], info["mnc"], info["timeslot"]))
                     else:
                         self.bsch_bad += 1
+            event = {
+                "kind": kind,
+                "slot": self.timeslot or 0,
+                "start": start,
+                "bits": b[start:start + BURST_BITS].copy(),
+                "soft": None,
+                "cell": dict(self.cell) if self.cell else None,
+                "frame": self.frame,
+                "multiframe": self.multiframe,
+            }
+            self._burst_queue.append(event)
+            if len(self._burst_queue) > 256:
+                self._burst_queue.popleft()
             self._next_burst = start + BURST_BITS
+
+    def take_bursts(self):
+        bursts = list(self._burst_queue)
+        self._burst_queue.clear()
+        return bursts
+
+    def decode_voice(self):
+        pipeline = getattr(self, "voice_pipeline", None)
+        if pipeline is None:
+            return np.zeros(0, dtype=np.float32)
+        return pipeline.decode_voice()
 
     def _emit(self, text):
         line = text + "\n"

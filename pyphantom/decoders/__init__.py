@@ -29,7 +29,8 @@ from .sigmet import SigmetCollector, format_sigmet, parse_sigmet  # noqa: F401
 from .pictures import FaxDecoder, FrequencyTrack, HellDecoder, write_png, ycc_to_rgb  # noqa: F401
 from .tetra import TETRADecoder  # noqa: F401
 from .tetra_acelp import TetraACELP  # noqa: F401
-from .tetra_channel import TrafficChannelDecoder, crc16_tetra, decode_tch_block, descramble, deinterleave, viterbi_decode  # noqa: F401
+from .tetra_channel import TrafficChannelDecoder, crc16_tetra, decode_tch_block, decode_tch_half, decode_tch_slot, descramble, deinterleave, viterbi_decode  # noqa: F401
+from .tetra_voice_pipeline import TetraVoicePipeline  # noqa: F401
 from .tetra_demod import TetraDemodEnhancer  # noqa: F401
 from .tetra_viterbi import Viterbi16, improved_viterbi  # noqa: F401
 from .tetra_voice import TetraVoiceDecoder  # noqa: F401
@@ -56,6 +57,7 @@ __all__ = [
     "SigmetCollector", "parse_sigmet", "format_sigmet",
     "FaxDecoder", "HellDecoder", "FrequencyTrack", "write_png", "ycc_to_rgb",
     "TETRADecoder", "TetraACELP", "TrafficChannelDecoder", "TetraDemodEnhancer",
+    "decode_tch_slot", "decode_tch_half", "TetraVoicePipeline",
     "Viterbi16", "improved_viterbi", "TetraVoiceDecoder",
     "DCF77Decoder", "ALS162Decoder", "decode_minute", "encode_minute",
     "Baseband", "make_decoder", "Receiver", "AGC",

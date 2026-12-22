@@ -308,6 +308,7 @@ void TetraDemod::reset() {
     messages_.clear();
     cell_sent_.reset();
     history_.clear();
+    bursts_.clear();
 }
 
 void TetraDemod::process(const std::vector<std::complex<float>>& z) {
@@ -552,7 +553,7 @@ void TetraDemod::scan_bursts() {
 
     while (next_burst_ >= 0) {
         const int start = next_burst_;
-        if (static_cast<size_t>(start) + NORMAL_TRAIN_START + 22 > n) break;
+        if (start < 0 || static_cast<size_t>(start) + BURST_BITS > n) break;
         const size_t sync_pos = static_cast<size_t>(start) + SYNC_TRAIN_START;
         const size_t normal_pos = static_cast<size_t>(start) + NORMAL_TRAIN_START;
         std::string kind;
@@ -609,10 +610,10 @@ void TetraDemod::scan_bursts() {
                     timeslot_ = info->timeslot;
                     frame_ = info->frame;
                     multiframe_ = info->multiframe;
+                    cell_ = info;
                     const auto key = std::make_tuple(info->mcc, info->mnc, info->colour);
                     if (cell_sent_ != key) {
                         cell_sent_ = key;
-                        cell_ = info;
                         emit_status("Cellule TETRA identifiée : pays " + std::to_string(info->mcc) +
                                     ", réseau " + std::to_string(info->mnc) +
                                     ", code couleur " + std::to_string(info->colour));
@@ -620,6 +621,23 @@ void TetraDemod::scan_bursts() {
                 }
             }
         }
+        TetraBurst event;
+        event.kind = kind;
+        event.slot = slot;
+        event.start = start;
+        event.bits = std::vector<int8_t>(
+            all_bits_.begin() + static_cast<std::ptrdiff_t>(start),
+            all_bits_.begin() + static_cast<std::ptrdiff_t>(start + BURST_BITS));
+        if (soft_all_.size() >= static_cast<size_t>(start + BURST_BITS)) {
+            event.soft = std::vector<float>(
+                soft_all_.begin() + static_cast<std::ptrdiff_t>(start),
+                soft_all_.begin() + static_cast<std::ptrdiff_t>(start + BURST_BITS));
+        }
+        if (cell_) event.cell = cell_;
+        if (frame_) event.frame = frame_;
+        if (multiframe_) event.multiframe = multiframe_;
+        bursts_.push_back(std::move(event));
+        if (bursts_.size() > 256) bursts_.pop_front();
         missed_ = 0;
         next_burst_ = start + BURST_BITS;
     }
@@ -651,6 +669,16 @@ std::string TetraDemod::status() const {
 std::vector<int8_t> TetraDemod::get_last_burst() const {
     if (all_bits_.size() < static_cast<size_t>(BURST_BITS)) return {};
     return std::vector<int8_t>(all_bits_.end() - BURST_BITS, all_bits_.end());
+}
+
+std::vector<TetraBurst> TetraDemod::take_bursts() {
+    std::vector<TetraBurst> out;
+    out.reserve(bursts_.size());
+    while (!bursts_.empty()) {
+        out.push_back(std::move(bursts_.front()));
+        bursts_.pop_front();
+    }
+    return out;
 }
 
 std::map<std::string, double> TetraDemod::burst_rates() const {
