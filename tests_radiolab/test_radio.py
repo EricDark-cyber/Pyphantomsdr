@@ -3,6 +3,7 @@ import time
 import wave
 import numpy as np
 from radiolab.radio import Radio
+from radiolab.dsp.receiver import Receiver
 from radiolab.audio import WavWriter, NullAudio
 from radiolab.sources.iqfile import IQFileSource
 from radiolab import cli
@@ -165,3 +166,65 @@ def test_timeshift_replays_older_blocks():
     radio.set_timeshift(False); assert radio.history_seconds() == 0
     radio.running = False; th.join()
     assert radio.error is None
+
+
+def test_file_position_epoch_changes_on_seek_and_loop(tmp_path):
+    p = tmp_path / "loop_7100000Hz_IQ.wav"
+    make_iq_file(p, seconds=0.05)
+    src = IQFileSource(str(p), loop=True, realtime=False, block=1024)
+    initial = src.position_epoch
+    src.seek(0.5)
+    assert src.position_epoch == initial + 1
+    src.start(lambda block: None)
+    deadline = time.time() + 2
+    while time.time() < deadline and src.position_epoch == initial + 1:
+        time.sleep(0.01)
+    src.stop()
+    src.close()
+    assert src.position_epoch > initial + 1
+
+
+def test_radio_resets_tetra_only_when_file_position_changes():
+    class Src:
+        kind = "file"
+        sample_rate = FS
+        center_hz = 7_100_000.0
+        sample_rates = [FS]
+        position_epoch = 0
+        def start(self, on_block): pass
+        def stop(self): pass
+        def close(self): pass
+
+    src = Src()
+    radio = Radio()
+    radio.set_source(src)
+    radio.set_mode("TETRA")
+    calls = []
+    radio.rx.reset_tetra = lambda: calls.append("reset")
+    radio.start()
+    radio.blocks.put(np.zeros(1000, dtype=np.complex64))
+    deadline = time.time() + 2
+    while time.time() < deadline and radio.last_block is None:
+        time.sleep(0.01)
+    assert radio.last_block is not None and calls == []
+    src.position_epoch = 1
+    radio.blocks.put(np.zeros(1000, dtype=np.complex64))
+    deadline = time.time() + 2
+    while time.time() < deadline and not calls:
+        time.sleep(0.01)
+    radio.stop()
+    assert calls == ["reset"] and radio.error is None
+
+
+def test_reset_tetra_preserves_voice_and_manual_timeslot():
+    rx = Receiver(FS)
+    rx.set_mode("TETRA")
+    rx.set_tetra_voice(True)
+    rx.digi.set_timeslot(2)
+    previous = rx.digi
+    rx.reset_tetra()
+    assert rx.digi is not previous
+    assert rx.tetra_voice_pipeline.enabled
+    assert rx.tetra_voice_pipeline.timeslot == 2
+    assert rx.digi.timeslot_filter == 2
+    rx.tetra_voice_pipeline.close()
