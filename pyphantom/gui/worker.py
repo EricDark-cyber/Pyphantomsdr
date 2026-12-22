@@ -11,6 +11,8 @@ from ..filters import PolyDDC, tetra_decim_for_fs
 from ..ft8.decoder import FT4Decoder, FT8Decoder
 from ..decoders import CTCSSDecoder, DCSDetector, Pocsag
 from ..decoders.audiofx import AudioFX
+from radiolab.dsp.filters import LinearResampler
+from radiolab.dsp.tetra_voice_pipeline import TetraVoicePipeline
 
 
 class SdrWorker(QThread):
@@ -46,6 +48,10 @@ class SdrWorker(QThread):
         self.tetra_enabled = False
         self.tetra_version = "Standard"
         self.tetra_slot = 0
+        self.tetra_voice_enabled = False
+        self.tetra_voice_pipeline = None
+        self._tetra_voice_resampler = None
+        self._tetra_fs = None
         self._tetra_ddc = None
         self._tetra_tick = 0
         self.digi = None
@@ -87,15 +93,29 @@ class SdrWorker(QThread):
         else:
             self.tetra = None
             self._tetra_ddc = None
+            if self.tetra_voice_pipeline is not None:
+                self.tetra_voice_pipeline.close()
+            self.tetra_voice_pipeline = None
+            self._tetra_voice_resampler = None
 
     def set_tetra_slot(self, slot: int) -> None:
         with self._cfg_lock:
             self.tetra_slot = int(slot)
             if self.tetra is not None and hasattr(self.tetra, "set_timeslot"):
                 self.tetra.set_timeslot(self.tetra_slot)
+            if self.tetra_voice_pipeline is not None:
+                self.tetra_voice_pipeline.set_timeslot(self.tetra_slot)
+
+    def set_tetra_voice(self, enabled: bool) -> None:
+        with self._cfg_lock:
+            self.tetra_voice_enabled = bool(enabled)
+            if self.tetra_voice_pipeline is not None:
+                self.tetra_voice_pipeline.set_enabled(self.tetra_voice_enabled)
 
     def _make_tetra(self) -> None:
         """(Re)cree le decodeur TETRA sur le flux I/Q decime vers ~250 kS/s."""
+        if self.tetra_voice_pipeline is not None:
+            self.tetra_voice_pipeline.close()
         from ..decoders.tetra import TetraDecoder
         cls = TetraDecoder
         if self.tetra_version.lower().startswith(("am\u00e9lior", "improved")):
@@ -113,6 +133,11 @@ class SdrWorker(QThread):
         self.tetra = cls(fs_t, callback=self._on_tetra_line)
         if hasattr(self.tetra, "set_timeslot"):
             self.tetra.set_timeslot(self.tetra_slot)
+        self.tetra_voice_pipeline = TetraVoicePipeline(timeslot=self.tetra_slot)
+        self.tetra_voice_pipeline.set_enabled(self.tetra_voice_enabled)
+        self.tetra.voice_pipeline = self.tetra_voice_pipeline
+        self._tetra_voice_resampler = LinearResampler(8000, self.audio_rate)
+        self._tetra_fs = fs_t
         self._tetra_tick = 0
 
     def _on_tetra_line(self, line: str) -> None:
@@ -216,6 +241,10 @@ class SdrWorker(QThread):
                 demod = self.demod
                 tetra = self.tetra
                 tetra_ddc = self._tetra_ddc
+                tetra_voice_pipeline = self.tetra_voice_pipeline
+                tetra_voice_enabled = self.tetra_voice_enabled
+                tetra_voice_resampler = self._tetra_voice_resampler
+                tetra_fs = self._tetra_fs
                 digi = self.digi
                 ft8 = self.ft8
                 decoders = dict(self._decoders)
@@ -237,11 +266,21 @@ class SdrWorker(QThread):
             self.spectrumReady.emit(db, float(source.center_freq), fs)
             if self.emit_iq:
                 self.iqReady.emit(iq)
+            tetra_voice_audio = np.zeros(0, dtype=np.float32)
             if tetra is not None:
                 try:
                     z = tetra_ddc.process(iq) if tetra_ddc is not None else iq
                     if len(z):
                         tetra.process(z)
+                        if tetra_voice_pipeline is not None:
+                            take_bursts = getattr(tetra, "take_bursts", None)
+                            if take_bursts is not None:
+                                for burst in take_bursts():
+                                    tetra_voice_pipeline.process_burst(burst)
+                            if tetra_voice_enabled and tetra_fs:
+                                count = int(round(len(z) * 8000.0 / tetra_fs))
+                                pcm = tetra_voice_pipeline.read_audio(count)
+                                tetra_voice_audio = tetra_voice_resampler.process(pcm)
                     self._tetra_tick += 1
                     if self._tetra_tick >= 40:
                         self._tetra_tick = 0
@@ -256,9 +295,10 @@ class SdrWorker(QThread):
             if len(audio):
                 if audiofx is not None:
                     audio = audiofx.process(audio)
-                if self.audio_sink is not None:
+                use_tetra_voice = tetra_voice_enabled and len(tetra_voice_audio) > 0
+                if self.audio_sink is not None and not use_tetra_voice:
                     self.audio_sink.push(audio)
-                if self.emit_audio:
+                if self.emit_audio and not use_tetra_voice:
                     self.audioReady.emit(audio)
                 for _name, dec in decoders.items():
                     try:
@@ -285,6 +325,11 @@ class SdrWorker(QThread):
                     if self._ft8_tick >= 20:
                         self._ft8_tick = 0
                         ft8.on_timer()                 # vide juste la sortie ; les lignes partent deja par ft8Ready
+            if tetra_voice_enabled and len(tetra_voice_audio):
+                if self.audio_sink is not None:
+                    self.audio_sink.push(tetra_voice_audio)
+                if self.emit_audio:
+                    self.audioReady.emit(tetra_voice_audio)
             chan_db = getattr(demod, "last_chan_db", None)
             self.smeterReady.emit((chan_db if chan_db is not None else power_dbfs(iq)) + self.calibration_db)
 

@@ -29,6 +29,17 @@ struct TetraPduInfo {
     int bits = 0;
 };
 
+struct TetraBurst {
+    std::string kind;
+    int slot = 0;
+    int start = 0;
+    std::vector<int8_t> bits;
+    std::vector<float> soft;
+    std::optional<TetraCellInfo> cell;
+    std::optional<int> frame;
+    std::optional<int> multiframe;
+};
+
 class TetraDemod {
 public:
     static constexpr double BAUD = 18000.0;
@@ -58,6 +69,7 @@ public:
     double sps() const { return sps_; }
     std::string status() const;
     std::vector<int8_t> get_last_burst() const;
+    std::vector<TetraBurst> take_bursts();
 
     void set_timeslot(int ts) { timeslot_filter_ = ts; }
     int timeslot_filter() const { return timeslot_filter_; }
@@ -119,6 +131,7 @@ private:
     std::vector<std::string> messages_;
     std::optional<std::tuple<int, int, int>> cell_sent_;
     std::deque<double> history_;
+    std::deque<TetraBurst> bursts_;
     BitsCallback bits_cb_;
     StatusCallback status_cb_;
 

@@ -295,6 +295,7 @@ class PyTetraDecoder:
         self.timeslot_filter = 0
         self._missed = 0
         self.messages = []
+        self._burst_queue = collections.deque()
         self._lock_sent = False
         self._cell_sent = None
         self.history = collections.deque(maxlen=1500)   # niveaux en dB, pour l'affichage
@@ -463,7 +464,7 @@ class PyTetraDecoder:
             self.slot_phase = start % BURST_BITS
         while self._next_burst is not None:
             start = self._next_burst
-            if start < 0 or start + NORMAL_TRAIN_START + 22 > n:
+            if start < 0 or start + BURST_BITS > n:
                 break
             sync_pos = start + SYNC_TRAIN_START
             normal_pos = start + NORMAL_TRAIN_START
@@ -504,12 +505,26 @@ class PyTetraDecoder:
                         self.timeslot = info["timeslot"]
                         self.frame = info["frame"]
                         self.multiframe = info["multiframe"]
+                        self.cell = info
                         key = (info["mcc"], info["mnc"], info["colour"])
                         if key != self._cell_sent:
                             self._cell_sent = key
-                            self.cell = info
                             self._emit("Cellule TETRA identifiée : pays %d, réseau %d, code couleur %d"
                                        % (info["mcc"], info["mnc"], info["colour"]))
+            event = {
+                "kind": kind,
+                "slot": slot,
+                "start": start,
+                "bits": b[start:start + BURST_BITS].copy(),
+                "soft": self._soft_all[start:start + BURST_BITS].copy()
+                if len(self._soft_all) >= start + BURST_BITS else None,
+                "cell": dict(self.cell) if self.cell else None,
+                "frame": self.frame,
+                "multiframe": self.multiframe,
+            }
+            self._burst_queue.append(event)
+            if len(self._burst_queue) > 256:
+                self._burst_queue.popleft()
             self._missed = 0
             self._next_burst = start + BURST_BITS
 
@@ -524,6 +539,18 @@ class PyTetraDecoder:
     def set_timeslot(self, ts):
         """Filtre d'affichage du timeslot (0 = auto)."""
         self.timeslot_filter = int(ts or 0)
+
+    def take_bursts(self):
+        """Retourne et vide les salves complètes découvertes depuis le dernier appel."""
+        bursts = list(self._burst_queue)
+        self._burst_queue.clear()
+        return bursts
+
+    def decode_voice(self):
+        pipeline = getattr(self, "voice_pipeline", None)
+        if pipeline is None:
+            return np.zeros(0, dtype=np.float32)
+        return pipeline.decode_voice()
 
     def get_ts_bits(self):
         """Derniers bits démodulés (pour l'affichage du panneau TETRA)."""
@@ -593,6 +620,11 @@ class TetraDecoder(PyTetraDecoder):
             self._impl.set_timeslot(ts)
         else:
             super().set_timeslot(ts)
+
+    def take_bursts(self):
+        if self._impl is not None:
+            return self._impl.take_bursts()
+        return super().take_bursts()
 
     def get_ts_bits(self):
         if self._impl is not None:

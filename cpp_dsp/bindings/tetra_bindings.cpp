@@ -43,6 +43,26 @@ py::array_t<int8_t> bits_to_array(const std::vector<int8_t>& bits) {
     return out;
 }
 
+py::array_t<float> soft_to_array(const std::vector<float>& values) {
+    py::array_t<float> out(values.size());
+    auto* ptr = static_cast<float*>(out.mutable_data());
+    std::copy(values.begin(), values.end(), ptr);
+    return out;
+}
+
+py::dict burst_to_dict(const TetraBurst& burst) {
+    py::dict out;
+    out["kind"] = burst.kind;
+    out["slot"] = burst.slot;
+    out["start"] = burst.start;
+    out["bits"] = bits_to_array(burst.bits);
+    out["soft"] = burst.soft.empty() ? py::object(py::none()) : py::object(soft_to_array(burst.soft));
+    out["cell"] = burst.cell ? py::object(cell_to_dict(*burst.cell)) : py::object(py::dict());
+    out["frame"] = burst.frame ? py::object(py::int_(*burst.frame)) : py::object(py::none());
+    out["multiframe"] = burst.multiframe ? py::object(py::int_(*burst.multiframe)) : py::object(py::none());
+    return out;
+}
+
 std::vector<std::complex<float>> to_complex_vector(
     py::array_t<std::complex<float>, py::array::c_style | py::array::forcecast> values) {
     const auto info = values.request();
@@ -102,6 +122,11 @@ PYBIND11_MODULE(sdr_dsp_tetra, m) {
         .def("status", &TetraDemod::status)
         .def("burst_rates", &TetraDemod::burst_rates)
         .def("get_last_burst", [](TetraDemod& self) { return bits_to_array(self.get_last_burst()); })
+        .def("take_bursts", [](TetraDemod& self) {
+            py::list out;
+            for (const auto& burst : self.take_bursts()) out.append(burst_to_dict(burst));
+            return out;
+        })
         .def_property_readonly("fs", &TetraDemod::fs)
         .def_property_readonly("sps", &TetraDemod::sps)
         .def_property_readonly("locked", &TetraDemod::locked)

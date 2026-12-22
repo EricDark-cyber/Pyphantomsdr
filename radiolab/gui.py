@@ -2918,8 +2918,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.radio.rx.set_tetra_improved(on)
 
     def on_tetra_voice(self, *_):
-        if self.ready() and hasattr(self.radio.rx, "tetra_voice"):
-            self.radio.rx.tetra_voice.set_enabled(self.tetra_voice.isChecked())
+        if self.ready() and hasattr(self.radio.rx, "set_tetra_voice"):
+            self.radio.rx.set_tetra_voice(self.tetra_voice.isChecked())
 
     def on_tetra_ts(self, index):
         if self.ready() and self.radio.rx.mode == "TETRA":

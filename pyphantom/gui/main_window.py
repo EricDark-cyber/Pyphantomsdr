@@ -429,6 +429,7 @@ class MainWindow(QMainWindow):
         self.tetra_check.toggled.connect(self._on_tetra_toggled)
         self.tetra_version_combo.currentTextChanged.connect(lambda _s: self._apply_tetra())
         self.tetra_slot_combo.currentIndexChanged.connect(self._on_tetra_slot)
+        self.tetra_voice_check.toggled.connect(self._on_tetra_voice)
         self.btn_tetra_clear.clicked.connect(self.tetra_list.clear)
         self.worker.tetraReady.connect(self._on_tetra_msg)
         self.worker.tetraStatus.connect(self.tetra_status_label.setText)
@@ -832,6 +833,7 @@ class MainWindow(QMainWindow):
             self.tetra_version_combo.currentText(),
             self.tetra_slot_combo.currentIndex(),
         )
+        self.worker.set_tetra_voice(self.tetra_voice_check.isChecked())
 
     def _on_tetra_toggled(self, on: bool) -> None:
         self._apply_tetra()
@@ -841,6 +843,9 @@ class MainWindow(QMainWindow):
 
     def _on_tetra_slot(self, idx: int) -> None:
         self.worker.set_tetra_slot(idx)
+
+    def _on_tetra_voice(self, on: bool) -> None:
+        self.worker.set_tetra_voice(on)
 
     def _on_tetra_msg(self, msg: str) -> None:
         self.tetra_list.insertItem(0, QListWidgetItem(f"{datetime.now():%H:%M:%S}  {msg}"))

@@ -125,7 +125,7 @@ with OpenACELPDecoder() as decoder:
 
 Each decoder instance keeps one timeslot state. Frames must contain exactly 137 binary values in B1..B137 order; the BFI is passed separately. The optional comparison test uses `OPENACELP_ADAPTER` and `OA_DECODE` environment variables.
 
-OpenACELP is GPL-3.0-or-later, while this project declares MIT in `pyproject.toml`. Review the license obligations before distributing a combined binary. The TCH/S channel decoder must supply validated frames and BFI before this adapter is connected to live voice.
+OpenACELP is GPL-3.0-or-later, while this project declares MIT in `pyproject.toml`. Review the license obligations before distributing a combined binary. `radiolab.dsp.tetra_channel` supplies validated TCH/S frames and BFI to `TetraVoicePipeline`; encrypted TEA traffic is not decrypted, and audio is routed for one selected timeslot at a time.
 
 ## Integration into PyPhantom
 

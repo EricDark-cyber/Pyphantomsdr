@@ -1,7 +1,7 @@
 """Décodage vocal TETRA pour RadioLab.
 
 Utilise OpenACELP (codec libre compatible ETSI EN 300 395-2)
-si disponible, sinon tente un décodage simplifié.
+si disponible, sinon utilise le décodeur ETSI sdecoder externe. Aucun faux audio n'est généré.
 """
 import numpy as np
 import subprocess
