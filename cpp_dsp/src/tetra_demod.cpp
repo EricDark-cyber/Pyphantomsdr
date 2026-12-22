@@ -285,6 +285,7 @@ void TetraDemod::reset() {
     residuals_.clear();
     p4_buffer_.clear();
     cfo_phase_ = 0.0;
+    rotation_ = 0.0;
     freq_error_hz_ = 0.0;
     quality_ = 0.0;
     all_bits_.clear();
@@ -363,7 +364,7 @@ void TetraDemod::demod() {
         if (have_prev_) {
             const Complex dc = sample * std::conj(prev_sample_);
             const double raw = std::arg(dc);
-            const double phase = wrap(raw - cfo_phase_);
+            const double phase = wrap(raw + rotation_ - cfo_phase_);
             int best = 0;
             double best_error = std::numeric_limits<double>::infinity();
             for (int k = 0; k < 4; ++k) {
@@ -415,7 +416,11 @@ void TetraDemod::demod() {
             for (size_t i = p4_buffer_.size() - count; i < p4_buffer_.size(); ++i) mean += p4_buffer_[i];
             mean /= static_cast<double>(count);
             const double target = wrap(std::arg(mean) - PI) / 4.0;
-            cfo_phase_ = wrap(cfo_phase_ + 0.5 * wrap(target - cfo_phase_));
+            double delta = wrap(target - cfo_phase_);
+            delta = std::fmod(delta + PI / 4, PI / 2);
+            if (delta < 0) delta += PI / 2;
+            delta -= PI / 4;
+            cfo_phase_ = wrap(cfo_phase_ + 0.5 * delta);
             freq_error_hz_ = cfo_phase_ / (2 * PI) * BAUD;
         }
         const size_t count = std::min<size_t>(residuals_.size(), 20000);
@@ -476,24 +481,38 @@ double TetraDemod::search_timing() {
         }
     }
 
-    std::vector<int8_t> bits;
-    bits.reserve(static_cast<size_t>(2 * (nsym - 1)));
-    for (int i = 1; i < nsym; ++i) {
-        const Complex dc = y_[index_at(best_phi, i)] * std::conj(y_[index_at(best_phi, i - 1)]);
-        const double phase = std::arg(dc);
-        int best = 0;
-        double best_error = std::numeric_limits<double>::infinity();
-        for (int k = 0; k < 4; ++k) {
-            const double error = std::abs(wrap(phase - STEPS[k]));
-            if (error < best_error) {
-                best_error = error;
-                best = k;
+    auto bits_for_rotation = [&](double rotation) {
+        std::vector<int8_t> bits;
+        bits.reserve(static_cast<size_t>(2 * (nsym - 1)));
+        for (int i = 1; i < nsym; ++i) {
+            const Complex dc = y_[index_at(best_phi, i)] * std::conj(y_[index_at(best_phi, i - 1)]);
+            const double phase = wrap(std::arg(dc) + rotation);
+            int best = 0;
+            double best_error = std::numeric_limits<double>::infinity();
+            for (int k = 0; k < 4; ++k) {
+                const double error = std::abs(wrap(phase - STEPS[k]));
+                if (error < best_error) {
+                    best_error = error;
+                    best = k;
+                }
             }
+            bits.push_back(BIT_MAP[best][0]);
+            bits.push_back(BIT_MAP[best][1]);
         }
-        bits.push_back(BIT_MAP[best][0]);
-        bits.push_back(BIT_MAP[best][1]);
+        return bits;
+    };
+    const double rotations[] = {0.0, PI / 2, PI, -PI / 2};
+    double best_rotation = 0.0;
+    int best_score = -1;
+    for (double rotation : rotations) {
+        const int score = train_score(bits_for_rotation(rotation));
+        if (score > best_score) {
+            best_score = score;
+            best_rotation = rotation;
+        }
     }
-    if (train_score(bits) < 5) return -1.0;
+    if (best_score < 5) return -1.0;
+    rotation_ = best_rotation;
     return best_phi;
 }
 

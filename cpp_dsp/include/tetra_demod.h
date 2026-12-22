@@ -108,6 +108,7 @@ private:
     std::vector<double> residuals_;
     std::vector<Complex> p4_buffer_;
     double cfo_phase_;
+    double rotation_;
     double freq_error_hz_;
     double quality_;
     std::vector<int8_t> all_bits_;

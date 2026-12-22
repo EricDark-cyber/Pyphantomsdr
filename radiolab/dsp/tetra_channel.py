@@ -546,3 +546,7 @@ class TrafficChannelDecoder:
         self._last_start = None
         self._usage = {1: None, 2: None, 3: None, 4: None}
         self._hold = {1: 0, 2: 0, 3: 0, 4: 0}
+        self.aach_ok = 0
+        self.aach_bad = 0
+        self.crc_ok = 0
+        self.crc_bad = 0
