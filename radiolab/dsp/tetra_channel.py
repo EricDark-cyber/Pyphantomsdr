@@ -10,6 +10,13 @@ import numpy as np
 
 from .tetra_viterbi import improved_viterbi
 
+try:
+    from sdr_dsp_tetra import decode_tch_slot_cpp as _cpp_decode_tch_slot
+    from sdr_dsp_tetra import decode_tch_half_cpp as _cpp_decode_tch_half
+except ImportError:
+    _cpp_decode_tch_slot = None
+    _cpp_decode_tch_half = None
+
 SPEECH_BITS = 137
 TCH_SLOT_BITS = 432
 TCH_HALF_BITS = 216
@@ -210,7 +217,10 @@ def _decode_half_type4(type4, soft=False):
 
 def decode_tch_slot(type4, soft=False):
     """Retourne les deux trames ``(bits, bfi, crc_ok)`` d'un slot complet."""
-    frame_a, frame_b, crc_ok = _decode_full_type4(type4, soft=soft)
+    values = np.asarray(type4).flatten()
+    if _cpp_decode_tch_slot is not None:
+        return _cpp_decode_tch_slot(values, soft=soft)
+    frame_a, frame_b, crc_ok = _decode_full_type4(values, soft=soft)
     return [
         {"bits": frame_a, "bfi": not crc_ok, "crc_ok": crc_ok, "index": 0},
         {"bits": frame_b, "bfi": not crc_ok, "crc_ok": crc_ok, "index": 1},
@@ -219,7 +229,10 @@ def decode_tch_slot(type4, soft=False):
 
 def decode_tch_half(type4, soft=False):
     """Décode le demi-slot de parole présent dans le second bloc."""
-    frame, crc_ok = _decode_half_type4(type4, soft=soft)
+    values = np.asarray(type4).flatten()
+    if _cpp_decode_tch_half is not None:
+        return _cpp_decode_tch_half(values, soft=soft)
+    frame, crc_ok = _decode_half_type4(values, soft=soft)
     return {"bits": frame, "bfi": not crc_ok, "crc_ok": crc_ok, "index": 1}
 
 

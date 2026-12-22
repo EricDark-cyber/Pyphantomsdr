@@ -61,6 +61,8 @@ class TetraVoicePipeline:
         return self._auto_timeslot
 
     def process_burst(self, burst):
+        if not self.enabled:
+            return []
         if not self._synchronized:
             if not isinstance(burst, dict) or burst.get("kind") != "synchro":
                 return []
@@ -78,7 +80,7 @@ class TetraVoicePipeline:
         if timeslot is None:
             return []
         selected = [frame for frame in frames if frame["timeslot"] == timeslot]
-        if not selected or not self.enabled:
+        if not selected:
             return selected
         audio = self.voice.process_frames(
             [(frame["bits"], frame["bfi"]) for frame in selected],

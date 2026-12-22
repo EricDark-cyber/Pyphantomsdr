@@ -5,6 +5,7 @@
 #include <pybind11/stl.h>
 
 #include "tetra_demod.h"
+#include "tetra_channel.h"
 
 namespace py = pybind11;
 using namespace sdr_dsp;
@@ -50,6 +51,30 @@ py::array_t<float> soft_to_array(const std::vector<float>& values) {
     return out;
 }
 
+py::array_t<uint8_t> speech_bits_to_array(const std::vector<uint8_t>& bits) {
+    py::array_t<uint8_t> out(bits.size());
+    auto* ptr = static_cast<uint8_t*>(out.mutable_data());
+    std::copy(bits.begin(), bits.end(), ptr);
+    return out;
+}
+
+py::dict speech_frame_to_dict(const TetraSpeechFrame& frame) {
+    py::dict out;
+    out["bits"] = speech_bits_to_array(frame.bits);
+    out["bfi"] = !frame.crc_ok;
+    out["crc_ok"] = frame.crc_ok;
+    out["index"] = frame.index;
+    return out;
+}
+
+std::vector<double> to_double_vector(
+    py::array_t<double, py::array::c_style | py::array::forcecast> values) {
+    const auto info = values.request();
+    if (info.ndim != 1) throw std::runtime_error("Expected a 1D array");
+    const double* ptr = static_cast<const double*>(info.ptr);
+    return std::vector<double>(ptr, ptr + info.shape[0]);
+}
+
 py::dict burst_to_dict(const TetraBurst& burst) {
     py::dict out;
     out["kind"] = burst.kind;
@@ -74,7 +99,17 @@ std::vector<std::complex<float>> to_complex_vector(
 }  // namespace
 
 PYBIND11_MODULE(sdr_dsp_tetra, m) {
-    m.doc() = "TETRA π/4-DQPSK demodulator and BSCH decoder";
+    m.doc() = "TETRA π/4-DQPSK demodulator, BSCH and TCH/S decoders";
+
+    m.def("decode_tch_slot_cpp", [](py::array_t<double, py::array::c_style | py::array::forcecast> values, bool soft) {
+        const auto frames = decode_tch_slot(to_double_vector(values), soft);
+        py::list out;
+        for (const auto& frame : frames) out.append(speech_frame_to_dict(frame));
+        return out;
+    }, py::arg("type4"), py::arg("soft") = false);
+    m.def("decode_tch_half_cpp", [](py::array_t<double, py::array::c_style | py::array::forcecast> values, bool soft) {
+        return speech_frame_to_dict(decode_tch_half(to_double_vector(values), soft));
+    }, py::arg("type4"), py::arg("soft") = false);
 
     py::class_<TetraDemod>(m, "TetraDemod")
         .def(py::init([](double fs, py::object bits_cb, py::object status_cb) {
