@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from radiolab.dsp.receiver import Receiver
 from radiolab.sources.iqfile import IQFileSource
-from radiolab.dsp.tetra import (TetraDecoder, rrc_taps, bits_to_phase_steps, TRAIN_NORMAL_1, TRAIN_NORMAL_2,
+from radiolab.dsp.tetra import (PyTetraDecoder, TetraDecoder, rrc_taps, bits_to_phase_steps, TRAIN_NORMAL_1, TRAIN_NORMAL_2,
                                 TRAIN_SYNC, NORMAL_TRAIN_START, SYNC_TRAIN_START, BURST_BITS, BSCH_SCRAMBLING,
                                 BSCH_ORDER, decode_bsch, decode_bsch_soft, crc16_ok)
 
@@ -65,8 +65,8 @@ def tetra_bits(n_bursts, seed=0, cell=None):
     return np.concatenate(out), kinds
 
 
-def modulate(bits, freq_hz, snr_db=25.0, seed=1, drift_hz_s=0.0):
-    phase = np.cumsum(bits_to_phase_steps(bits))
+def modulate(bits, freq_hz, snr_db=25.0, seed=1, drift_hz_s=0.0, rotation=0.0):
+    phase = np.cumsum(bits_to_phase_steps(bits) + rotation)
     up = np.zeros(len(phase) * SPS, dtype=np.complex128)
     up[::SPS] = np.exp(1j * phase)
     x = np.convolve(up, rrc_taps(SPS) * SPS, "same")
@@ -103,6 +103,41 @@ def test_demodulated_bits_match(snr_db, offset_hz):
     ref = bits[2000:12000]                                                # on cherche ce passage dans la sortie
     best = max(np.mean(out[s:s + len(ref)] == ref) for s in range(0, 6000, 2))
     assert best > 0.999 if snr_db >= 18 else best > 0.99                  # moins d'un bit faux sur 1000
+
+
+@pytest.mark.parametrize("rotation", [0.0, np.pi / 2, np.pi, -np.pi / 2])
+def test_phase_rotation_is_automatic(rotation):
+    from radiolab.dsp import tetra as tetra_module
+    from radiolab.dsp.tetra_improved import TetraDecoder as ImprovedTetraDecoder
+
+    bits, _ = tetra_bits(100, cell=(208, 74, 43))
+    iq = modulate(bits, 250.0, snr_db=30.0, drift_hz_s=25.0, rotation=rotation)
+    decoders = [PyTetraDecoder(FS)]
+    if tetra_module._CppTetraDemod is not None:
+        decoders.append(TetraDecoder(FS))
+    outputs = []
+    for dec in decoders:
+        chunks = []
+        original = dec._bits
+
+        def collect(value, original=original, chunks=chunks):
+            chunks.append(value.copy())
+            original(value)
+
+        dec._bits = collect
+        run(dec, iq)
+        outputs.append(np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int8))
+        assert dec.locked
+        assert dec.bsch_ok >= 3
+        assert (dec.cell["mcc"], dec.cell["mnc"], dec.cell["colour"]) == (208, 74, 43)
+    if len(outputs) == 2:
+        assert np.array_equal(outputs[0], outputs[1])
+
+    improved = ImprovedTetraDecoder(FS)
+    run(improved, iq)
+    assert improved.locked
+    assert improved.bsch_ok >= 3
+    assert (improved.cell["mcc"], improved.cell["mnc"], improved.cell["colour"]) == (208, 74, 43)
 
 
 def test_bursts_are_found_and_counted():

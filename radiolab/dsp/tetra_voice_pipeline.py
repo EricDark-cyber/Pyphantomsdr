@@ -16,6 +16,7 @@ class TetraVoicePipeline:
         self.timeslot = int(timeslot or 0)
         self.enabled = False
         self._auto_timeslot = None
+        self._synchronized = False
         self._audio = {ts: collections.deque(maxlen=64) for ts in (1, 2, 3, 4)}
 
     @property
@@ -26,9 +27,20 @@ class TetraVoicePipeline:
     def last_error(self):
         return self.voice.last_error
 
+    def _reset_stream(self):
+        self.traffic.reset()
+        self.voice.close()
+        self._synchronized = False
+        self._auto_timeslot = None
+        for queue in self._audio.values():
+            queue.clear()
+
     def set_enabled(self, enabled):
-        self.enabled = bool(enabled)
-        self.voice.set_enabled(self.enabled)
+        enabled = bool(enabled)
+        if enabled != self.enabled:
+            self._reset_stream()
+        self.enabled = enabled
+        self.voice.set_enabled(enabled)
 
     def set_timeslot(self, timeslot):
         selected = int(timeslot or 0)
@@ -36,8 +48,7 @@ class TetraVoicePipeline:
             raise ValueError("timeslot must be 0 (auto) or 1..4")
         if selected != self.timeslot:
             self.timeslot = selected
-            if self.timeslot == 0:
-                self._auto_timeslot = None
+            self._reset_stream()
 
     def _selected_timeslot(self, frames):
         if self.timeslot:
@@ -50,7 +61,17 @@ class TetraVoicePipeline:
         return self._auto_timeslot
 
     def process_burst(self, burst):
-        frames = self.traffic.feed_burst(burst)
+        if not self._synchronized:
+            if not isinstance(burst, dict) or burst.get("kind") != "synchro":
+                return []
+            self.traffic.reset()
+            self.voice.close()
+            frames = self.traffic.feed_burst(burst)
+            if not self.traffic.cell or self.traffic.timeslot not in (1, 2, 3, 4):
+                return []
+            self._synchronized = True
+        else:
+            frames = self.traffic.feed_burst(burst)
         if not frames:
             return []
         timeslot = self._selected_timeslot(frames)
@@ -100,6 +121,4 @@ class TetraVoicePipeline:
         return np.concatenate(chunks).astype(np.float32, copy=False)
 
     def close(self):
-        self.voice.close()
-        for queue in self._audio.values():
-            queue.clear()
+        self._reset_stream()

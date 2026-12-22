@@ -13,6 +13,7 @@ import numpy as np
 
 from .tetra import PyTetraDecoder as _PyTetraDecoder
 from .tetra import decode_bsch as _decode_bsch_en300392
+from .tetra import _d_to_bits
 
 BAUD = 18000.0
 BURST_BITS = 510
@@ -95,6 +96,7 @@ class TetraDecoder:
         self._burst_queue = collections.deque()
         self.history = collections.deque(maxlen=1500)
         self._freq_corr = 0.0
+        self._rotation = 0.0
 
     def process(self, z):
         if z is None or len(z) == 0:
@@ -131,7 +133,7 @@ class TetraDecoder:
             s = self.y[i]
             if self._prev is not None:
                 dc = s * np.conj(self._prev)
-                d = float(np.angle(dc))
+                d = _wrap(float(np.angle(dc)) + self._rotation)
                 k = int(np.argmin(np.abs(_wrap(d - _STEPS))))
                 self._res.append(float(_wrap(d - _STEPS[k])))
                 new.append(_BITS[k][0])
@@ -166,6 +168,18 @@ class TetraDecoder:
             v = float(np.mean(np.abs(_wrap(d - _STEPS[kk]))))
             if v < best_val:
                 best_val, best_phi = v, phi
+        idxs = np.minimum(np.round(best_phi + self.sps * np.arange(nsym)).astype(np.int64), n - 1)
+        s = self.y[idxs]
+        raw = np.angle(s[1:] * np.conj(s[:-1]))
+        best_score = -1
+        best_rotation = 0.0
+        for rotation in (0.0, np.pi / 2, np.pi, -np.pi / 2):
+            score = _PyTetraDecoder._train_score(_d_to_bits(_wrap(raw + rotation)))
+            if score > best_score:
+                best_score, best_rotation = score, rotation
+        if best_score < 5:
+            return None
+        self._rotation = best_rotation
         return best_phi
 
     def _scan_bursts(self):

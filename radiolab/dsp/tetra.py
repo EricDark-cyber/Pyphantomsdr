@@ -281,6 +281,7 @@ class PyTetraDecoder:
         self.quality = 0.0
         self.freq_error_hz = 0.0
         self._cfo_phase = 0.0
+        self._rotation = 0.0
         self._soft_all = np.zeros(0, dtype=np.float32)
         self.slot_counts = {1: 0, 2: 0, 3: 0, 4: 0}
         self.burst_index = 0
@@ -350,7 +351,7 @@ class PyTetraDecoder:
             if self._prev is not None:
                 dc = smp * np.conj(self._prev)
                 d_raw = float(np.angle(dc))
-                d = _wrap(d_raw - self._cfo_phase)
+                d = _wrap(d_raw + self._rotation - self._cfo_phase)
                 k = int(np.argmin(np.abs(_wrap(d - _STEPS))))
                 res = float(_wrap(d - _STEPS[k]))
                 self._res.append(res)
@@ -372,7 +373,9 @@ class PyTetraDecoder:
             if len(self._p4) > 200:
                 p4 = np.mean(np.asarray(self._p4[-20000:], dtype=np.complex128))
                 target = _wrap(float(np.angle(p4)) - np.pi) / 4.0
-                self._cfo_phase = _wrap(self._cfo_phase + 0.5 * _wrap(target - self._cfo_phase))
+                delta = _wrap(target - self._cfo_phase)
+                delta = (delta + np.pi / 4) % (np.pi / 2) - np.pi / 4
+                self._cfo_phase = _wrap(self._cfo_phase + 0.5 * delta)
                 self.freq_error_hz = float(self._cfo_phase / (2 * np.pi) * self.baud)
             r = np.asarray(self._res[-20000:])
             self.quality = float(np.clip(1 - np.mean(np.abs(r)) / (np.pi / 4), 0, 1))
@@ -409,8 +412,16 @@ class PyTetraDecoder:
                 best_val, best_phi = v, phi
         idxs = np.minimum(np.round(best_phi + self.sps * np.arange(nsym)).astype(np.int64), n - 1)
         s = self.y[idxs]
-        if self._train_score(_d_to_bits(np.angle(s[1:] * np.conj(s[:-1])))) < 5:
+        raw = np.angle(s[1:] * np.conj(s[:-1]))
+        best_score = -1
+        best_rotation = 0.0
+        for rotation in (0.0, np.pi / 2, np.pi, -np.pi / 2):
+            score = self._train_score(_d_to_bits(_wrap(raw + rotation)))
+            if score > best_score:
+                best_score, best_rotation = score, rotation
+        if best_score < 5:
             return None
+        self._rotation = best_rotation
         return best_phi
 
     @staticmethod

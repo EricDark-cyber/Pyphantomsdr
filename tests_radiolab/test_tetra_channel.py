@@ -140,6 +140,7 @@ class _FakeVoice:
 
     def __init__(self):
         self.enabled = False
+        self.close_calls = 0
 
     def set_enabled(self, enabled):
         self.enabled = enabled
@@ -150,7 +151,7 @@ class _FakeVoice:
         return np.full(240 * len(frames), timeslot, dtype=np.float32)
 
     def close(self):
-        pass
+        self.close_calls += 1
 
 
 def test_voice_pipeline_routes_one_timeslot():
@@ -185,3 +186,58 @@ def test_sync_event_refreshes_timeslot_frame_and_multiframe():
     assert decoder.timeslot == 2
     assert decoder.frame == 7
     assert decoder.multiframe == 3
+
+
+def test_voice_pipeline_waits_for_valid_sync():
+    voice = _FakeVoice()
+    pipeline = TetraVoicePipeline(voice, timeslot=1)
+    pipeline.set_enabled(True)
+    assert pipeline.process_burst(_burst_event(FULL_TYPE4)) == []
+    assert pipeline.traffic.cell is None
+    pipeline.process_burst(_sync_event())
+    assert pipeline._synchronized
+    frames = pipeline.process_burst(_burst_event(FULL_TYPE4))
+    assert len(frames) == 2
+    assert not any(frame["bfi"] for frame in frames)
+
+
+def test_voice_pipeline_timeslot_change_resets_stream():
+    voice = _FakeVoice()
+    pipeline = TetraVoicePipeline(voice, timeslot=1)
+    pipeline.set_enabled(True)
+    pipeline.process_burst(_sync_event())
+    pipeline.process_burst(_burst_event(FULL_TYPE4))
+    assert pipeline._audio[1]
+
+    pipeline.set_timeslot(2)
+    assert not pipeline._synchronized
+    assert pipeline.traffic.cell is None
+    assert voice.close_calls >= 2
+    assert np.all(pipeline.read_audio(480) == 0)
+    assert pipeline.process_burst(_burst_event(FULL_TYPE4)) == []
+
+    sync = _sync_event()
+    sync["cell"] = dict(CELL, timeslot=1)
+    pipeline.process_burst(sync)
+    frames = pipeline.process_burst(_burst_event(FULL_TYPE4))
+    assert len(frames) == 2
+    assert all(frame["timeslot"] == 2 for frame in frames)
+    assert np.all(pipeline.read_audio(480) == 2)
+
+    pipeline.set_enabled(False)
+    pipeline.set_enabled(True)
+    assert not pipeline._synchronized
+    assert pipeline.process_burst(_burst_event(FULL_TYPE4)) == []
+
+
+def test_traffic_reset_clears_statistics():
+    decoder = TrafficChannelDecoder()
+    decoder.feed_burst(_sync_event())
+    decoder.feed_burst(_burst_event(FULL_TYPE4))
+    assert decoder.aach_ok > 0
+    assert decoder.crc_ok > 0
+    decoder.reset()
+    assert decoder.aach_ok == 0
+    assert decoder.aach_bad == 0
+    assert decoder.crc_ok == 0
+    assert decoder.crc_bad == 0
