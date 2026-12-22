@@ -150,15 +150,16 @@ class Reader:
 
 DIRECT = 'direct'; SWITCH = 'switch'; SWITCH_NOT = 'switch_not'; PRESENCE = 'presence'; OPTIONS = 'options'; MORE = 'more'; JAMP = 'jamp'; JAMP_NOT = 'jamp_not'
 
-def parse_rules(reader, rules, result):
+def parse_rules(reader, rules, result, strict=False):
     skip = 0
     for rule in rules:
         name, length, kind, *ext = rule
         if skip:
             skip -= 1
             continue
-        if reader.offset >= len(reader.bits):
+        if reader.offset >= len(reader.bits) or (strict and length and reader.offset + length > len(reader.bits)):
             result['out_of_buffer'] = 1
+            reader.offset = len(reader.bits)
             return reader.offset
         value = bits_int(reader.bits, reader.offset, length) if reader.offset + length <= len(reader.bits) else 0
         if kind == DIRECT:
@@ -276,6 +277,9 @@ def parse_mle(reader, result):
     return False
 
 CMCE_NAMES = {0:'D_Alert',1:'D_Call_Proceeding',2:'D_Connect',3:'D_Connect_Acknowledge',4:'D_Disconnect',5:'D_Info',6:'D_Release',7:'D_Setup',8:'D_Status',9:'D_TX_Ceased',10:'D_TX_Continue',11:'D_TX_Granted',12:'D_TX_Wait',13:'D_TX_Interrupt',14:'D_Call_Restore',15:'D_SDS_Data',16:'D_Facility'}
+SDS_PROTOCOL_NAMES = {2: 'Simple_text_msg', 3: 'Simple_location_system', 9: 'Simple_immediate_text',
+                      10: 'Location_information_protokol', 130: 'Text_Messaging_TL',
+                      131: 'Location_System_TL', 137: 'Immediate_text_messaging_TL'}
 
 D_CONNECT_RULES = [
     ('call_identifier',14,DIRECT),('call_time_out',4,DIRECT),('hook_method',1,DIRECT),('simplex_duplex',1,DIRECT),
@@ -326,12 +330,57 @@ D_SDS_DATA_RULES = [
     ('user_defined_data4_length',11,SWITCH,'short_data_type_identifier',3),
 ]
 
+D_INFO_RULES = [
+    ('call_identifier',14,DIRECT),('reset_call_time_out',1,DIRECT),('poll_request',1,DIRECT),
+    ('options_bit',1,OPTIONS),('presence_bit',1,PRESENCE,1),('new_call_identifier',14,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('call_time_out',4,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('call_time_out_setup_phase',3,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('call_ownership',1,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('modify',9,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('call_status',3,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('temporary_address',24,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('notification_indicator',6,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('poll_response_percentage',6,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('poll_response_number',6,DIRECT),('more_bit',1,MORE),
+]
+
+D_NWRK_BROADCAST_RULES = [
+    ('cell_reselect_parameters',16,DIRECT),('cell_service_level',2,DIRECT),('options_bit',1,OPTIONS),
+    ('presence_bit',1,PRESENCE,3),('network_time',24,DIRECT),('local_time_offset_sign',1,DIRECT),
+    ('local_time_offset',23,DIRECT),('presence_bit',1,PRESENCE,1),
+    ('number_of_neighbour_cells_element',3,DIRECT),
+]
+
+NEIGHBOUR_CELL_RULES = [
+    ('cell_identifier',5,DIRECT),('cell_reselection_types_supported',2,DIRECT),
+    ('neighbour_cell_synchronised',1,DIRECT),('neighbour_cell_service_level',2,DIRECT),
+    ('main_carrier_number',12,DIRECT),('options_bit',1,OPTIONS),
+    ('presence_bit',1,PRESENCE,1),('main_carrier_number_extension',10,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('neighbour_mcc',10,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('neighbour_mnc',14,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('neighbour_la',14,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('maximum_ms_transmit_power',3,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('minimum_rx_access_level',4,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('subscriber_class',16,DIRECT),
+    ('presence_bit',1,PRESENCE,12),('registration_required',1,DIRECT),
+    ('de_registration_required',1,DIRECT),('priority_cell',1,DIRECT),
+    ('cell_never_uses_minimum_mode',1,DIRECT),('migration_supported',1,DIRECT),
+    ('system_wide_services',1,DIRECT),('tetra_voice_service',1,DIRECT),
+    ('circuit_mode_data_service',1,DIRECT),('reserved',1,DIRECT),('sndcp_service',1,DIRECT),
+    ('air_interface_encryption',1,DIRECT),('advanced_link_supported',1,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('timeshare_cell_and_ai_encryption',5,DIRECT),
+    ('presence_bit',1,PRESENCE,1),('tdma_frame_offset',6,DIRECT),
+]
+
+
 def parse_cmce(reader, result):
     cmce_type = reader.get(5)
     result['cmce_type'] = cmce_type
     result['cmce_name'] = CMCE_NAMES.get(cmce_type, str(cmce_type))
     if cmce_type == 2:
         parse_rules(reader, D_CONNECT_RULES, result)
+    elif cmce_type == 5:
+        parse_rules(reader, D_INFO_RULES, result, strict=True)
     elif cmce_type == 6:
         parse_rules(reader, D_RELEASE_RULES, result)
     elif cmce_type == 7:
@@ -353,7 +402,31 @@ def parse_cmce(reader, result):
 def parse_mle_primitive(reader, result):
     primitive = reader.get(3)
     result['mle_primitive'] = primitive
-    return primitive == 2
+    result['mle_primitive_name'] = 'D_NWRK_BROADCAST' if primitive == 2 else str(primitive)
+    if primitive != 2:
+        return False
+    network = {}
+    parse_rules(reader, D_NWRK_BROADCAST_RULES, network, strict=True)
+    result['network_info'] = network
+    result['neighbours'] = []
+    if network.get('out_of_buffer'):
+        result['out_of_buffer'] = 1
+        return False
+    count = network.get('number_of_neighbour_cells_element', 0)
+    neighbours = []
+    for _ in range(min(count, 32)):
+        neighbour = {}
+        parse_rules(reader, NEIGHBOUR_CELL_RULES, neighbour, strict=True)
+        if 'cell_identifier' in neighbour:
+            neighbours.append(neighbour)
+        if neighbour.get('out_of_buffer'):
+            result['out_of_buffer'] = 1
+            result['neighbours'] = neighbours
+            return False
+    if count > 32:
+        result['neighbours_truncated'] = True
+    result['neighbours'] = neighbours
+    return True
 
 def _text_bytes(reader):
     count = reader.remaining() // 8
@@ -369,37 +442,79 @@ def _location_degrees(result):
         result["longitude_deg"] = longitude - 360.0 if longitude >= 180.0 else longitude
 
 
+SDS_TEXT_RULES = [
+    ("time_stamp_used", 1, DIRECT), ("text_coding_scheme", 7, DIRECT),
+    ("timeframe_type", 2, SWITCH, "time_stamp_used", 1),
+    ("reserved", 2, SWITCH, "time_stamp_used", 1),
+    ("month", 4, SWITCH, "time_stamp_used", 1),
+    ("day", 5, SWITCH, "time_stamp_used", 1),
+    ("hour", 5, SWITCH, "time_stamp_used", 1),
+    ("minute", 6, SWITCH, "time_stamp_used", 1),
+]
+
+SDS_ENCODINGS = {
+    1: "iso-8859-1", 2: "iso-8859-2", 3: "iso-8859-3", 4: "iso-8859-4",
+    5: "iso-8859-5", 6: "iso-8859-6", 7: "iso-8859-7", 8: "iso-8859-8",
+    9: "iso-8859-9", 10: "iso-8859-10", 11: "iso-8859-13", 12: "iso-8859-14",
+    13: "iso-8859-15",
+}
+
+
+def _parse_sds_text(reader, result):
+    parse_rules(reader, SDS_TEXT_RULES, result, strict=True)
+    if result.get("out_of_buffer"):
+        return
+    raw = _text_bytes(reader)
+    if not raw:
+        return
+    encoding = SDS_ENCODINGS.get(result.get("text_coding_scheme", 1))
+    if encoding is None:
+        result["text_encoding_unknown"] = True
+        return
+    result["text"] = raw.decode(encoding, errors="replace").rstrip("\x00")
+
+
+def _parse_sds_tl_header(reader, result):
+    if reader.remaining() < 4:
+        result["out_of_buffer"] = 1
+        return False
+    message_type = reader.get(4)
+    result["sds_tl_message_type"] = message_type
+    if message_type in (0, 1):
+        result["sds_tl_forward_report"] = True
+        return False
+    if message_type not in (2, 3):
+        result["sds_tl_unsupported"] = True
+        return False
+    return True
+
+
 def parse_sds(bits, result):
     reader = Reader(bits)
+    if reader.remaining() < 8:
+        result["out_of_buffer"] = 1
+        return False
     protocol = reader.get(8)
     result["sds_protocol"] = protocol
-    if protocol in (2, 9):
-        parse_rules(reader, [("time_stamp_used", 1, DIRECT), ("text_coding_scheme", 7, DIRECT),
-                             ("timeframe_type", 2, SWITCH, "time_stamp_used", 1),
-                             ("reserved", 2, SWITCH, "time_stamp_used", 1),
-                             ("month", 4, SWITCH, "time_stamp_used", 1),
-                             ("day", 5, SWITCH, "time_stamp_used", 1),
-                             ("hour", 5, SWITCH, "time_stamp_used", 1),
-                             ("minute", 6, SWITCH, "time_stamp_used", 1)], result)
-        raw = _text_bytes(reader)
-        if raw:
-            encodings = {2: "iso-8859-2", 3: "iso-8859-3", 4: "iso-8859-4", 5: "iso-8859-5",
-                         6: "iso-8859-6", 7: "iso-8859-7", 8: "iso-8859-8", 9: "iso-8859-9",
-                         10: "iso-8859-10", 11: "iso-8859-13", 12: "iso-8859-14", 13: "iso-8859-15"}
-            encoding = encodings.get(result.get("text_coding_scheme", 1), "iso-8859-1")
-            try:
-                result["text"] = raw.decode(encoding, errors="replace").rstrip("\x00")
-            except LookupError:
-                result["text"] = raw.decode("iso-8859-1", errors="replace").rstrip("\x00")
-    elif protocol == 3:
+    if protocol > 127 and not _parse_sds_tl_header(reader, result):
+        return True
+    if protocol in (2, 9, 130, 137):
+        _parse_sds_text(reader, result)
+    elif protocol in (3, 131):
+        if reader.remaining() < 8:
+            result["out_of_buffer"] = 1
+            return False
         coding = reader.get(8)
         result["location_system_coding"] = coding
         if coding == 0:
             result["text_coding_scheme"] = 1
-            raw = _text_bytes(reader)
-            if raw:
-                result["text"] = raw.decode("iso-8859-1", errors="replace").rstrip("\x00")
+            _parse_sds_text(reader, result)
+        else:
+            result["location_system_unsupported"] = True
     elif protocol == 10:
+        if reader.remaining() < 2:
+            result["out_of_buffer"] = 1
+            return False
         pdu_type = reader.get(2)
         result["location_pdu_type"] = pdu_type
         if pdu_type == 0:
@@ -408,7 +523,8 @@ def parse_sds(bits, result):
                                  ("horizontal_velocity", 7, DIRECT), ("direction_of_travel", 4, DIRECT),
                                  ("options_bit", 1, OPTIONS), ("reason_for_sending", 8, DIRECT),
                                  ("user_defined_data", 8, DIRECT)], result)
-            _location_degrees(result)
+            if not result.get("out_of_buffer"):
+                _location_degrees(result)
     return True
 
 MAC_END_RULES = [
@@ -570,9 +686,13 @@ class TetraControlDecoder:
 
     def reset(self):
         self.cell = {}
+        self.sync_info = {}
         self.system_info = {}
+        self.network_info = {}
+        self.neighbours = []
         self.calls = {}
         self.messages = collections.deque(maxlen=200)
+        self.raw_messages = collections.deque(maxlen=300)
         self.counts = collections.Counter()
         self._call_signatures = {}
         self._system_signature = None
@@ -587,6 +707,67 @@ class TetraControlDecoder:
         if adjustment is None:
             return None
         return info["frequency_band"] * 100000000 + info["main_carrier"] * 25000 + adjustment
+
+    def current_cell_info(self):
+        info = {}
+        for source in (self.cell, self.sync_info, self.system_info):
+            info.update(source)
+        for key, value in self.network_info.items():
+            info['network_' + key] = value
+        frequency = self._frequency(info)
+        if frequency is not None:
+            info['main_frequency'] = frequency
+        return info
+
+    def groups(self):
+        grouped = {}
+        for call_id, call in self.calls.items():
+            if call.get('type') != 1:
+                continue
+            ssi = call.get('to')
+            if not ssi:
+                continue
+            group = grouped.setdefault(ssi, {
+                'ssi': ssi,
+                'name': call.get('to_name') or call.get('group_name') or '',
+                'priority': call.get('group_priority'),
+                'calls': [],
+            })
+            group['calls'].append(call_id)
+        return [grouped[ssi] for ssi in sorted(grouped)]
+
+    def _add_raw(self, result):
+        if result.get('cmce_name'):
+            text = result['cmce_name']
+            if 'call_identifier' in result:
+                text += ' appel %s' % result['call_identifier']
+            if result.get('text'):
+                text += ' : ' + result['text']
+            elif result.get('sds_protocol') is not None:
+                protocol = result['sds_protocol']
+                text += ' : SDS ' + SDS_PROTOCOL_NAMES.get(protocol, str(protocol))
+                if result.get('sds_tl_message_type') is not None:
+                    text += ' TL type %s' % result['sds_tl_message_type']
+                if 'latitude_deg' in result and 'longitude_deg' in result:
+                    text += ' : position %.6f, %.6f' % (result['latitude_deg'], result['longitude_deg'])
+            elif result.get('network_info') is not None:
+                text += ' : diffusion réseau'
+        elif result.get('sds_protocol') is not None:
+            protocol = result['sds_protocol']
+            text = 'SDS ' + SDS_PROTOCOL_NAMES.get(protocol, str(protocol))
+            if result.get('text'):
+                text += ' : ' + result['text']
+            elif 'latitude_deg' in result and 'longitude_deg' in result:
+                text += ' : position %.6f, %.6f' % (result['latitude_deg'], result['longitude_deg'])
+        elif result.get('mle_primitive_name') is not None:
+            text = result['mle_primitive_name']
+            if result.get('network_info') is not None:
+                text += ' : %d cellule(s) voisine(s)' % len(result.get('neighbours', []))
+                if result.get('out_of_buffer'):
+                    text += ' (incomplet)'
+        else:
+            return
+        self.raw_messages.append({'text': text, 'kind': 'raw'})
 
     def _add_message(self, text, **fields):
         entry = {"text": text}
@@ -607,6 +788,10 @@ class TetraControlDecoder:
             call["type"] = result["basic_service_communication_type"]
         if "carrier_number" in result:
             call["carrier"] = result["carrier_number"]
+        if "call_priority" in result:
+            call["priority"] = result["call_priority"]
+        if "call_status" in result:
+            call["status"] = result["call_status"]
         cmce = result.get("cmce_name")
         if cmce in ("D_Connect", "D_Setup", "D_TX_Granted"):
             if "transmitting_party_address_ssi" in result:
@@ -618,16 +803,30 @@ class TetraControlDecoder:
             call["encrypted"] = bool(encrypted)
             if "simplex_duplex" in result:
                 call["duplex"] = result["simplex_duplex"]
-        if cmce in ("D_TX_Ceased", "D_Release", "D_Disconnect"):
+        if cmce in ("D_Release", "D_Disconnect"):
             call["from"] = 0
-        if "timeslot_assigned" in result:
-            call["assigned_slot"] = result["timeslot_assigned"]
-        else:
-            slot = int(burst.get("slot") or 0)
-            if slot in (1, 2, 3, 4):
-                call["assigned_slot"] = 0x10 >> slot
+            call["assigned_slot"] = 0
+        elif cmce == "D_TX_Ceased":
+            call["from"] = 0
+        elif cmce == "D_Info":
+            if "slot_granting_element" in result or "timeslot_assigned" in result:
+                if "ssi" in result:
+                    call["from"] = result["ssi"]
+                if "timeslot_assigned" in result:
+                    call["assigned_slot"] = result["timeslot_assigned"]
+                else:
+                    slot = int(burst.get("slot") or 0)
+                    if slot in (1, 2, 3, 4):
+                        call["assigned_slot"] = 0x10 >> slot
+        elif cmce in ("D_Connect", "D_Setup", "D_TX_Granted") or "timeslot_assigned" in result:
+            if "timeslot_assigned" in result:
+                call["assigned_slot"] = result["timeslot_assigned"]
+            else:
+                slot = int(burst.get("slot") or 0)
+                if slot in (1, 2, 3, 4):
+                    call["assigned_slot"] = 0x10 >> slot
         signature = (cmce, call.get("from"), call.get("to"), call.get("assigned_slot"),
-                     call.get("encrypted"), call.get("duplex"))
+                     call.get("encrypted"), call.get("duplex"), call.get("status"), call.get("priority"))
         if self._call_signatures.get(call_id) != signature:
             self._call_signatures[call_id] = signature
             self._add_message(
@@ -643,7 +842,9 @@ class TetraControlDecoder:
         return ",".join(names) if names else "—"
 
     def _handle_result(self, result, burst):
-        if result.get("parse_error") or result.get("out_of_buffer"):
+        if result.get("parse_error"):
+            return
+        if result.get("out_of_buffer") and result.get("network_info") is None:
             return
         if result.get("mac_type") == 2 and result.get("broadcast_subtype") == 0:
             if "location_area" in result and "main_carrier" in result:
@@ -656,6 +857,11 @@ class TetraControlDecoder:
                     self._system_signature = signature
                     self._add_message("Informations système : LA %s, porteuse principale %s Hz" % (
                         result["location_area"], frequency if frequency is not None else "—"), kind="system")
+        if result.get("network_info") is not None:
+            self.network_info.update(result["network_info"])
+            self.neighbours = [dict(item) for item in result.get("neighbours", [])]
+            suffix = " incomplète" if result.get("out_of_buffer") else ""
+            self._add_message("Diffusion réseau%s : %d cellule(s) voisine(s)" % (suffix, len(self.neighbours)), kind="network")
         if "cmce_name" in result:
             self._update_call(result, burst)
         if result.get("text"):
@@ -664,7 +870,11 @@ class TetraControlDecoder:
             self._add_message("SDS position : %.6f, %.6f" % (
                 result["latitude_deg"], result["longitude_deg"]), kind="sds")
         elif result.get("sds_protocol") is not None and not result.get("cmce_name"):
-            self._add_message("SDS protocole %s" % result["sds_protocol"], kind="sds")
+            if result.get("sds_tl_forward_report"):
+                self._add_message("SDS TL forwarding/reporting : texte non décodé", kind="sds")
+            else:
+                self._add_message("SDS protocole %s" % result["sds_protocol"], kind="sds")
+        self._add_raw(result)
 
     def process_burst(self, burst):
         if not isinstance(burst, dict):
@@ -678,6 +888,7 @@ class TetraControlDecoder:
         self.cell = dict(cell)
         kind = burst.get("kind")
         if kind == "synchro":
+            self.sync_info = dict(cell)
             candidates = (("bkn2", bits[282:498], False),)
         else:
             candidates = (

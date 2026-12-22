@@ -210,9 +210,28 @@ def _viterbi(mother, present, soft=False):
     return bits, distance if soft else int(round(distance))
 
 
+def _bsch_fields(dec, corrected):
+    return {
+        "system_code": _get(dec, 0, 4),
+        "colour": _get(dec, 4, 6),
+        "timeslot": _get(dec, 10, 2) + 1,
+        "frame": _get(dec, 12, 5),
+        "multiframe": _get(dec, 17, 6),
+        "sharing_mode": _get(dec, 23, 2),
+        "ts_reserved_frames": _get(dec, 25, 3),
+        "uplane_dtx": _get(dec, 28, 1),
+        "frame18_extension": _get(dec, 29, 1),
+        "mcc": _get(dec, 31, 10),
+        "mnc": _get(dec, 41, 14),
+        "neighbour_cell_broadcast": _get(dec, 55, 2),
+        "cell_service_level": _get(dec, 57, 2),
+        "late_entry_info": _get(dec, 59, 1),
+        "corrected": corrected,
+    }
+
+
 def decode_bsch(block):
-    """Décode un bloc BSCH de 120 bits -> dict (mcc, mnc, colour, timeslot, frame, multiframe, corrected)
-    ou None si le CRC échoue."""
+    """Décode un bloc BSCH de 120 bits ou retourne None si le CRC échoue."""
     b = np.asarray(block).astype(np.int8).flatten()
     if len(b) != BSCH_LEN:
         return None
@@ -220,15 +239,7 @@ def decode_bsch(block):
     dec, dist = _viterbi(mother, present)
     if not crc16_ok(dec[:76]):
         return None
-    return {
-        "colour": _get(dec, 4, 6),
-        "timeslot": _get(dec, 10, 2) + 1,
-        "frame": _get(dec, 12, 5),
-        "multiframe": _get(dec, 17, 6),
-        "mcc": _get(dec, 31, 10),
-        "mnc": _get(dec, 41, 14),
-        "corrected": dist,
-    }
+    return _bsch_fields(dec, dist)
 
 
 
@@ -241,15 +252,7 @@ def decode_bsch_soft(llr):
     dec, dist = _viterbi(mother, present, soft=True)
     if not crc16_ok(dec[:76]):
         return None
-    return {
-        "colour": _get(dec, 4, 6),
-        "timeslot": _get(dec, 10, 2) + 1,
-        "frame": _get(dec, 12, 5),
-        "multiframe": _get(dec, 17, 6),
-        "mcc": _get(dec, 31, 10),
-        "mnc": _get(dec, 41, 14),
-        "corrected": int(round(dist)),
-    }
+    return _bsch_fields(dec, int(round(dist)))
 
 
 class PyTetraDecoder:

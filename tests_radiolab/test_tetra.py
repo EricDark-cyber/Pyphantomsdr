@@ -180,6 +180,14 @@ def test_bsch_block_roundtrip_and_error_correction():
     block = encode_bsch(208, 1234, 43, timeslot=3, frame=17, multiframe=42)
     info = decode_bsch(block)
     assert (info["mcc"], info["mnc"], info["colour"], info["timeslot"], info["frame"], info["multiframe"]) == (208, 1234, 43, 3, 17, 42)
+    assert info["system_code"] == 0
+    assert info["sharing_mode"] == 0
+    assert info["ts_reserved_frames"] == 0
+    assert info["uplane_dtx"] == 0
+    assert info["frame18_extension"] == 0
+    assert info["neighbour_cell_broadcast"] == 3
+    assert info["cell_service_level"] == 0
+    assert info["late_entry_info"] == 1
     assert info["corrected"] == 0
     noisy = block.copy(); noisy[[5, 47, 99]] ^= 1                # trois bits faux : le code les corrige
     info = decode_bsch(noisy)

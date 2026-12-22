@@ -1340,7 +1340,8 @@ def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):
 
     control = win.radio.rx.tetra_control
     control.system_info.update({"location_area": 16, "main_frequency": 428037500})
-    control.calls[192] = {"call_id": 192, "from": 37056, "to": 27900, "assigned_slot": 4, "updated": 1}
+    control.calls[192] = {"call_id": 192, "from": 37056, "to": 27900, "assigned_slot": 4, "updated": 1,
+                          "type": 1, "carrier": 1121, "encrypted": False, "duplex": 0}
     control.messages.append({"text": "D_Setup appel 192", "kind": "call"})
     win.update_info()
     assert win.tetra_la.text_ == "LA: 16"
@@ -1348,4 +1349,12 @@ def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):
     assert win.tetra_from_labels[1].text_ == "37056"
     assert win.tetra_to_labels[1].text_ == "27900"
     assert "D_Setup appel 192" in win.tetra_sds.text_
+    win.on_tetra_netinfo()
+    assert win.tetra_network_dialog.tabs.count() == 4
+    assert [win.tetra_network_dialog.tabs.tabText(i) for i in range(4)] == [
+        "Calls", "Groups", "Current cell", "Neighbour cell"]
+    from radiolab.tetra_network_info import _call_rows, _group_rows
+    assert _call_rows(control)[0][1] == "Group"
+    assert _call_rows(control)[0][6] == "Clear"
+    assert _group_rows(control) == [[27900, "", "—"]]
     win.closeEvent(fakeqt.Any())
