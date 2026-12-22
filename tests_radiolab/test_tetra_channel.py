@@ -164,6 +164,15 @@ def test_voice_pipeline_routes_one_timeslot():
     assert np.all(audio == 1)
 
 
+def test_voice_pipeline_disabled_skips_traffic_decoding():
+    pipeline = TetraVoicePipeline(_FakeVoice())
+    assert pipeline.process_burst(_sync_event()) == []
+    assert pipeline.process_burst(_burst_event(FULL_TYPE4)) == []
+    assert pipeline.traffic.cell is None
+    assert pipeline.traffic.crc_ok == 0
+    assert pipeline.traffic.crc_bad == 0
+
+
 def test_voice_pipeline_auto_selects_crc_valid_timeslot():
     pipeline = TetraVoicePipeline(_FakeVoice())
     pipeline.set_enabled(True)
