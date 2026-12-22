@@ -231,3 +231,35 @@ def test_receiver_can_switch_tetra_versions():
     assert type(rx.digi).__module__ == "radiolab.dsp.tetra_improved"
     rx.set_tetra_improved(False)
     assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
+
+
+def test_cpp_decoder_matches_python_on_same_signal():
+    from radiolab.dsp import tetra as tetra_module
+
+    if tetra_module._CppTetraDemod is None:
+        pytest.skip("extension C++ TETRA indisponible")
+    bits, _ = tetra_bits(180, cell=(262, 1001, 17))
+    iq = modulate(bits, 200.0, snr_db=30.0, seed=7)
+    python_decoder = tetra_module.PyTetraDecoder(FS)
+    cpp_decoder = tetra_module.TetraDecoder(FS)
+    python_chunks = []
+    cpp_chunks = []
+    original = python_decoder._bits
+    python_decoder._bits = lambda b: (python_chunks.append(b.copy()), original(b))[1]
+    cpp_decoder._bits = lambda b: cpp_chunks.append(b.copy())
+    for start in range(0, len(iq), 20000):
+        block = iq[start:start + 20000]
+        python_decoder.process(block)
+        cpp_decoder.process(block)
+    python_bits = np.concatenate(python_chunks)
+    cpp_bits = np.concatenate(cpp_chunks)
+    assert np.array_equal(cpp_bits, python_bits)
+    assert cpp_decoder.counts == python_decoder.counts
+    assert cpp_decoder.slot_counts == python_decoder.slot_counts
+    assert cpp_decoder.bsch_ok == python_decoder.bsch_ok
+    assert cpp_decoder.bsch_bad == python_decoder.bsch_bad
+    assert cpp_decoder.cell == python_decoder.cell
+    assert cpp_decoder.locked == python_decoder.locked
+    assert abs(cpp_decoder.quality - python_decoder.quality) < 1e-6
+    assert abs(cpp_decoder.freq_error_hz - python_decoder.freq_error_hz) < 1e-6
+    assert cpp_decoder.status() == python_decoder.status()

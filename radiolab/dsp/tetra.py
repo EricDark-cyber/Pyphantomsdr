@@ -223,7 +223,7 @@ def decode_bsch_soft(llr):
     }
 
 
-class TetraDecoder:
+class PyTetraDecoder:
     """Démodulateur pi/4-DQPSK + repérage des salves TETRA sur le flux I/Q décimé (fs1).
 
     `callback` reçoit les lignes de statut (porteuse, cellule identifiée).
@@ -516,6 +516,77 @@ class TetraDecoder:
     def burst_rates(self):
         sec = max(len(self.y) / self.fs, 1e-9)
         return {k: v / sec for k, v in self.counts.items()}
+
+
+try:
+    from sdr_dsp_tetra import TetraDemod as _CppTetraDemod
+except ImportError:
+    _CppTetraDemod = None
+
+
+class TetraDecoder(PyTetraDecoder):
+    def __init__(self, fs, callback=None):
+        self.fs = float(fs)
+        self.callback = callback
+        self.thr_db = None
+        self._bits = lambda bits: None
+        self._impl = None
+        if _CppTetraDemod is not None:
+            self._impl = _CppTetraDemod(self.fs, self._dispatch_bits, self._dispatch_status)
+            self.history = collections.deque(maxlen=1500)
+        else:
+            super().__init__(self.fs, callback)
+
+    def _dispatch_bits(self, bits):
+        self._bits(bits)
+
+    def _dispatch_status(self, line):
+        if self.callback is not None:
+            self.callback(line)
+
+    def process(self, z):
+        if self._impl is None:
+            return super().process(z)
+        if z is None or len(z) == 0:
+            return []
+        samples = np.asarray(z, dtype=np.complex64).flatten()
+        self._impl.process(samples)
+        self.history = collections.deque(self._impl.history, maxlen=1500)
+        return []
+
+    def __getattr__(self, name):
+        impl = self.__dict__.get("_impl")
+        if impl is not None:
+            return getattr(impl, name)
+        raise AttributeError(name)
+
+    def set_timeslot(self, ts):
+        if self._impl is not None:
+            self._impl.set_timeslot(ts)
+        else:
+            super().set_timeslot(ts)
+
+    def get_ts_bits(self):
+        if self._impl is not None:
+            return self._impl.get_last_burst()
+        return super().get_ts_bits()
+
+    def status(self):
+        if self._impl is not None:
+            return self._impl.status()
+        return super().status()
+
+    def burst_rates(self):
+        if self._impl is not None:
+            return self._impl.burst_rates()
+        return super().burst_rates()
+
+    def reset(self):
+        if self._impl is not None:
+            self._impl.reset()
+            self.history = collections.deque(maxlen=1500)
+        else:
+            super().__init__(self.fs, self.callback)
 
 
 TETRADecoder = TetraDecoder
