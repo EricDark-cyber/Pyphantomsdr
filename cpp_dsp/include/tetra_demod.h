@@ -1,18 +1,34 @@
 #pragma once
 
-#include <vector>
+#include <array>
 #include <complex>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
 
 namespace sdr_dsp {
 
-// TETRA π/4-DQPSK demodulator.
-// Demodulates π/4-DQPSK at 18000 baud, finds bursts via training sequences,
-// and decodes the BSCH synchronization block.
-//
-// Input: complex baseband samples at fs (after RRC filtering)
-// Output: demodulated bits via callback, plus status updates
+struct TetraCellInfo {
+    int colour = 0;
+    int timeslot = 0;
+    int frame = 0;
+    int multiframe = 0;
+    int mcc = 0;
+    int mnc = 0;
+    int corrected = 0;
+};
+
+struct TetraPduInfo {
+    std::string kind;
+    int slot = 0;
+    int bits = 0;
+};
+
 class TetraDemod {
 public:
     static constexpr double BAUD = 18000.0;
@@ -22,7 +38,6 @@ public:
     static constexpr int BSCH_START = 94;
     static constexpr int BSCH_LEN = 120;
 
-    // Training sequences (EN 300 392)
     static const std::vector<int8_t> TRAIN_NORMAL_1;
     static const std::vector<int8_t> TRAIN_NORMAL_2;
     static const std::vector<int8_t> TRAIN_SYNC;
@@ -32,65 +47,89 @@ public:
 
     TetraDemod(double fs, BitsCallback bits_cb = nullptr,
                StatusCallback status_cb = nullptr);
-    ~TetraDemod() = default;
 
-    // Process a block of complex samples (after RRC filter).
-    // z: interleaved complex64 (real, imag, real, imag, ...)
     void process(const std::vector<std::complex<float>>& z);
-
-    // Reset the demodulator state
     void reset();
 
-    // Status
     bool locked() const { return locked_; }
     double quality() const { return quality_; }
     double freq_error_hz() const { return freq_error_hz_; }
+    double fs() const { return fs_; }
+    double sps() const { return sps_; }
     std::string status() const;
-
-    // Get last burst bits (for display)
     std::vector<int8_t> get_last_burst() const;
 
-private:
-    double fs_;
-    double sps_;  // samples per symbol
+    void set_timeslot(int ts) { timeslot_filter_ = ts; }
+    int timeslot_filter() const { return timeslot_filter_; }
+    std::map<std::string, double> burst_rates() const;
 
+    std::optional<int> slot_phase() const { return slot_phase_; }
+    std::map<std::string, int> counts() const { return counts_; }
+    std::map<int, int> slot_counts() const { return slot_counts_; }
+    std::optional<int> current_slot() const { return current_slot_; }
+    std::optional<TetraPduInfo> last_pdu() const { return last_pdu_; }
+    int burst_index() const { return burst_index_; }
+    int bsch_ok() const { return bsch_ok_; }
+    int bsch_bad() const { return bsch_bad_; }
+    std::optional<TetraCellInfo> cell() const { return cell_; }
+    std::optional<int> timeslot() const { return timeslot_; }
+    std::optional<int> frame() const { return frame_; }
+    std::optional<int> multiframe() const { return multiframe_; }
+    int missed() const { return missed_; }
+    std::vector<std::string> messages() const { return messages_; }
+    std::vector<double> history() const {
+        return std::vector<double>(history_.begin(), history_.end());
+    }
+
+private:
+    using Complex = std::complex<double>;
+
+    double fs_;
+    double sps_;
+    std::vector<double> taps_;
+    std::vector<Complex> hist_;
+    std::vector<Complex> y_;
+    bool have_sym_pos_;
+    double sym_pos_;
+    bool have_prev_;
+    Complex prev_sample_;
+    std::vector<double> residuals_;
+    std::vector<Complex> p4_buffer_;
+    double cfo_phase_;
+    double freq_error_hz_;
+    double quality_;
+    std::vector<int8_t> all_bits_;
+    std::vector<float> soft_all_;
+    int next_train_;
+    std::optional<int> slot_phase_;
+    bool locked_;
+    int burst_index_;
+    std::map<std::string, int> counts_;
+    std::map<int, int> slot_counts_;
+    std::optional<int> current_slot_;
+    std::optional<TetraPduInfo> last_pdu_;
+    int bsch_ok_;
+    int bsch_bad_;
+    std::optional<TetraCellInfo> cell_;
+    std::optional<int> timeslot_;
+    std::optional<int> frame_;
+    std::optional<int> multiframe_;
+    int timeslot_filter_;
+    int missed_;
+    std::vector<std::string> messages_;
+    std::optional<std::tuple<int, int, int>> cell_sent_;
+    std::deque<double> history_;
     BitsCallback bits_cb_;
     StatusCallback status_cb_;
 
-    // Demodulation state
-    std::vector<std::complex<float>> y_;  // filtered samples buffer
-    size_t sym_pos_;       // next symbol position (fractional)
-    bool have_prev_;
-    std::complex<float> prev_sample_;
-
-    // CFO tracking (4th power loop)
-    std::vector<std::complex<double>> p4_buffer_;
-    double cfo_phase_;
-    double freq_error_hz_;
-
-    // Quality tracking
-    std::vector<double> residuals_;
-    double quality_;
-
-    // Burst detection
-    std::vector<int8_t> all_bits_;
-    int next_train_;       // position of next expected training sequence
-    int slot_phase_;
-    bool locked_;
-    int burst_count_;
-
-    // π/4-DQPSK phase steps
-    static const std::array<double, 4> STEPS_;
-    static const std::array<std::array<int8_t, 2>, 4> BITS_;
-
+    static double wrap(double a);
+    static std::vector<double> make_rrc_taps(double sps);
     void demod();
     double search_timing();
-    void scan_bursts();
+    int train_score(const std::vector<int8_t>& bits) const;
     int find_train(size_t start, size_t end) const;
-    void emit_status(const std::string& msg);
-
-    static double wrap(double a);
-    static std::vector<int8_t> phase_to_bits(const std::vector<double>& phase_diffs);
+    void scan_bursts();
+    void emit_status(const std::string& text);
 };
 
 }  // namespace sdr_dsp
