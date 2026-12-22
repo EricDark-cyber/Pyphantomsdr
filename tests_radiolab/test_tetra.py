@@ -150,6 +150,8 @@ def test_bursts_are_found_and_counted():
         assert abs(dec.counts[name] - kinds.count(name)) <= 0.08 * kinds.count(name) + 2, (name, dec.counts)
     assert "Porteuse TETRA" in dec.status() and "Porteuse TETRA" in "".join(rx.digi_text)
     assert sum(dec.slot_counts.values()) == sum(dec.counts.values()) and dec.current_slot in (1, 2, 3, 4)
+    assert len(dec.points) > 8
+    assert np.allclose(np.abs(dec.points), 1.0, atol=1e-4)
     assert len(rx.process(np.zeros(20000, dtype=np.complex64))) > 0        # le flux audio (muet) continue
 
 

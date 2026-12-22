@@ -272,6 +272,7 @@ class PyTetraDecoder:
         self._prev = None
         self._res = []
         self._p4 = []
+        self.points = collections.deque(maxlen=1500)
         self._all_bits = np.zeros(0, dtype=np.int8)
         self._bits = self._on_bits
         self._next_burst = None
@@ -350,6 +351,8 @@ class PyTetraDecoder:
             smp = self.y[i]
             if self._prev is not None:
                 dc = smp * np.conj(self._prev)
+                if abs(dc) > 1e-12:
+                    self.points.append(dc / abs(dc))
                 d_raw = float(np.angle(dc))
                 d = _wrap(d_raw + self._rotation - self._cfo_phase)
                 k = int(np.argmin(np.abs(_wrap(d - _STEPS))))
