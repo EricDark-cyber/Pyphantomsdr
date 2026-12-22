@@ -68,6 +68,7 @@ class IQFileSource:
         m = re.search(r"_(\d{4,11})Hz", path)
         self.center_hz = float(m.group(1)) if m else 0.0
         self.dropped = 0
+        self.position_epoch = 0
         self.streaming = False
         self._thread = None
         self.paused = False
@@ -89,6 +90,7 @@ class IQFileSource:
         frame = int(min(max(fraction, 0.0), 1.0) * max(self.frames - 1, 0))
         with self._lock:
             self.f.seek(self.data_start + frame * self.frame_bytes)
+            self.position_epoch += 1
 
     def set_center(self, hz):                # un fichier a une fréquence centrale fixe
         pass
@@ -124,6 +126,7 @@ class IQFileSource:
                 if blk is None:
                     if not self.loop:
                         break
+                    self.position_epoch += 1
                     self.rewind()
                     continue
                 on_block(blk)

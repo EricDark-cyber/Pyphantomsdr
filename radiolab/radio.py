@@ -93,6 +93,7 @@ class Radio:
         self._thread = None
         self.error = None
         self.load = 0.0                                   # part du temps passée à traiter le signal (1 = saturation)
+        self._source_position_epoch = 0
 
     # -------------------------------------------------------------- source
     def set_source(self, source):
@@ -100,14 +101,13 @@ class Radio:
         if self.source is not None:
             self.source.close()
         self.source = source
+        self._source_position_epoch = getattr(source, "position_epoch", 0)
         if self.decimation not in allowed_decimations(source.sample_rate):
             self.decimation = 1
         # Décimation d'entrée : on ne garde que la bande centrale (filtrée), à un débit divisé par N.
         # La même FFT montre alors une bande N fois plus étroite, donc N fois plus de détail, et le
         # bruit hors bande est éliminé avant toute la suite.
-        self.decimator = None
-        if self.decimation > 1:
-            self.decimator = PolyDDC(source.sample_rate, self.decimation, 0.4 * source.sample_rate / self.decimation)
+        self.decimator = self._make_decimator()
         old = self.rx
         self.rx = Receiver(self.sample_rate)
         if old is not None:                               # on conserve les réglages de l'auditeur
@@ -146,6 +146,18 @@ class Radio:
             return 0
         rate = self.source.sample_rate / self.decimation
         return int(rate) if rate == int(rate) else rate
+
+    def _make_decimator(self):
+        if self.decimation == 1 or self.source is None:
+            return None
+        return PolyDDC(self.source.sample_rate, self.decimation,
+                       0.4 * self.source.sample_rate / self.decimation)
+
+    def _reset_file_dsp(self):
+        self.decimator = self._make_decimator()
+        self.rx.reset_tetra()
+        if self.rx2 is not None:
+            self.rx2.reset_tetra()
 
     def set_decimation(self, decimation):
         """Change la décimation (réception arrêtée) et reconstruit la chaîne de traitement."""
@@ -270,6 +282,10 @@ class Radio:
                 continue
             began, received = time.perf_counter(), len(block)
             try:
+                epoch = getattr(self.source, "position_epoch", 0)
+                if epoch != self._source_position_epoch:
+                    self._source_position_epoch = epoch
+                    self._reset_file_dsp()
                 if self.invert_iq:
                     block = np.conj(block)
                 if self.remove_dc:                        # composante continue : moyenne lente, retranchée

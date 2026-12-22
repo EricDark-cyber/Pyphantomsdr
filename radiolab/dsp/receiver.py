@@ -248,6 +248,19 @@ class Receiver:
         with self.lock:
             self.tetra_voice_pipeline.set_enabled(enabled)
 
+    def set_tetra_timeslot(self, timeslot):
+        with self.lock:
+            if self.mode != "TETRA":
+                return
+            self.tetra_voice_pipeline.set_timeslot(timeslot)
+            if self.digi is not None and hasattr(self.digi, "set_timeslot"):
+                self.digi.set_timeslot(timeslot)
+
+    def reset_tetra(self):
+        with self.lock:
+            if self.mode == "TETRA":
+                self._build()
+
     def set_cw_options(self, wpm=None, threshold_db=None):
         """Décodeur CW : vitesse et seuil imposés, ou None pour les laisser automatiques."""
         with self.lock:
@@ -423,6 +436,8 @@ class Receiver:
         previous_voice = getattr(self, "tetra_voice_pipeline", None)
         previous_enabled = previous_voice.enabled if previous_voice is not None else False
         previous_timeslot = previous_voice.timeslot if previous_voice is not None else 0
+        if self.digi is not None:
+            previous_timeslot = getattr(self.digi, "timeslot_filter", previous_timeslot)
         if previous_voice is not None:
             previous_voice.close()
         self.tetra_voice_pipeline = TetraVoicePipeline()
@@ -449,6 +464,8 @@ class Receiver:
         self.apf_enabled = False
         self.deep_notch_enabled = False
         self._make_digi()
+        if tetra and previous_voice is not None and hasattr(self.digi, "set_timeslot"):
+            self.digi.set_timeslot(previous_timeslot)
         self._apply_offset()
         self._apply_audio_options()
         self.set_agc(self.agc_enabled)

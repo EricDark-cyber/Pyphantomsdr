@@ -1311,3 +1311,30 @@ def test_psk_status_tells_whether_a_signal_is_recognised(window):
     r.rx.digi.open, r.rx.digi.quality = True, 0.8
     win.update_info()
     assert win.digi_status.text_.startswith("Signal PSK reconnu — qualité 80 %")
+
+
+def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):
+    p = tmp_path / "t_390000000Hz_IQ.wav"
+    make_iq_file(p, seconds=0.2)
+    FileDialog.path = str(p)
+    win = window
+    win.open_file()
+    win.mode_buttons["TETRA"].clicked.emit(False)
+    win.tetra_auto.setChecked(True)
+    win.tetra_ts_radios[1].setChecked(True)
+    assert win.radio.rx.digi.timeslot_filter == 2
+    assert not win.tetra_auto.isChecked()
+    assert win.tetra_ts_radios[1].isChecked()
+    assert win.tetra_ts_status.text_ == "Timeslot : TS2 (manuel)"
+
+    win.tetra_auto.setChecked(True)
+    win.radio.rx.tetra_voice_pipeline._auto_timeslot = 2
+    win.update_info()
+    assert win.radio.rx.digi.timeslot_filter == 0
+    assert win.tetra_ts_status.text_ == "Timeslot : Auto → TS2"
+
+    win.tetra_ts.setCurrentIndex(3)
+    assert win.radio.rx.digi.timeslot_filter == 3
+    assert not win.tetra_auto.isChecked()
+    assert win.tetra_ts_radios[2].isChecked()
+    win.closeEvent(fakeqt.Any())
