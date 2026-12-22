@@ -537,8 +537,10 @@ class MainWindow(QtWidgets.QMainWindow):
             rb.toggled.connect(lambda on, ts=i+1: self.on_tetra_ts_radio(on, ts))
             self.tetra_ts_radios.append(rb)
             vlay.addWidget(rb, i+1, 0)
-            vlay.addWidget(QtWidgets.QLabel("0"), i+1, 1)
-            vlay.addWidget(QtWidgets.QLabel("0"), i+1, 2)
+            vlay.addWidget(QtWidgets.QLabel("—"), i+1, 1)
+            vlay.addWidget(QtWidgets.QLabel("—"), i+1, 2)
+        self.tetra_ts_status = QtWidgets.QLabel("Timeslot : Auto")
+        vlay.addWidget(self.tetra_ts_status, 5, 0, 1, 4)
         tlay.addWidget(voice)
 
         # Filtre RRC
@@ -1997,7 +1999,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.const_plot.setVisible(is_psk and not is_tetra)
         # Titre
         self.digi_title.setText(("Analyse " + self.current_mode()) if iq_analysis else "Décodeur %s" % (kind or ""))
-        if not hasattr(self, "tetra_ts"):
+        if "tetra_ts" not in self.__dict__:
             self.tetra_ts_box = QtWidgets.QWidget()
             ts_lay = QtWidgets.QHBoxLayout(self.tetra_ts_box)
             ts_lay.addWidget(QtWidgets.QLabel("Timeslot :"))
@@ -2752,6 +2754,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     pass
             if hasattr(d, "status"):                             # TETRA, NAVTEX, fax, SSTV
                 if self.current_mode() == "TETRA" and hasattr(self, "tetra_mcc"):
+                    pipeline = getattr(rx, "tetra_voice_pipeline", None)
+                    requested = int(getattr(d, "timeslot_filter", getattr(pipeline, "timeslot", 0)) or 0)
+                    selected = requested or int(getattr(pipeline, "_auto_timeslot", 0) or 0)
+                    self._sync_tetra_timeslot_ui(requested, selected)
                     # Lecture audio continue si la case est cochée
                     if hasattr(self, "tetra_audio") and self.tetra_audio.isChecked():
                         if hasattr(d, "decode_voice"):
@@ -2842,11 +2848,45 @@ class MainWindow(QtWidgets.QMainWindow):
             # Afficher en kHz
             self.rrc_curve.setData(freqs / 1000, mag)
 
+    def _sync_tetra_timeslot_ui(self, requested, selected):
+        if self.__dict__.get("_tetra_ui_sync", False):
+            return
+        requested = int(requested or 0)
+        selected = int(selected or 0)
+        self._tetra_ui_sync = True
+        try:
+            self.tetra_auto.blockSignals(True)
+            self.tetra_auto.setChecked(requested == 0)
+            self.tetra_auto.blockSignals(False)
+            combo = self.__dict__.get("tetra_ts")
+            if combo is not None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(requested)
+                combo.blockSignals(False)
+            for ts, radio in enumerate(self.tetra_ts_radios, 1):
+                radio.blockSignals(True)
+                radio.setChecked(requested == ts)
+                radio.blockSignals(False)
+            if hasattr(self, "tetra_ts_status"):
+                if requested:
+                    text = f"Timeslot : TS{requested} (manuel)"
+                elif selected:
+                    text = f"Timeslot : Auto → TS{selected}"
+                else:
+                    text = "Timeslot : Auto"
+                self.tetra_ts_status.setText(text)
+        finally:
+            self._tetra_ui_sync = False
+
     def on_tetra_auto(self, on):
+        if self.__dict__.get("_tetra_ui_sync", False):
+            return
         if self.ready() and self.radio.rx.mode == "TETRA":
             digi = getattr(self.radio.rx, "digi", None)
             if digi:
-                digi.set_timeslot(0 if on else 1)
+                requested = 0 if on else (getattr(digi, "timeslot_filter", 0) or 1)
+                self._sync_tetra_timeslot_ui(requested, requested)
+                self.radio.rx.set_tetra_timeslot(requested)
 
     def _tetra_auto_play_check(self):
         """Vérifie et joue automatiquement si voix active."""
@@ -2907,11 +2947,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.tetra_bits_label.setText("Pas assez de bits")
 
     def on_tetra_ts_radio(self, on, ts):
+        if self.__dict__.get("_tetra_ui_sync", False):
+            return
         if on and self.ready() and self.radio.rx.mode == "TETRA":
             digi = getattr(self.radio.rx, "digi", None)
             if digi:
-                digi.set_timeslot(ts)
-                self.tetra_auto.setChecked(False)
+                self._sync_tetra_timeslot_ui(ts, ts)
+                self.radio.rx.set_tetra_timeslot(ts)
 
     def on_tetra_improved(self, on):
         if self.ready() and hasattr(self.radio.rx, "set_tetra_improved"):
@@ -2922,13 +2964,17 @@ class MainWindow(QtWidgets.QMainWindow):
             self.radio.rx.set_tetra_voice(self.tetra_voice.isChecked())
 
     def on_tetra_ts(self, index):
+        if self.__dict__.get("_tetra_ui_sync", False):
+            return
         if self.ready() and self.radio.rx.mode == "TETRA":
             digi = getattr(self.radio.rx, "digi", None)
             if digi and hasattr(digi, "set_timeslot"):
-                # index 0 = Auto, 1-4 = TS1-TS4
-                digi.set_timeslot(index)  # 0 = auto
-                bits = digi.get_ts_bits()
-                mode = "Auto" if index == 0 else f"TS{index}"
+                requested = int(index)
+                self._sync_tetra_timeslot_ui(requested, requested)
+                self.radio.rx.set_tetra_timeslot(requested)
+                digi = getattr(self.radio.rx, "digi", None)
+                bits = digi.get_ts_bits() if digi is not None else []
+                mode = "Auto" if requested == 0 else f"TS{requested}"
                 self.tetra_bits_label.setText(f"{mode} — Bits : {len(bits)}")
 
     def on_adsb(self, on):
