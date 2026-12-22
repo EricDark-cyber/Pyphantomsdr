@@ -29,14 +29,21 @@ def encode_bsch(mcc, mnc, colour, timeslot, frame, multiframe):
     crc ^= 0xFFFF
     bits = info + put(crc, 16) + [0, 0, 0, 0]
     assert crc16_ok(bits[:76])
-    coded, hist = [], [0, 0, 0, 0]
-    for t, b in enumerate(bits):                               # G1 = 1 + D + D^4, G2 = 1 + D^2 + D^3 + D^4
-        coded.append(b ^ hist[0] ^ hist[3])
-        if t % 2 == 0:
-            coded.append(b ^ hist[1] ^ hist[2] ^ hist[3])
+    mother, hist = [], [0, 0, 0, 0]
+    for b in bits:
+        g1 = b ^ hist[0] ^ hist[3]
+        g2 = b ^ hist[1] ^ hist[2] ^ hist[3]
+        g3 = b ^ hist[0] ^ hist[1] ^ hist[3]
+        g4 = b ^ hist[0] ^ hist[2] ^ hist[3]
+        mother.extend((g1, g2, g3, g4))
         hist = [b] + hist[:3]
+    puncture = (0, 1, 2, 5)
+    type3 = []
+    for j in range(1, 121):
+        k = 8 * ((j - 1) // 3) + puncture[j - 3 * ((j - 1) // 3)]
+        type3.append(mother[k - 1])
     block = np.zeros(120, dtype=np.int8)
-    block[BSCH_ORDER] = coded                                  # entrelacement
+    block[BSCH_ORDER] = type3
     return block ^ BSCH_SCRAMBLING
 
 
@@ -219,8 +226,10 @@ def test_soft_bsch_corrects_errors():
 
 
 def test_training_sequences_are_en300392():
-    assert TRAIN_NORMAL_1.tolist() == [1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0]
-    assert TRAIN_NORMAL_2.tolist() == [0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1]
+    assert NORMAL_TRAIN_START == 244
+    assert SYNC_TRAIN_START == 214
+    assert TRAIN_NORMAL_1.tolist() == [1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0]
+    assert TRAIN_NORMAL_2.tolist() == [0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0]
     assert TRAIN_SYNC.tolist() == [1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1]
 
 

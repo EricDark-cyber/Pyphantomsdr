@@ -34,7 +34,7 @@ public:
     static constexpr double BAUD = 18000.0;
     static constexpr int BURST_BITS = 510;
     static constexpr int NORMAL_TRAIN_START = 244;
-    static constexpr int SYNC_TRAIN_START = 244;
+    static constexpr int SYNC_TRAIN_START = 214;
     static constexpr int BSCH_START = 94;
     static constexpr int BSCH_LEN = 120;
 
@@ -100,7 +100,7 @@ private:
     double quality_;
     std::vector<int8_t> all_bits_;
     std::vector<float> soft_all_;
-    int next_train_;
+    int next_burst_;
     std::optional<int> slot_phase_;
     bool locked_;
     int burst_index_;
@@ -127,7 +127,7 @@ private:
     void demod();
     double search_timing();
     int train_score(const std::vector<int8_t>& bits) const;
-    int find_train(size_t start, size_t end) const;
+    std::optional<std::tuple<int, int, std::string>> find_training(size_t start, size_t end) const;
     void scan_bursts();
     void emit_status(const std::string& text);
 };
