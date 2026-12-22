@@ -13,7 +13,7 @@ import numpy as np
 BAUD = 18000.0
 BURST_BITS = 510
 NORMAL_TRAIN_START = 244
-SYNC_TRAIN_START = 244
+SYNC_TRAIN_START = 214
 BSCH_START = 94
 BSCH_LEN = 120
 
@@ -21,22 +21,29 @@ _STEPS = np.array([np.pi / 4, 3 * np.pi / 4, -3 * np.pi / 4, -np.pi / 4])   # sa
 _BITS = ((0, 0), (0, 1), (1, 1), (1, 0))                                      # 00->+45, 01->+135, 11->-135, 10->-45
 
 
-TRAIN_NORMAL_1 = np.array([1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0], dtype=np.int8)
-TRAIN_NORMAL_2 = np.array([0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1], dtype=np.int8)
+TRAIN_NORMAL_1 = np.array([1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0], dtype=np.int8)
+TRAIN_NORMAL_2 = np.array([0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0], dtype=np.int8)
 TRAIN_SYNC = np.array([1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1], dtype=np.int8)
 
 
-def _lfsr(n, state=0x1ACE):
+def _lfsr(n, state=3):
+    taps = (32, 26, 23, 22, 16, 12, 11, 10, 8, 7, 5, 4, 2, 1)
+    mask = sum(1 << (32 - tap) for tap in taps)
     out = np.zeros(n, dtype=np.int8)
     for i in range(n):
-        bit = bin(state & 0xFFFF).count("1") & 1
+        bit = bin(state & mask).count("1") & 1
         out[i] = bit
-        state = ((state << 1) | bit) & 0xFFFF
+        state = (state >> 1) | (bit << 31)
     return out
 
 
 BSCH_SCRAMBLING = _lfsr(BSCH_LEN)
-BSCH_ORDER = np.array([(i * 67) % BSCH_LEN for i in range(BSCH_LEN)], dtype=np.int64)   # permutation (67 premier avec 120)
+BSCH_ORDER = np.array([(11 * i) % BSCH_LEN for i in range(1, BSCH_LEN + 1)], dtype=np.int64)
+_BSCH_PUNCTURE = (0, 1, 2, 5)
+_BSCH_DEPUNCT_INDEX = np.array([
+    8 * ((i - 1) // 3) + _BSCH_PUNCTURE[i - 3 * ((i - 1) // 3)] - 1
+    for i in range(1, BSCH_LEN + 1)
+], dtype=np.int64)
 
 
 def rrc_taps(sps, alpha=0.35, span=8):
@@ -112,71 +119,95 @@ def _get(bits, a, n):
 
 
 def _encode_bsc(bits):
-    """Encodeur convolutif BSCH (G1 = 1+D+D^4, G2 = 1+D^2+D^3+D^4, G2 seulement aux temps pairs)."""
-    coded, hist = [], [0, 0, 0, 0]
-    for t, b in enumerate(bits):
-        b = int(b)
-        coded.append(b ^ hist[0] ^ hist[3])
-        if t % 2 == 0:
-            coded.append(b ^ hist[1] ^ hist[2] ^ hist[3])
-        hist = [b] + hist[:3]
-    return np.array(coded, dtype=np.int8)
+    """Encode les 80 bits type-2 en 120 bits type-3 puncturés."""
+    b = np.asarray(bits, dtype=np.int8).flatten()
+    if len(b) != 80:
+        raise ValueError("BSCH type-2 block must contain 80 bits")
+    mother = []
+    hist = [0, 0, 0, 0]
+    for value in b:
+        bit = int(value)
+        g1 = bit ^ hist[0] ^ hist[3]
+        g2 = bit ^ hist[1] ^ hist[2] ^ hist[3]
+        g3 = bit ^ hist[0] ^ hist[1] ^ hist[3]
+        g4 = bit ^ hist[0] ^ hist[2] ^ hist[3]
+        mother.extend((g1, g2, g3, g4))
+        hist = [bit] + hist[:3]
+    return np.array([mother[int(index)] for index in _BSCH_DEPUNCT_INDEX], dtype=np.int8)
 
 
-def _viterbi(coded, n_in, soft=False):
-    """Viterbi 16 etats (K=5) ; soft=True prend des LLR (positif = bit 0)."""
-    coded = np.asarray(coded)
-    g1_idx, g2_idx = [], []
-    pos = 0
-    for t in range(n_in):
-        g1_idx.append(pos); pos += 1
-        if t % 2 == 0:
-            g2_idx.append(pos); pos += 1
-        else:
-            g2_idx.append(-1)
-    INF = 1e12 if soft else 1e9
-    pm = [INF] * 16
+def _make_trellis():
+    output = np.zeros((16, 2, 4), dtype=np.int8)
+    for state in range(16):
+        h0 = state & 1
+        h1 = (state >> 1) & 1
+        h2 = (state >> 2) & 1
+        h3 = (state >> 3) & 1
+        for bit in (0, 1):
+            output[state, bit] = (
+                bit ^ h0 ^ h3,
+                bit ^ h1 ^ h2 ^ h3,
+                bit ^ h0 ^ h1 ^ h3,
+                bit ^ h0 ^ h2 ^ h3,
+            )
+    return output
+
+
+_TRELLIS_OUTPUT = _make_trellis()
+_TRELLIS_SIGN = 1 - 2 * _TRELLIS_OUTPUT
+_NEXT_LOW = np.arange(16) >> 1
+_NEXT_HIGH = _NEXT_LOW + 8
+_NEXT_BIT = np.arange(16) & 1
+
+
+def _bsch_mother(values, soft=False):
+    values = np.asarray(values)
+    if soft:
+        values = values.astype(np.float64).flatten()
+        type3 = (values * (1 - 2 * BSCH_SCRAMBLING))[BSCH_ORDER]
+        mother = np.zeros(320, dtype=np.float64)
+    else:
+        values = values.astype(np.int8).flatten()
+        type3 = (values ^ BSCH_SCRAMBLING)[BSCH_ORDER]
+        mother = np.zeros(320, dtype=np.int8)
+    present = np.zeros(320, dtype=bool)
+    mother[_BSCH_DEPUNCT_INDEX] = type3
+    present[_BSCH_DEPUNCT_INDEX] = True
+    return mother, present
+
+
+def _viterbi(mother, present, soft=False):
+    """Viterbi 16 états pour le code mother TETRA rate 1/4, K=5."""
+    mother = np.asarray(mother)
+    present = np.asarray(present, dtype=bool)
+    n_in = len(mother) // 4
+    pm = np.full(16, np.inf)
     pm[0] = 0.0
-    decisions = []
+    decisions = np.zeros((n_in, 16), dtype=np.int8)
     for t in range(n_in):
-        npm = [INF] * 16
-        dec = [0] * 16
-        i1 = g1_idx[t]
-        i2 = g2_idx[t]
-        for state in range(16):
-            h0 = state & 1
-            h1 = (state >> 1) & 1
-            h2 = (state >> 2) & 1
-            h3 = (state >> 3) & 1
-            base = pm[state]
-            if base >= INF:
-                continue
-            for b in (0, 1):
-                g1 = b ^ h0 ^ h3
-                g2 = b ^ h1 ^ h2 ^ h3
-                if soft:
-                    cost = base + (float(coded[i1]) - (1.0 if g1 == 0 else -1.0)) ** 2
-                    if i2 >= 0:
-                        cost += (float(coded[i2]) - (1.0 if g2 == 0 else -1.0)) ** 2
-                else:
-                    cost = base + (int(coded[i1]) != g1)
-                    if i2 >= 0:
-                        cost += (int(coded[i2]) != g2)
-                ns = ((state << 1) | b) & 0xF
-                if cost < npm[ns]:
-                    npm[ns] = cost
-                    dec[ns] = state
-        pm = npm
-        decisions.append(dec)
+        observed = mother[4 * t:4 * t + 4]
+        mask = present[4 * t:4 * t + 4]
+        if soft:
+            delta = np.clip(observed, -1.0, 1.0)[None, None, :] - _TRELLIS_SIGN
+            branch = np.sum(delta * delta * mask[None, None, :], axis=2)
+        else:
+            branch = np.sum(
+                (observed[None, None, :] != _TRELLIS_OUTPUT) & mask[None, None, :],
+                axis=2,
+            )
+        cost_low = pm[_NEXT_LOW] + branch[_NEXT_LOW, _NEXT_BIT]
+        cost_high = pm[_NEXT_HIGH] + branch[_NEXT_HIGH, _NEXT_BIT]
+        take_low = cost_low <= cost_high
+        pm = np.where(take_low, cost_low, cost_high)
+        decisions[t] = np.where(take_low, _NEXT_LOW, _NEXT_HIGH)
     end = int(np.argmin(pm))
-    bits = []
-    st = end
+    bits = np.zeros(n_in, dtype=np.int8)
+    state = end
     for t in range(n_in - 1, -1, -1):
-        bits.append(st & 1)
-        st = decisions[t][st]
-    bits.reverse()
-    dist = float(pm[end]) if soft else int(round(pm[end]))
-    return np.array(bits, dtype=np.int8), dist
+        bits[t] = state & 1
+        state = int(decisions[t, state])
+    distance = float(pm[end])
+    return bits, distance if soft else int(round(distance))
 
 
 def decode_bsch(block):
@@ -185,9 +216,8 @@ def decode_bsch(block):
     b = np.asarray(block).astype(np.int8).flatten()
     if len(b) != BSCH_LEN:
         return None
-    coded = (b ^ BSCH_SCRAMBLING)[BSCH_ORDER]
-    n_in = 80                                   # 60 info + 16 CRC + 4 tail
-    dec, dist = _viterbi(coded, n_in)
+    mother, present = _bsch_mother(b)
+    dec, dist = _viterbi(mother, present)
     if not crc16_ok(dec[:76]):
         return None
     return {
@@ -207,9 +237,8 @@ def decode_bsch_soft(llr):
     llr = np.asarray(llr, dtype=np.float64).flatten()
     if len(llr) != BSCH_LEN:
         return None
-    sign = np.where(BSCH_SCRAMBLING == 0, 1.0, -1.0)
-    coded = (llr * sign)[BSCH_ORDER]
-    dec, dist = _viterbi(coded, 80, soft=True)
+    mother, present = _bsch_mother(llr, soft=True)
+    dec, dist = _viterbi(mother, present, soft=True)
     if not crc16_ok(dec[:76]):
         return None
     return {
@@ -245,7 +274,7 @@ class PyTetraDecoder:
         self._p4 = []
         self._all_bits = np.zeros(0, dtype=np.int8)
         self._bits = self._on_bits
-        self._next_train = None
+        self._next_burst = None
         self.locked = False
         self.slot_phase = None
         self.counts = {"normale 1": 0, "normale 2": 0, "synchro": 0}
@@ -278,8 +307,10 @@ class PyTetraDecoder:
         if len(self._all_bits) > 600000:
             drop = len(self._all_bits) - 600000
             self._all_bits = self._all_bits[drop:]
-            if self._next_train is not None:
-                self._next_train -= drop
+            if self._next_burst is not None:
+                self._next_burst -= drop
+                if self._next_burst < 0:
+                    self._next_burst += ((-self._next_burst + BURST_BITS - 1) // BURST_BITS) * BURST_BITS
             if len(self._soft_all) > len(self._all_bits):
                 self._soft_all = self._soft_all[-len(self._all_bits):]
 
@@ -394,96 +425,93 @@ class PyTetraDecoder:
 
     # ------------------------------------------------------------- salves
     @staticmethod
-    def _find_train(b, start, end):
+    def _find_training(b, start, end):
         start = max(0, int(start))
         end = min(int(end), len(b))
-        if end - start < 38:
+        candidates = []
+        for tr, offset, kind in (
+            (TRAIN_SYNC, SYNC_TRAIN_START, "synchro"),
+            (TRAIN_NORMAL_1, NORMAL_TRAIN_START, "normale 1"),
+            (TRAIN_NORMAL_2, NORMAL_TRAIN_START, "normale 2"),
+        ):
+            length = len(tr)
+            if end - start < length:
+                continue
+            windows = np.lib.stride_tricks.sliding_window_view(b[start:end], length)
+            matches = (windows == tr).sum(axis=1)
+            found = np.nonzero(matches >= length - 1)[0]
+            if len(found):
+                candidates.append((start + int(found[0]), offset, kind))
+        if not candidates:
             return None
-        for tr in (TRAIN_SYNC, TRAIN_NORMAL_1, TRAIN_NORMAL_2):
-            L = len(tr)
-            w = np.lib.stride_tricks.sliding_window_view(b[start:end], L)
-            m = (w == tr).sum(axis=1)
-            cand = np.nonzero(m >= L - 1)[0]
-            if len(cand):
-                return start + int(cand[0])
-        return None
+        return min(candidates, key=lambda item: item[0])
 
     def _scan_bursts(self):
         b = self._all_bits
         n = len(b)
         if n < 300:
             return
-        if self._next_train is None:
-            found = None
-            for tr in (TRAIN_SYNC, TRAIN_NORMAL_1, TRAIN_NORMAL_2):
-                L = len(tr)
-                if n < L:
-                    continue
-                w = np.lib.stride_tricks.sliding_window_view(b, L)
-                m = (w == tr).sum(axis=1)
-                cand = np.nonzero(m >= L - 1)[0]
-                if len(cand):
-                    found = int(cand[0])
-                    break
+        if self._next_burst is None:
+            found = self._find_training(b, 0, n)
             if found is None:
                 return
-            self._next_train = found
-            self.slot_phase = found % BURST_BITS
-        while self._next_train is not None and self._next_train + 38 <= n:
-            p = self._next_train
-            seg38 = b[p:p + 38]
-            msync = int((seg38 == TRAIN_SYNC).sum())
-            if msync >= 36:
+            position, offset, _ = found
+            start = position - offset
+            if start < 0:
+                start += ((-start + BURST_BITS - 1) // BURST_BITS) * BURST_BITS
+            self._next_burst = start
+            self.slot_phase = start % BURST_BITS
+        while self._next_burst is not None:
+            start = self._next_burst
+            if start < 0 or start + NORMAL_TRAIN_START + 22 > n:
+                break
+            sync_pos = start + SYNC_TRAIN_START
+            normal_pos = start + NORMAL_TRAIN_START
+            kind = None
+            if int((b[sync_pos:sync_pos + 38] == TRAIN_SYNC).sum()) >= 36:
                 kind = "synchro"
             else:
-                seg22 = b[p:p + 22]
-                m1 = int((seg22 == TRAIN_NORMAL_1).sum())
-                m2 = int((seg22 == TRAIN_NORMAL_2).sum())
-                if max(m1, m2) >= 21:
-                    kind = "normale 1" if m1 >= m2 else "normale 2"
-                else:
-                    kind = None
-            if kind:
-                self.counts[kind] += 1
-                self.burst_index += 1
-                slot = (self.burst_index % 4) + 1
-                self.current_slot = slot
-                self.slot_counts[slot] = self.slot_counts.get(slot, 0) + 1
-                self.last_pdu = {"kind": kind, "slot": slot, "bits": int(BURST_BITS)}
-                if not self.locked and sum(self.counts.values()) >= 3:
-                    self.locked = True
-                    self._emit("Porteuse TETRA verrouillée (%d salves)" % sum(self.counts.values()))
-                if kind == "synchro":
-                    bs = p - SYNC_TRAIN_START + BSCH_START
-                    if bs >= 0 and bs + BSCH_LEN <= n:
-                        info = None
-                        if len(self._soft_all) >= bs + BSCH_LEN:
-                            info = decode_bsch_soft(self._soft_all[bs:bs + BSCH_LEN])
-                        if info is None:
-                            info = decode_bsch(b[bs:bs + BSCH_LEN])
-                        if info is None:
-                            self.bsch_bad += 1
-                        else:
-                            self.bsch_ok += 1
-                            self.timeslot = info["timeslot"]
-                            self.frame = info["frame"]
-                            self.multiframe = info["multiframe"]
-                            key = (info["mcc"], info["mnc"], info["colour"])
-                            if key != self._cell_sent:
-                                self._cell_sent = key
-                                self.cell = info
-                                self._emit("Cellule TETRA identifiée : pays %d, réseau %d, code couleur %d"
-                                           % (info["mcc"], info["mnc"], info["colour"]))
+                segment = b[normal_pos:normal_pos + 22]
+                normal1 = int((segment == TRAIN_NORMAL_1).sum())
+                normal2 = int((segment == TRAIN_NORMAL_2).sum())
+                if max(normal1, normal2) >= 21:
+                    kind = "normale 1" if normal1 >= normal2 else "normale 2"
             if kind is None:
-                nxt = self._find_train(b, p + 1, min(n, p + 2 * BURST_BITS))
-                if nxt is not None:
-                    self._missed += 1
-                    self._next_train = nxt
-                    continue
                 self._missed += 1
-            else:
-                self._missed = 0
-            self._next_train = p + BURST_BITS
+                self._next_burst = start + BURST_BITS
+                continue
+            self.counts[kind] += 1
+            self.burst_index += 1
+            slot = (self.burst_index % 4) + 1
+            self.current_slot = slot
+            self.slot_counts[slot] = self.slot_counts.get(slot, 0) + 1
+            self.last_pdu = {"kind": kind, "slot": slot, "bits": int(BURST_BITS)}
+            if not self.locked and sum(self.counts.values()) >= 3:
+                self.locked = True
+                self._emit("Porteuse TETRA verrouillée (%d salves)" % sum(self.counts.values()))
+            if kind == "synchro":
+                bs = start + BSCH_START
+                if bs >= 0 and bs + BSCH_LEN <= n:
+                    info = None
+                    if len(self._soft_all) >= bs + BSCH_LEN:
+                        info = decode_bsch_soft(self._soft_all[bs:bs + BSCH_LEN])
+                    if info is None:
+                        info = decode_bsch(b[bs:bs + BSCH_LEN])
+                    if info is None:
+                        self.bsch_bad += 1
+                    else:
+                        self.bsch_ok += 1
+                        self.timeslot = info["timeslot"]
+                        self.frame = info["frame"]
+                        self.multiframe = info["multiframe"]
+                        key = (info["mcc"], info["mnc"], info["colour"])
+                        if key != self._cell_sent:
+                            self._cell_sent = key
+                            self.cell = info
+                            self._emit("Cellule TETRA identifiée : pays %d, réseau %d, code couleur %d"
+                                       % (info["mcc"], info["mnc"], info["colour"]))
+            self._missed = 0
+            self._next_burst = start + BURST_BITS
 
     def _emit(self, text):
         line = text + "\n"

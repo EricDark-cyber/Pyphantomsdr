@@ -19,29 +19,32 @@ constexpr std::array<std::array<int8_t, 2>, 4> BIT_MAP = {{
     {{0, 0}}, {{0, 1}}, {{1, 1}}, {{1, 0}}
 }};
 
-int parity16(uint32_t value) {
-    int result = 0;
-    while (value) {
-        result ^= static_cast<int>(value & 1U);
-        value >>= 1;
-    }
-    return result;
-}
-
 std::array<int8_t, TetraDemod::BSCH_LEN> make_scrambling() {
+    constexpr std::array<int, 14> taps = {32, 26, 23, 22, 16, 12, 11, 10, 8, 7, 5, 4, 2, 1};
     std::array<int8_t, TetraDemod::BSCH_LEN> out{};
-    uint32_t state = 0x1ACE;
+    uint32_t state = 3;
     for (size_t i = 0; i < out.size(); ++i) {
-        const int bit = parity16(state & 0xFFFFU);
+        int bit = 0;
+        for (int tap : taps) bit ^= static_cast<int>((state >> (32 - tap)) & 1U);
         out[i] = static_cast<int8_t>(bit);
-        state = ((state << 1) | static_cast<uint32_t>(bit)) & 0xFFFFU;
+        state = (state >> 1) | (static_cast<uint32_t>(bit) << 31);
     }
     return out;
 }
 
 std::array<int, TetraDemod::BSCH_LEN> make_order() {
     std::array<int, TetraDemod::BSCH_LEN> out{};
-    for (size_t i = 0; i < out.size(); ++i) out[i] = static_cast<int>((i * 67) % out.size());
+    for (int i = 1; i <= TetraDemod::BSCH_LEN; ++i) out[i - 1] = (11 * i) % TetraDemod::BSCH_LEN;
+    return out;
+}
+
+std::array<int, TetraDemod::BSCH_LEN> make_depuncture_index() {
+    constexpr std::array<int, 4> puncture = {0, 1, 2, 5};
+    std::array<int, TetraDemod::BSCH_LEN> out{};
+    for (int i = 1; i <= TetraDemod::BSCH_LEN; ++i) {
+        const int k = 8 * ((i - 1) / 3) + puncture[i - 3 * ((i - 1) / 3)];
+        out[i - 1] = k - 1;
+    }
     return out;
 }
 
@@ -66,54 +69,66 @@ int get_bits(const std::vector<int8_t>& bits, size_t start, size_t count) {
     return value;
 }
 
-std::pair<std::vector<int8_t>, double> viterbi(const std::vector<double>& coded, bool soft) {
-    constexpr int N_IN = 80;
-    std::vector<int> g1_index;
-    std::vector<int> g2_index;
-    int position = 0;
-    for (int t = 0; t < N_IN; ++t) {
-        g1_index.push_back(position++);
-        if (t % 2 == 0) g2_index.push_back(position++);
-        else g2_index.push_back(-1);
+struct ViterbiResult {
+    std::vector<int8_t> bits;
+    double distance = 0.0;
+};
+
+int trellis_output(int state, int bit, int index) {
+    const int h0 = state & 1;
+    const int h1 = (state >> 1) & 1;
+    const int h2 = (state >> 2) & 1;
+    const int h3 = (state >> 3) & 1;
+    switch (index) {
+        case 0: return bit ^ h0 ^ h3;
+        case 1: return bit ^ h1 ^ h2 ^ h3;
+        case 2: return bit ^ h0 ^ h1 ^ h3;
+        default: return bit ^ h0 ^ h2 ^ h3;
     }
-    const double inf = soft ? 1e12 : 1e9;
+}
+
+ViterbiResult viterbi(const std::vector<double>& mother, const std::vector<uint8_t>& present, bool soft) {
+    constexpr int N_IN = 80;
+    const double inf = 1e30;
     std::array<double, 16> pm;
     pm.fill(inf);
     pm[0] = 0.0;
     std::array<std::array<int, 16>, N_IN> decisions{};
     for (int t = 0; t < N_IN; ++t) {
-        std::array<double, 16> next;
-        next.fill(inf);
-        std::array<int, 16> decision{};
-        const int i1 = g1_index[t];
-        const int i2 = g2_index[t];
+        std::array<std::array<double, 2>, 16> branch{};
         for (int state = 0; state < 16; ++state) {
-            const int h0 = state & 1;
-            const int h1 = (state >> 1) & 1;
-            const int h2 = (state >> 2) & 1;
-            const int h3 = (state >> 3) & 1;
-            const double base = pm[state];
-            if (base >= inf) continue;
             for (int bit = 0; bit < 2; ++bit) {
-                const int g1 = bit ^ h0 ^ h3;
-                const int g2 = bit ^ h1 ^ h2 ^ h3;
-                double cost = base;
-                if (soft) {
-                    const double d1 = coded[i1] - (g1 == 0 ? 1.0 : -1.0);
-                    cost += d1 * d1;
-                    if (i2 >= 0) {
-                        const double d2 = coded[i2] - (g2 == 0 ? 1.0 : -1.0);
-                        cost += d2 * d2;
+                double cost = 0.0;
+                for (int j = 0; j < 4; ++j) {
+                    const int index = 4 * t + j;
+                    if (!present[index]) continue;
+                    const int expected = trellis_output(state, bit, j);
+                    if (soft) {
+                        const double observation = std::max(-1.0, std::min(1.0, mother[index]));
+                        const double expected_soft = expected == 0 ? 1.0 : -1.0;
+                        const double delta = observation - expected_soft;
+                        cost += delta * delta;
+                    } else {
+                        cost += static_cast<int>(mother[index]) != expected;
                     }
-                } else {
-                    cost += static_cast<int>(coded[i1]) != g1;
-                    if (i2 >= 0) cost += static_cast<int>(coded[i2]) != g2;
                 }
-                const int next_state = ((state << 1) | bit) & 0xF;
-                if (cost < next[next_state]) {
-                    next[next_state] = cost;
-                    decision[next_state] = state;
-                }
+                branch[state][bit] = cost;
+            }
+        }
+        std::array<double, 16> next;
+        std::array<int, 16> decision{};
+        for (int next_state = 0; next_state < 16; ++next_state) {
+            const int low = next_state >> 1;
+            const int high = low + 8;
+            const int bit = next_state & 1;
+            const double cost_low = pm[low] + branch[low][bit];
+            const double cost_high = pm[high] + branch[high][bit];
+            if (cost_low <= cost_high) {
+                next[next_state] = cost_low;
+                decision[next_state] = low;
+            } else {
+                next[next_state] = cost_high;
+                decision[next_state] = high;
             }
         }
         pm = next;
@@ -121,13 +136,15 @@ std::pair<std::vector<int8_t>, double> viterbi(const std::vector<double>& coded,
     }
     int end = 0;
     for (int state = 1; state < 16; ++state) if (pm[state] < pm[end]) end = state;
-    std::vector<int8_t> bits(N_IN);
+    ViterbiResult result;
+    result.bits.resize(N_IN);
     int state = end;
     for (int t = N_IN - 1; t >= 0; --t) {
-        bits[t] = static_cast<int8_t>(state & 1);
+        result.bits[t] = static_cast<int8_t>(state & 1);
         state = decisions[t][state];
     }
-    return {bits, pm[end]};
+    result.distance = pm[end];
+    return result;
 }
 
 TetraCellInfo make_cell(const std::vector<int8_t>& decoded, double distance) {
@@ -142,33 +159,58 @@ TetraCellInfo make_cell(const std::vector<int8_t>& decoded, double distance) {
     return cell;
 }
 
-std::optional<TetraCellInfo> decode_bsch(const std::vector<int8_t>& block) {
-    if (block.size() != TetraDemod::BSCH_LEN) return std::nullopt;
+struct BschMother {
+    std::vector<double> values;
+    std::vector<uint8_t> present;
+};
+
+BschMother make_bsch_mother(const std::vector<int8_t>& block) {
     static const auto scrambling = make_scrambling();
     static const auto order = make_order();
-    std::vector<double> coded(block.size());
+    static const auto depuncture = make_depuncture_index();
+    BschMother out;
+    out.values.assign(320, 0.0);
+    out.present.assign(320, 0);
     for (size_t i = 0; i < block.size(); ++i) {
         const size_t j = static_cast<size_t>(order[i]);
-        coded[i] = static_cast<double>(block[j] ^ scrambling[j]);
+        const size_t index = static_cast<size_t>(depuncture[i]);
+        out.values[index] = static_cast<double>(block[j] ^ scrambling[j]);
+        out.present[index] = 1;
     }
-    auto decoded = viterbi(coded, false);
-    if (!crc16_ok(decoded.first)) return std::nullopt;
-    return make_cell(decoded.first, decoded.second);
+    return out;
+}
+
+BschMother make_bsch_mother(const std::vector<float>& llr) {
+    static const auto scrambling = make_scrambling();
+    static const auto order = make_order();
+    static const auto depuncture = make_depuncture_index();
+    BschMother out;
+    out.values.assign(320, 0.0);
+    out.present.assign(320, 0);
+    for (size_t i = 0; i < llr.size(); ++i) {
+        const size_t j = static_cast<size_t>(order[i]);
+        const size_t index = static_cast<size_t>(depuncture[i]);
+        const double sign = scrambling[j] == 0 ? 1.0 : -1.0;
+        out.values[index] = static_cast<double>(llr[j]) * sign;
+        out.present[index] = 1;
+    }
+    return out;
+}
+
+std::optional<TetraCellInfo> decode_bsch(const std::vector<int8_t>& block) {
+    if (block.size() != TetraDemod::BSCH_LEN) return std::nullopt;
+    const auto mother = make_bsch_mother(block);
+    const auto decoded = viterbi(mother.values, mother.present, false);
+    if (!crc16_ok(decoded.bits)) return std::nullopt;
+    return make_cell(decoded.bits, decoded.distance);
 }
 
 std::optional<TetraCellInfo> decode_bsch_soft(const std::vector<float>& llr) {
     if (llr.size() != TetraDemod::BSCH_LEN) return std::nullopt;
-    static const auto scrambling = make_scrambling();
-    static const auto order = make_order();
-    std::vector<double> coded(llr.size());
-    for (size_t i = 0; i < llr.size(); ++i) {
-        const size_t j = static_cast<size_t>(order[i]);
-        const double sign = scrambling[j] == 0 ? 1.0 : -1.0;
-        coded[i] = static_cast<double>(llr[j]) * sign;
-    }
-    auto decoded = viterbi(coded, true);
-    if (!crc16_ok(decoded.first)) return std::nullopt;
-    return make_cell(decoded.first, decoded.second);
+    const auto mother = make_bsch_mother(llr);
+    const auto decoded = viterbi(mother.values, mother.present, true);
+    if (!crc16_ok(decoded.bits)) return std::nullopt;
+    return make_cell(decoded.bits, decoded.distance);
 }
 
 std::string format_zero_decimals(double value) {
@@ -180,10 +222,10 @@ std::string format_zero_decimals(double value) {
 }  // namespace
 
 const std::vector<int8_t> TetraDemod::TRAIN_NORMAL_1 = {
-    1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0
+    1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0
 };
 const std::vector<int8_t> TetraDemod::TRAIN_NORMAL_2 = {
-    0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 1
+    0, 1, 1, 1, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0
 };
 const std::vector<int8_t> TetraDemod::TRAIN_SYNC = {
     1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0,
@@ -247,7 +289,7 @@ void TetraDemod::reset() {
     quality_ = 0.0;
     all_bits_.clear();
     soft_all_.clear();
-    next_train_ = -1;
+    next_burst_ = -1;
     slot_phase_.reset();
     locked_ = false;
     burst_index_ = 0;
@@ -352,7 +394,12 @@ void TetraDemod::demod() {
         if (all_bits_.size() > 600000) {
             const size_t drop = all_bits_.size() - 600000;
             all_bits_.erase(all_bits_.begin(), all_bits_.begin() + static_cast<std::ptrdiff_t>(drop));
-            if (next_train_ >= 0) next_train_ -= static_cast<int>(drop);
+            if (next_burst_ >= 0) {
+                next_burst_ -= static_cast<int>(drop);
+                if (next_burst_ < 0) {
+                    next_burst_ += ((-next_burst_ + BURST_BITS - 1) / BURST_BITS) * BURST_BITS;
+                }
+            }
             if (soft_all_.size() > all_bits_.size()) {
                 soft_all_.erase(soft_all_.begin(), soft_all_.end() - static_cast<std::ptrdiff_t>(all_bits_.size()));
             }
@@ -464,121 +511,117 @@ int TetraDemod::train_score(const std::vector<int8_t>& bits) const {
     return score;
 }
 
-int TetraDemod::find_train(size_t start, size_t end) const {
-    if (end < start) return -1;
+std::optional<std::tuple<int, int, std::string>> TetraDemod::find_training(size_t start, size_t end) const {
+    if (end < start) return std::nullopt;
     end = std::min(end, all_bits_.size());
-    if (end - start < 38) return -1;
+    if (end <= start) return std::nullopt;
     const std::vector<int8_t>* trains[] = {&TRAIN_SYNC, &TRAIN_NORMAL_1, &TRAIN_NORMAL_2};
-    for (const auto* training : trains) {
-        const size_t length = training->size();
+    const int offsets[] = {SYNC_TRAIN_START, NORMAL_TRAIN_START, NORMAL_TRAIN_START};
+    const char* kinds[] = {"synchro", "normale 1", "normale 2"};
+    std::optional<std::tuple<int, int, std::string>> best;
+    for (size_t k = 0; k < 3; ++k) {
+        const auto& training = *trains[k];
+        const size_t length = training.size();
         if (end - start < length) continue;
         for (size_t i = start; i + length <= end; ++i) {
             int matches = 0;
-            for (size_t j = 0; j < length; ++j) matches += all_bits_[i + j] == (*training)[j];
-            if (matches >= static_cast<int>(length) - 1) return static_cast<int>(i);
+            for (size_t j = 0; j < length; ++j) matches += all_bits_[i + j] == training[j];
+            if (matches >= static_cast<int>(length) - 1) {
+                auto candidate = std::make_tuple(static_cast<int>(i), offsets[k], std::string(kinds[k]));
+                if (!best || std::get<0>(candidate) < std::get<0>(*best)) best = candidate;
+                break;
+            }
         }
     }
-    return -1;
+    return best;
 }
 
 void TetraDemod::scan_bursts() {
     const size_t n = all_bits_.size();
     if (n < 300) return;
-    if (next_train_ < 0) {
-        const std::vector<int8_t>* trains[] = {&TRAIN_SYNC, &TRAIN_NORMAL_1, &TRAIN_NORMAL_2};
-        for (const auto* training : trains) {
-            const size_t length = training->size();
-            if (n < length) continue;
-            for (size_t i = 0; i + length <= n; ++i) {
-                int matches = 0;
-                for (size_t j = 0; j < length; ++j) matches += all_bits_[i + j] == (*training)[j];
-                if (matches >= static_cast<int>(length) - 1) {
-                    next_train_ = static_cast<int>(i);
-                    slot_phase_ = next_train_ % BURST_BITS;
-                    break;
-                }
-            }
-            if (next_train_ >= 0) break;
-        }
-        if (next_train_ < 0) return;
+    if (next_burst_ < 0) {
+        const auto found = find_training(0, n);
+        if (!found) return;
+        const int position = std::get<0>(*found);
+        const int offset = std::get<1>(*found);
+        int start = position - offset;
+        if (start < 0) start += ((-start + BURST_BITS - 1) / BURST_BITS) * BURST_BITS;
+        next_burst_ = start;
+        slot_phase_ = start % BURST_BITS;
     }
 
-    while (next_train_ >= 0 && static_cast<size_t>(next_train_) + 38 <= n) {
-        const size_t p = static_cast<size_t>(next_train_);
-        int sync_matches = 0;
-        for (size_t j = 0; j < 38; ++j) sync_matches += all_bits_[p + j] == TRAIN_SYNC[j];
+    while (next_burst_ >= 0) {
+        const int start = next_burst_;
+        if (static_cast<size_t>(start) + NORMAL_TRAIN_START + 22 > n) break;
+        const size_t sync_pos = static_cast<size_t>(start) + SYNC_TRAIN_START;
+        const size_t normal_pos = static_cast<size_t>(start) + NORMAL_TRAIN_START;
         std::string kind;
+        int sync_matches = 0;
+        for (size_t j = 0; j < 38; ++j) sync_matches += all_bits_[sync_pos + j] == TRAIN_SYNC[j];
         if (sync_matches >= 36) {
             kind = "synchro";
         } else {
             int normal1 = 0;
             int normal2 = 0;
             for (size_t j = 0; j < 22; ++j) {
-                normal1 += all_bits_[p + j] == TRAIN_NORMAL_1[j];
-                normal2 += all_bits_[p + j] == TRAIN_NORMAL_2[j];
+                normal1 += all_bits_[normal_pos + j] == TRAIN_NORMAL_1[j];
+                normal2 += all_bits_[normal_pos + j] == TRAIN_NORMAL_2[j];
             }
             if (std::max(normal1, normal2) >= 21) kind = normal1 >= normal2 ? "normale 1" : "normale 2";
         }
+        if (kind.empty()) {
+            ++missed_;
+            next_burst_ = start + BURST_BITS;
+            continue;
+        }
 
-        if (!kind.empty()) {
-            ++counts_[kind];
-            ++burst_index_;
-            const int slot = (burst_index_ % 4) + 1;
-            current_slot_ = slot;
-            ++slot_counts_[slot];
-            last_pdu_ = TetraPduInfo{kind, slot, BURST_BITS};
-            int total = 0;
-            for (const auto& item : counts_) total += item.second;
-            if (!locked_ && total >= 3) {
-                locked_ = true;
-                emit_status("Porteuse TETRA verrouillée (" + std::to_string(total) + " salves)");
-            }
-            if (kind == "synchro") {
-                const int start = static_cast<int>(p) - SYNC_TRAIN_START + BSCH_START;
-                if (start >= 0 && static_cast<size_t>(start) + BSCH_LEN <= n) {
-                    const size_t bs = static_cast<size_t>(start);
-                    std::optional<TetraCellInfo> info;
-                    if (soft_all_.size() >= bs + BSCH_LEN) {
-                        const std::vector<float> soft(soft_all_.begin() + static_cast<std::ptrdiff_t>(bs),
-                                                      soft_all_.begin() + static_cast<std::ptrdiff_t>(bs + BSCH_LEN));
-                        info = decode_bsch_soft(soft);
-                    }
-                    if (!info) {
-                        const std::vector<int8_t> hard(all_bits_.begin() + static_cast<std::ptrdiff_t>(bs),
-                                                       all_bits_.begin() + static_cast<std::ptrdiff_t>(bs + BSCH_LEN));
-                        info = decode_bsch(hard);
-                    }
-                    if (!info) {
-                        ++bsch_bad_;
-                    } else {
-                        ++bsch_ok_;
-                        timeslot_ = info->timeslot;
-                        frame_ = info->frame;
-                        multiframe_ = info->multiframe;
-                        const auto key = std::make_tuple(info->mcc, info->mnc, info->colour);
-                        if (cell_sent_ != key) {
-                            cell_sent_ = key;
-                            cell_ = info;
-                            emit_status("Cellule TETRA identifiée : pays " + std::to_string(info->mcc) +
-                                        ", réseau " + std::to_string(info->mnc) +
-                                        ", code couleur " + std::to_string(info->colour));
-                        }
+        ++counts_[kind];
+        ++burst_index_;
+        const int slot = (burst_index_ % 4) + 1;
+        current_slot_ = slot;
+        ++slot_counts_[slot];
+        last_pdu_ = TetraPduInfo{kind, slot, BURST_BITS};
+        int total = 0;
+        for (const auto& item : counts_) total += item.second;
+        if (!locked_ && total >= 3) {
+            locked_ = true;
+            emit_status("Porteuse TETRA verrouillée (" + std::to_string(total) + " salves)");
+        }
+        if (kind == "synchro") {
+            const int bsch_start = start + BSCH_START;
+            if (bsch_start >= 0 && static_cast<size_t>(bsch_start) + BSCH_LEN <= n) {
+                const size_t bs = static_cast<size_t>(bsch_start);
+                std::optional<TetraCellInfo> info;
+                if (soft_all_.size() >= bs + BSCH_LEN) {
+                    const std::vector<float> soft(soft_all_.begin() + static_cast<std::ptrdiff_t>(bs),
+                                                  soft_all_.begin() + static_cast<std::ptrdiff_t>(bs + BSCH_LEN));
+                    info = decode_bsch_soft(soft);
+                }
+                if (!info) {
+                    const std::vector<int8_t> hard(all_bits_.begin() + static_cast<std::ptrdiff_t>(bs),
+                                                   all_bits_.begin() + static_cast<std::ptrdiff_t>(bs + BSCH_LEN));
+                    info = decode_bsch(hard);
+                }
+                if (!info) {
+                    ++bsch_bad_;
+                } else {
+                    ++bsch_ok_;
+                    timeslot_ = info->timeslot;
+                    frame_ = info->frame;
+                    multiframe_ = info->multiframe;
+                    const auto key = std::make_tuple(info->mcc, info->mnc, info->colour);
+                    if (cell_sent_ != key) {
+                        cell_sent_ = key;
+                        cell_ = info;
+                        emit_status("Cellule TETRA identifiée : pays " + std::to_string(info->mcc) +
+                                    ", réseau " + std::to_string(info->mnc) +
+                                    ", code couleur " + std::to_string(info->colour));
                     }
                 }
             }
         }
-
-        if (kind.empty()) {
-            const int next = find_train(p + 1, std::min(n, p + 2 * BURST_BITS));
-            ++missed_;
-            if (next >= 0) {
-                next_train_ = next;
-                continue;
-            }
-        } else {
-            missed_ = 0;
-        }
-        next_train_ = static_cast<int>(p) + BURST_BITS;
+        missed_ = 0;
+        next_burst_ = start + BURST_BITS;
     }
 }
 
