@@ -149,3 +149,92 @@ def test_sds_text_and_location_fields():
     assert result["location_pdu_type"] == 0
     assert result["latitude_deg"] == result["latitude"] * 1.07288360595703e-05
     assert result["longitude_deg"] == result["longitude"] * 1.07288360595703e-05
+
+
+def _fields(items):
+    return [bit for value, width in items for bit in _packed([value], [width])]
+
+
+def test_network_broadcast_decodes_neighbour_cells_and_decoder_state():
+    values = _fields([
+        (2, 3), (0x1234, 16), (1, 2), (1, 1),
+        (1, 1), (123, 24), (0, 1), (456, 23),
+        (1, 1), (1, 3),
+        (7, 5), (1, 2), (1, 1), (2, 2), (1162, 12), (1, 1),
+        (1, 1), (2, 10), (1, 1), (208, 10), (1, 1), (56, 14),
+        (1, 1), (16, 14), (1, 1), (5, 3), (1, 1), (3, 4),
+        (1, 1), (4095, 16), (0, 1), (0, 1), (0, 1),
+    ])
+    result = {}
+    assert control.parse_mle_primitive(control.Reader(_bits(values)), result)
+    assert result["network_info"]["cell_reselect_parameters"] == 0x1234
+    assert result["network_info"]["network_time"] == 123
+    assert result["network_info"]["number_of_neighbour_cells_element"] == 1
+    neighbour = result["neighbours"][0]
+    assert neighbour["cell_identifier"] == 7
+    assert neighbour["main_carrier_number"] == 1162
+    assert neighbour["neighbour_mcc"] == 208
+    assert neighbour["neighbour_mnc"] == 56
+    assert neighbour["neighbour_la"] == 16
+
+    decoder = control.TetraControlDecoder()
+    decoder._handle_result(result, {"slot": 1})
+    assert decoder.neighbours == result["neighbours"]
+    assert decoder.current_cell_info()["network_number_of_neighbour_cells_element"] == 1
+    assert any("D_NWRK_BROADCAST" in message["text"] for message in decoder.raw_messages)
+
+    partial = {}
+    assert not control.parse_mle_primitive(control.Reader(_bits(values[:-10])), partial)
+    assert partial["out_of_buffer"]
+    assert partial["neighbours"][0]["cell_identifier"] == 7
+
+
+def test_d_info_decodes_optional_call_state():
+    values = _fields([
+        (5, 5), (192, 14), (1, 1), (1, 1), (1, 1), (1, 1), (1, 14),
+        (1, 1), (9, 4), (1, 1), (4, 3), (1, 1), (1, 1),
+        (1, 1), (0x12, 9), (1, 1), (2, 3), (1, 1), (0x123456, 24),
+        (1, 1), (7, 6), (1, 1), (50, 6), (1, 1), (3, 6), (1, 1),
+    ])
+    result = {}
+    assert control.parse_cmce(control.Reader(_bits(values)), result)
+    assert result["cmce_name"] == "D_Info"
+    assert result["call_identifier"] == 192
+    assert result["new_call_identifier"] == 1
+    assert result["call_time_out"] == 9
+    assert result["call_status"] == 2
+    assert result["temporary_address"] == 0x123456
+    assert result["poll_response_percentage"] == 50
+    assert result["poll_response_number"] == 3
+
+    decoder = control.TetraControlDecoder()
+    decoder._handle_result(result, {"slot": 2})
+    assert decoder.calls[192]["status"] == 2
+    assert decoder.calls[192]["assigned_slot"] == 0
+    decoder._handle_result(dict(result, slot_granting_element=1, ssi=123, timeslot_assigned=4), {"slot": 2})
+    assert decoder.calls[192]["from"] == 123
+    assert decoder.calls[192]["assigned_slot"] == 4
+
+
+def test_sds_tl_text_and_forwarding_are_distinguished():
+    for protocol in (130, 137):
+        values = _fields([(protocol, 8), (2, 4), (0, 1), (1, 7)])
+        values += [int(bit) for byte in b"OK" for bit in f"{byte:08b}"]
+        result = {}
+        assert control.parse_sds(_bits(values), result)
+        assert result["sds_tl_message_type"] == 2
+        assert result["text"] == "OK"
+
+    values = _fields([(130, 8), (0, 4)])
+    values += [int(bit) for byte in b"NO" for bit in f"{byte:08b}"]
+    result = {}
+    assert control.parse_sds(_bits(values), result)
+    assert result["sds_tl_forward_report"]
+    assert "text" not in result
+
+    values = _fields([(131, 8), (2, 4), (0, 8), (0, 1), (1, 7)])
+    values += [int(bit) for byte in b"OK" for bit in f"{byte:08b}"]
+    result = {}
+    assert control.parse_sds(_bits(values), result)
+    assert result["location_system_coding"] == 0
+    assert result["text"] == "OK"

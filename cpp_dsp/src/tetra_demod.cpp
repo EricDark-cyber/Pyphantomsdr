@@ -149,12 +149,20 @@ ViterbiResult viterbi(const std::vector<double>& mother, const std::vector<uint8
 
 TetraCellInfo make_cell(const std::vector<int8_t>& decoded, double distance) {
     TetraCellInfo cell;
+    cell.system_code = get_bits(decoded, 0, 4);
     cell.colour = get_bits(decoded, 4, 6);
     cell.timeslot = get_bits(decoded, 10, 2) + 1;
     cell.frame = get_bits(decoded, 12, 5);
     cell.multiframe = get_bits(decoded, 17, 6);
+    cell.sharing_mode = get_bits(decoded, 23, 2);
+    cell.ts_reserved_frames = get_bits(decoded, 25, 3);
+    cell.uplane_dtx = get_bits(decoded, 28, 1);
+    cell.frame18_extension = get_bits(decoded, 29, 1);
     cell.mcc = get_bits(decoded, 31, 10);
     cell.mnc = get_bits(decoded, 41, 14);
+    cell.neighbour_cell_broadcast = get_bits(decoded, 55, 2);
+    cell.cell_service_level = get_bits(decoded, 57, 2);
+    cell.late_entry_info = get_bits(decoded, 59, 1);
     cell.corrected = static_cast<int>(std::nearbyint(distance));
     return cell;
 }

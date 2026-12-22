@@ -2797,6 +2797,7 @@ class MainWindow(QtWidgets.QMainWindow):
                             self.tetra_to_labels[index].setText(str(call.get("to")) if call and call.get("to") else "—")
                         self.tetra_sds.setPlainText("\n".join(
                             message["text"] for message in list(control.messages)[-8:]))
+                    self._update_tetra_network_info()
                     points = getattr(d, "points", None)
                     if points is not None and len(points) > 8:
                         values = np.asarray(points)
@@ -2936,27 +2937,32 @@ class MainWindow(QtWidgets.QMainWindow):
             "- Lecture auto : joue quand un slot est actif\n\n"
             "Codecs : sdecoder (WSL : /tetra/bin/sdecoder) ou adaptateur OpenACELP optionnel")
 
+    def _ensure_tetra_network_info(self):
+        dialog = self.__dict__.get("tetra_network_dialog")
+        if dialog is None:
+            from .tetra_network_info import TetraNetworkInfoDialog
+            dialog = TetraNetworkInfoDialog(self)
+            self.tetra_network_dialog = dialog
+        return dialog
+
+    def _update_tetra_network_info(self, force=False):
+        dialog = self.__dict__.get("tetra_network_dialog")
+        if dialog is not None and (force or dialog.isVisible()):
+            dialog.update(getattr(self.radio.rx, "tetra_control", None))
+
     def on_tetra_netinfo(self):
-        """Affiche les informations réseau TETRA."""
+        """Affiche les informations réseau TETRA dans les onglets SDR#."""
         if not self.ready() or self.radio.rx.mode != "TETRA":
             QtWidgets.QMessageBox.information(self, "Net Info", "Pas en mode TETRA")
             return
-        digi = getattr(self.radio.rx, "digi", None)
-        if digi:
-            cell = getattr(digi, "cell", None) or {}
-            control = getattr(self.radio.rx, "tetra_control", None)
-            info = getattr(control, "system_info", {}) or {}
-            text = f"MCC : {cell.get('mcc', '—')}\n"
-            text += f"MNC : {cell.get('mnc', '—')}\n"
-            text += f"LA : {info.get('location_area', '—')}\n"
-            text += f"Color : {cell.get('colour', '—')}\n"
-            main_frequency = info.get("main_frequency")
-            text += f"Porteuse principale : {main_frequency} Hz\n" if main_frequency else "Porteuse principale : —\n"
-            text += f"Appels suivis : {len(getattr(control, 'calls', {}))}\n"
-            text += f"Fréquence VFO : {self.radio.vfo_hz/1e6:.3f} MHz"
-            QtWidgets.QMessageBox.information(self, "TETRA Net Info", text)
-        else:
+        if getattr(self.radio.rx, "digi", None) is None:
             QtWidgets.QMessageBox.information(self, "Net Info", "Pas de données")
+            return
+        dialog = self._ensure_tetra_network_info()
+        dialog.show()
+        self._update_tetra_network_info(force=True)
+        dialog.raise_()
+        dialog.activateWindow()
 
     def on_tetra_play(self):
         if not self.ready() or self.radio.rx.mode != "TETRA":

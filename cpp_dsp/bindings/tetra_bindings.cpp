@@ -20,12 +20,20 @@ py::object optional_int(const std::optional<int>& value) {
 
 py::dict cell_to_dict(const TetraCellInfo& cell) {
     py::dict out;
+    out["system_code"] = cell.system_code;
     out["colour"] = cell.colour;
     out["timeslot"] = cell.timeslot;
     out["frame"] = cell.frame;
     out["multiframe"] = cell.multiframe;
+    out["sharing_mode"] = cell.sharing_mode;
+    out["ts_reserved_frames"] = cell.ts_reserved_frames;
+    out["uplane_dtx"] = cell.uplane_dtx;
+    out["frame18_extension"] = cell.frame18_extension;
     out["mcc"] = cell.mcc;
     out["mnc"] = cell.mnc;
+    out["neighbour_cell_broadcast"] = cell.neighbour_cell_broadcast;
+    out["cell_service_level"] = cell.cell_service_level;
+    out["late_entry_info"] = cell.late_entry_info;
     out["corrected"] = cell.corrected;
     return out;
 }

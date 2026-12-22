@@ -14,12 +14,20 @@
 namespace sdr_dsp {
 
 struct TetraCellInfo {
+    int system_code = 0;
     int colour = 0;
     int timeslot = 0;
     int frame = 0;
     int multiframe = 0;
+    int sharing_mode = 0;
+    int ts_reserved_frames = 0;
+    int uplane_dtx = 0;
+    int frame18_extension = 0;
     int mcc = 0;
     int mnc = 0;
+    int neighbour_cell_broadcast = 0;
+    int cell_service_level = 0;
+    int late_entry_info = 0;
     int corrected = 0;
 };
 
