@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
         self.tetra_slot_combo.addItems(["Auto", "TS1", "TS2", "TS3", "TS4"])
         th.addWidget(self.tetra_slot_combo)
         tv.addLayout(th)
-        self.tetra_voice_check = QCheckBox("Voix ACELP (nécessite un décodeur externe type sdecoder)")
+        self.tetra_voice_check = QCheckBox("Voix ACELP (sdecoder ou OpenACELP requis)")
         self.tetra_voice_check.setEnabled(False)
         try:
             from ..decoders.tetra_voice import TetraVoiceDecoder
