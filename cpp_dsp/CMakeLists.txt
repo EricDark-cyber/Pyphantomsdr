@@ -71,7 +71,7 @@ target_link_libraries(sdr_dsp_poly PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_ldpc bindings/ldpc_bindings.cpp)
 target_link_libraries(sdr_dsp_ldpc PRIVATE sdr_dsp_core)
 
-pybind11_add_module(sdr_dsp_tetra bindings/tetra_bindings.cpp src/tetra_demod.cpp src/tetra_channel.cpp)
+pybind11_add_module(sdr_dsp_tetra bindings/tetra_bindings.cpp src/tetra_demod.cpp src/tetra_channel.cpp src/tetra_control.cpp)
 target_include_directories(sdr_dsp_tetra PRIVATE include)
 
 pybind11_add_module(sdr_dsp_adsb bindings/adsb_bindings.cpp)

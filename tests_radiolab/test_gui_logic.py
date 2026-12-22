@@ -1337,4 +1337,15 @@ def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):
     assert win.radio.rx.digi.timeslot_filter == 3
     assert not win.tetra_auto.isChecked()
     assert win.tetra_ts_radios[2].isChecked()
+
+    control = win.radio.rx.tetra_control
+    control.system_info.update({"location_area": 16, "main_frequency": 428037500})
+    control.calls[192] = {"call_id": 192, "from": 37056, "to": 27900, "assigned_slot": 4, "updated": 1}
+    control.messages.append({"text": "D_Setup appel 192", "kind": "call"})
+    win.update_info()
+    assert win.tetra_la.text_ == "LA: 16"
+    assert win.tetra_main.text_ == "Main: 428037500 Hz"
+    assert win.tetra_from_labels[1].text_ == "37056"
+    assert win.tetra_to_labels[1].text_ == "27900"
+    assert "D_Setup appel 192" in win.tetra_sds.text_
     win.closeEvent(fakeqt.Any())

@@ -284,6 +284,7 @@ void TetraDemod::reset() {
     prev_sample_ = Complex(0.0, 0.0);
     residuals_.clear();
     p4_buffer_.clear();
+    points_.clear();
     cfo_phase_ = 0.0;
     rotation_ = 0.0;
     freq_error_hz_ = 0.0;
@@ -363,6 +364,10 @@ void TetraDemod::demod() {
         const Complex sample = y_[static_cast<size_t>(index)];
         if (have_prev_) {
             const Complex dc = sample * std::conj(prev_sample_);
+            if (std::abs(dc) > 1e-12) {
+                points_.push_back(dc / std::abs(dc));
+                if (points_.size() > 1500) points_.pop_front();
+            }
             const double raw = std::arg(dc);
             const double phase = wrap(raw + rotation_ - cfo_phase_);
             int best = 0;

@@ -235,7 +235,7 @@ class InputDialog:
 def install():
     qtw = types.SimpleNamespace(
         QMainWindow=MainWindowBase, QSpinBox=Valued, QDoubleSpinBox=DoubleValued, QSlider=Valued, QPushButton=Button, QCheckBox=Button,
-        QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QLineEdit=LineEdit,
+        QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QTextEdit=TextEdit, QLineEdit=LineEdit,
         QFileDialog=FileDialog, QMessageBox=MessageBox,
         QInputDialog=InputDialog, QTabWidget=TabWidget, QLCDNumber=Lcd, QFrame=Widget, QProgressBar=Valued)
     qtw_mod = types.ModuleType("PySide6.QtWidgets")

@@ -29,6 +29,7 @@ except ImportError:
     from .audiofx import AudioFX, Contour, APF, DeepNotch
 from .hfdigi import make_decoder, DraftDecoder, DRAFTS
 from .tetra import TetraDecoder
+from .tetra_control import TetraControlDecoder
 
 # mode : (filtre par défaut bas, haut en Hz ; largeur de transition du filtre)
 MODES = {
@@ -176,6 +177,7 @@ class Receiver:
         self._digi_cpu = self._digi_span = 0.0
         self.cw_wpm, self.cw_threshold_db = None, None        # None = réglage automatique
         self.digi_text = collections.deque(maxlen=5000)       # caractères décodés, lus par l'interface
+        self.tetra_control = TetraControlDecoder()
         self.nb = NoiseBlanker()
         self._build()
 
@@ -334,6 +336,8 @@ class Receiver:
     def _make_digi(self):
         self.digi = None
         self.digi_error = ""
+        if self.mode == "TETRA":
+            self.tetra_control = TetraControlDecoder()
         self._digi_cpu = self._digi_span = 0.0
         ext = self.external_digi
         if ext is not None and ext.kind == self.digi_kind and self.mode not in IQ_ANALYSIS_MODES:
@@ -550,6 +554,7 @@ class Receiver:
                     take_bursts = getattr(self.digi, "take_bursts", None)
                     if take_bursts is not None:
                         for burst in take_bursts():
+                            self.tetra_control.process_burst(burst)
                             self.tetra_voice_pipeline.process_burst(burst)
                     count = int(round(len(z) * 8000.0 / self.fs1))
                     pcm = self.tetra_voice_pipeline.read_audio(count)

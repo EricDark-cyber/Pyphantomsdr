@@ -479,9 +479,9 @@ class MainWindow(QtWidgets.QMainWindow):
         grid = QtWidgets.QGridLayout()
         self.tetra_mcc = QtWidgets.QLabel("MCC: —")
         self.tetra_mnc = QtWidgets.QLabel("MNC: —")
-        self.tetra_la = QtWidgets.QLabel("LA: — (BSCH seul)")
+        self.tetra_la = QtWidgets.QLabel("LA: —")
         self.tetra_color = QtWidgets.QLabel("Color: —")
-        self.tetra_main = QtWidgets.QLabel("Main: — (BSCH seul)")
+        self.tetra_main = QtWidgets.QLabel("Main: —")
         self.tetra_current = QtWidgets.QLabel("Current: —")
         grid.addWidget(self.tetra_mcc, 0, 0)
         grid.addWidget(self.tetra_main, 0, 1)
@@ -514,7 +514,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tetra_sds = QtWidgets.QTextEdit()
         self.tetra_sds.setReadOnly(True)
         self.tetra_sds.setMaximumHeight(80)
-        self.tetra_sds.setPlaceholderText("SDS / packet : non implémenté (BSCH seul)")
+        self.tetra_sds.setPlaceholderText("SDS / packet : en attente de trames validées")
         sds_lay.addWidget(self.tetra_sds)
         tlay.addWidget(sds_box)
 
@@ -532,13 +532,19 @@ class MainWindow(QtWidgets.QMainWindow):
         vlay.addWidget(QtWidgets.QLabel("From"), 0, 1)
         vlay.addWidget(QtWidgets.QLabel("To"), 0, 2)
         self.tetra_ts_radios = []
+        self.tetra_from_labels = []
+        self.tetra_to_labels = []
         for i in range(4):
             rb = QtWidgets.QRadioButton(f"Ts {i+1}")
             rb.toggled.connect(lambda on, ts=i+1: self.on_tetra_ts_radio(on, ts))
             self.tetra_ts_radios.append(rb)
+            from_label = QtWidgets.QLabel("—")
+            to_label = QtWidgets.QLabel("—")
+            self.tetra_from_labels.append(from_label)
+            self.tetra_to_labels.append(to_label)
             vlay.addWidget(rb, i+1, 0)
-            vlay.addWidget(QtWidgets.QLabel("—"), i+1, 1)
-            vlay.addWidget(QtWidgets.QLabel("—"), i+1, 2)
+            vlay.addWidget(from_label, i+1, 1)
+            vlay.addWidget(to_label, i+1, 2)
         self.tetra_ts_status = QtWidgets.QLabel("Timeslot : Auto")
         vlay.addWidget(self.tetra_ts_status, 5, 0, 1, 4)
         tlay.addWidget(voice)
@@ -576,11 +582,15 @@ class MainWindow(QtWidgets.QMainWindow):
         ind.addWidget(self.tetra_mer)
         tlay.addLayout(ind)
 
-        # Diagramme (placeholder)
-        self.tetra_diagram = QtWidgets.QLabel("Constellation : non affichée (décodeur BSCH)")
-        self.tetra_diagram.setMinimumHeight(80)
-        self.tetra_diagram.setStyleSheet("background: #0a0d11; border: 1px solid #2a323b;")
-        self.tetra_diagram.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.tetra_diagram = pg.PlotWidget()
+        self.tetra_diagram.setFixedHeight(110)
+        self.tetra_diagram.setMouseEnabled(x=False, y=False)
+        self.tetra_diagram.hideAxis("bottom")
+        self.tetra_diagram.hideAxis("left")
+        self.tetra_diagram.setXRange(-1.8, 1.8, padding=0)
+        self.tetra_diagram.setYRange(-1.8, 1.8, padding=0)
+        self.tetra_diagram_curve = self.tetra_diagram.plot(
+            pen=None, symbol="o", symbolSize=3, symbolPen=None, symbolBrush="#7fd4ff")
         tlay.addWidget(self.tetra_diagram)
 
         # Le panneau TETRA sera ajouté dans la barre latérale
@@ -2769,15 +2779,28 @@ class MainWindow(QtWidgets.QMainWindow):
                             except Exception:
                                 pass
                     cell = getattr(d, "cell", None) or {}
+                    control = getattr(rx, "tetra_control", None)
+                    info = getattr(control, "system_info", {}) or {}
                     self.tetra_mcc.setText(f"MCC:{cell.get('mcc', '—')}")
                     self.tetra_mnc.setText(f"MNC:{cell.get('mnc', '—')}")
                     self.tetra_color.setText(f"Color:{cell.get('colour', '—')}")
-                    self.tetra_la.setText("LA: — (BSCH seul)")
-                    self.tetra_main.setText("Main: — (BSCH seul)")
+                    self.tetra_la.setText(f"LA: {info.get('location_area', '—')}")
+                    main_frequency = info.get("main_frequency")
+                    self.tetra_main.setText(f"Main: {main_frequency} Hz" if main_frequency else "Main: —")
                     self.tetra_current.setText(f"TS:{cell.get('timeslot', getattr(d, 'timeslot', '—'))} F:{cell.get('frame', getattr(d, 'frame', '—'))}")
                     self.tetra_fer.setText(f"FER {getattr(d, 'freq_error_hz', 0):+.0f}Hz")
                     self.tetra_ber.setText(f"Qualité {100*getattr(d, 'quality', 0):.0f}%")
                     self.tetra_mer.setText(f"BSCH ok/bad {getattr(d, 'bsch_ok', 0)}/{getattr(d, 'bsch_bad', 0)}")
+                    if control is not None:
+                        for index, call in enumerate(control.slots()):
+                            self.tetra_from_labels[index].setText(str(call.get("from")) if call and call.get("from") else "—")
+                            self.tetra_to_labels[index].setText(str(call.get("to")) if call and call.get("to") else "—")
+                        self.tetra_sds.setPlainText("\n".join(
+                            message["text"] for message in list(control.messages)[-8:]))
+                    points = getattr(d, "points", None)
+                    if points is not None and len(points) > 8:
+                        values = np.asarray(points)
+                        self.tetra_diagram_curve.setData(values.real, values.imag)
                 self.digi_status.setText(d.status())
             elif rx.digi_kind == "CW":
                 self.digi_status.setText("Vitesse estimée : %.0f mots/min" % d.wpm())
@@ -2920,12 +2943,18 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         digi = getattr(self.radio.rx, "digi", None)
         if digi:
-            info = f"MCC : {getattr(digi, 'mcc', '—')}\n"
-            info += f"MNC : {getattr(digi, 'mnc', '—')}\n"
-            info += f"LA : {getattr(digi, 'la', '—')}\n"
-            info += f"Color : {getattr(digi, 'color', '—')}\n"
-            info += f"Fréquence : {self.radio.vfo_hz/1e6:.3f} MHz"
-            QtWidgets.QMessageBox.information(self, "TETRA Net Info", info)
+            cell = getattr(digi, "cell", None) or {}
+            control = getattr(self.radio.rx, "tetra_control", None)
+            info = getattr(control, "system_info", {}) or {}
+            text = f"MCC : {cell.get('mcc', '—')}\n"
+            text += f"MNC : {cell.get('mnc', '—')}\n"
+            text += f"LA : {info.get('location_area', '—')}\n"
+            text += f"Color : {cell.get('colour', '—')}\n"
+            main_frequency = info.get("main_frequency")
+            text += f"Porteuse principale : {main_frequency} Hz\n" if main_frequency else "Porteuse principale : —\n"
+            text += f"Appels suivis : {len(getattr(control, 'calls', {}))}\n"
+            text += f"Fréquence VFO : {self.radio.vfo_hz/1e6:.3f} MHz"
+            QtWidgets.QMessageBox.information(self, "TETRA Net Info", text)
         else:
             QtWidgets.QMessageBox.information(self, "Net Info", "Pas de données")
 

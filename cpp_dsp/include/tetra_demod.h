@@ -92,6 +92,12 @@ public:
     std::vector<double> history() const {
         return std::vector<double>(history_.begin(), history_.end());
     }
+    std::vector<std::complex<float>> points() const {
+        std::vector<std::complex<float>> out;
+        out.reserve(points_.size());
+        for (const auto& point : points_) out.emplace_back(static_cast<float>(point.real()), static_cast<float>(point.imag()));
+        return out;
+    }
 
 private:
     using Complex = std::complex<double>;
@@ -132,6 +138,7 @@ private:
     std::vector<std::string> messages_;
     std::optional<std::tuple<int, int, int>> cell_sent_;
     std::deque<double> history_;
+    std::deque<std::complex<double>> points_;
     std::deque<TetraBurst> bursts_;
     BitsCallback bits_cb_;
     StatusCallback status_cb_;
