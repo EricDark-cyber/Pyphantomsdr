@@ -19,7 +19,7 @@ constexpr double FLOOR_DB = -180.0;
 constexpr int MIP = 16;
 constexpr int MIN_BITS = 12;
 constexpr int MAX_BITS = 18;
-constexpr std::array<double, 256> LUT = [] {
+const std::array<double, 256> LUT = [] {
     std::array<double, 256> value{};
     for (int i = 0; i < 256; ++i) value[i] = std::pow(10.0, (FLOOR_DB + STEP_DB * i) / 10.0);
     return value;

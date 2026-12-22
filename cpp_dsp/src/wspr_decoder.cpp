@@ -431,7 +431,11 @@ std::vector<std::string> WSPRDecoder::finish_slot() {
         ++decodes_;
         std::time_t when = static_cast<std::time_t>(slot * SLOT_S);
         std::tm tm{};
+#if defined(_MSC_VER)
+        gmtime_s(&tm, &when);
+#else
         gmtime_r(&when, &tm);
+#endif
         char hhmm[6]{};
         std::strftime(hhmm, sizeof(hhmm), "%H:%M", &tm);
         char line[256]{};
