@@ -104,6 +104,29 @@ ddc.set_offset(50_000)
 output = ddc.process(iq_samples)
 ```
 
+### Optional OpenACELP voice adapter
+
+OpenACELP is an external GPL-3.0-or-later dependency and is not vendored in this repository. To build the separate x64 adapter, provide a source checkout:
+
+```bash
+cd cpp_dsp
+cmake .. -DOPENACELP_ENABLE=ON -DOPENACELP_ROOT=/path/to/OpenACELP
+cmake --build . --target openacelp_adapter
+```
+
+The resulting library is `libopenacelp_adapter.so`, `openacelp_adapter.dll`, or the platform equivalent in `build/`. Set `OPENACELP_ADAPTER` to its full path if it is not in the default build directory.
+
+```python
+from radiolab.dsp.openacelp import OpenACELPDecoder
+
+with OpenACELPDecoder() as decoder:
+    audio = decoder.decode_frame(bits137, bfi)
+```
+
+Each decoder instance keeps one timeslot state. Frames must contain exactly 137 binary values in B1..B137 order; the BFI is passed separately. The optional comparison test uses `OPENACELP_ADAPTER` and `OA_DECODE` environment variables.
+
+OpenACELP is GPL-3.0-or-later, while this project declares MIT in `pyproject.toml`. Review the license obligations before distributing a combined binary. The TCH/S channel decoder must supply validated frames and BFI before this adapter is connected to live voice.
+
 ## Integration into PyPhantom
 
 To use the C++ version in the main application, modify imports:

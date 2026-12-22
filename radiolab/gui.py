@@ -2002,7 +2002,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ts_lay = QtWidgets.QHBoxLayout(self.tetra_ts_box)
             ts_lay.addWidget(QtWidgets.QLabel("Timeslot :"))
             self.tetra_voice = QtWidgets.QCheckBox("Audio vocal (ACELP)")
-            self.tetra_voice.setToolTip("Active le décodage vocal TETRA (nécessite sdecoder)")
+            self.tetra_voice.setToolTip("Active le décodage vocal TETRA (sdecoder ou OpenACELP requis)")
             self.tetra_voice.toggled.connect(self.on_tetra_voice)
             self.tetra_ts = QtWidgets.QComboBox()
             self.tetra_ts.addItems(["Auto", "TS1", "TS2", "TS3", "TS4"])
@@ -2871,7 +2871,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "- Timeslot : sélection manuelle ou auto\n"
             "- Audio vocal : active le décodage ACELP\n"
             "- Lecture auto : joue quand un slot est actif\n\n"
-            "Le codec est dans WSL : /tetra/bin/sdecoder")
+            "Codecs : sdecoder (WSL : /tetra/bin/sdecoder) ou adaptateur OpenACELP optionnel")
 
     def on_tetra_netinfo(self):
         """Affiche les informations réseau TETRA."""

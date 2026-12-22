@@ -116,6 +116,42 @@ target_link_libraries(sdr_dsp_hfdl_decoder PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_ft8_decoder bindings/ft8_decoder_bindings.cpp)
 target_link_libraries(sdr_dsp_ft8_decoder PRIVATE sdr_dsp_core)
 
+option(OPENACELP_ENABLE "Build the optional OpenACELP voice adapter" OFF)
+set(OPENACELP_ROOT "" CACHE PATH "Path to an OpenACELP source checkout")
+
+if(OPENACELP_ENABLE)
+    if(NOT OPENACELP_ROOT)
+        message(FATAL_ERROR "OPENACELP_ROOT must point to an OpenACELP source checkout")
+    endif()
+    if(NOT EXISTS "${OPENACELP_ROOT}/include/openacelp.h")
+        message(FATAL_ERROR "OpenACELP header not found under OPENACELP_ROOT")
+    endif()
+    enable_language(C)
+    add_library(openacelp_adapter SHARED
+        src/openacelp_adapter.cpp
+        ${OPENACELP_ROOT}/src/oa_dsp.c
+        ${OPENACELP_ROOT}/src/oa_bits.c
+        ${OPENACELP_ROOT}/src/oa_dec.c
+        ${OPENACELP_ROOT}/src/oa_tables_tetra.c
+    )
+    target_include_directories(openacelp_adapter PRIVATE
+        include
+        ${OPENACELP_ROOT}/include
+        ${OPENACELP_ROOT}/src
+    )
+    set_target_properties(openacelp_adapter PROPERTIES
+        C_STANDARD 17
+        C_STANDARD_REQUIRED ON
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    )
+    install(TARGETS openacelp_adapter
+        LIBRARY DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
 # Installation
 install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_pictures sdr_dsp_cascade sdr_dsp_wmbus_decoder sdr_dsp_hfdl_decoder sdr_dsp_ft8_decoder sdr_dsp_core
     LIBRARY DESTINATION lib

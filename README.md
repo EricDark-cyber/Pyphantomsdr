@@ -371,10 +371,12 @@ miroir de `radiolab/dsp/tetra.py`) : repérage des salves, décodage BSCH (cellu
 verrouillage porteuse, qualité %, erreur de fréquence, compteurs par timeslot (TS1–TS4, filtre
 de timeslot sélectionnable), version « Standard » ou « Amélioré (expérimental) ». Le décodage
 BSCH et l'identification MCC/MNC/couleur ont été validés sur des enregistrements réels. La case
-**Voix ACELP** n'est active que si un décodeur externe (type `sdecoder`) est disponible —
-le décodage voix n'est pas simulé ; les salves de données TETRA ne sont pas encore décodées
-nativement. Lancer l'analyse TETRA demande un débit d'au moins ~54 kHz autour de la porteuse
-(tous les débits proposés, 250 kS/s et plus, conviennent).
+**Voix ACELP** peut utiliser `sdecoder` ou le backend optionnel OpenACELP compilé avec
+`OPENACELP_ENABLE=ON`. L'adaptateur attend des trames TCH/S validées avec leur BFI ; l'extraction
+complète du canal de trafic et le branchement de la voix en temps réel ne sont pas encore faits.
+Les salves de données TETRA ne sont pas encore décodées nativement. Lancer l'analyse TETRA demande
+un débit d'au moins ~54 kHz autour de la porteuse (tous les débits proposés, 250 kS/s et plus,
+conviennent).
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
 RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
