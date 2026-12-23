@@ -281,11 +281,11 @@ def test_modes_gmsk_olivia() -> None:
         bits += g.process(x[i:i + 4800])
     assert len(bits) > 50 and set(bits) <= {0, 1}
 
-    # Olivia / Contestia : init + traitement de zeros sans crash
+    # Olivia / Contestia 16/1500 : init + traitement de zéros sans crash
     ol = OliviaDecoder(8000)
     assert isinstance(ol.process(np.zeros(8000, dtype=np.float32)), list)
     co = ContestiaDecoder()
-    assert co.baud == 62.5
+    assert co.baud == 93.75
     assert isinstance(co.process(np.zeros(8000, dtype=np.float32)), list)
     print("modes/gmsk/olivia ok (DF17 nomme, stats, squawk, GMSK bits, Olivia/Contestia)")
 

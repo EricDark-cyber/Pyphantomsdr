@@ -46,7 +46,7 @@ def test_navtex_encode_follows_ccir476():
     assert slots[i + 5] == a and slots[i + 2] == b and slots[i + 7] == b
 
 
-ALL_KINDS = list(KINDS) + ["M17", "DSTAR", "DMR", "C4FM", "OLIVIA", "CONTESTIA"]
+ALL_KINDS = list(KINDS) + ["M17", "DSTAR", "DMR", "C4FM"]
 
 
 @pytest.mark.parametrize("kind", ALL_KINDS)
@@ -60,7 +60,7 @@ def test_make_decoder_every_kind(kind):
 
 @pytest.mark.parametrize("kind", ["OLIVIA", "CONTESTIA"])
 def test_olivia_contestia_smoke(kind):
-    """Un signal bruité autour des tonalités Olivia/Contestia ne plante pas et reste muet."""
+    """Une porteuse bruitée ne doit pas produire de faux texte Olivia/Contestia."""
     rng = np.random.default_rng(0)
     fs = 8000.0
     t = np.arange(int(4 * fs)) / fs
@@ -70,7 +70,7 @@ def test_olivia_contestia_smoke(kind):
     d = make_decoder(kind, fs, 1000.0, seen.append)
     for i in range(0, len(audio), 1000):
         d.process(audio[i:i + 1000])
-    assert isinstance(seen, list)
+    assert seen == []
 
 
 def test_noise_reducers_vector_output_and_speed():
