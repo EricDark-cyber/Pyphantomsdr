@@ -164,7 +164,7 @@ class PSKDecoder:
 
 
 class RTTYDecoder:
-    """RTTY : deux fréquences écartées d’un shift configurable (repos = « mark », travail = « space »), code Baudot."""
+    """RTTY : démodulation FSK et synchronisation UART sur une grille de trames."""
 
     def __init__(self, fs, center, baud, emit, mark_high=True, shift=170.0):
         self.emit = emit
@@ -180,14 +180,94 @@ class RTTYDecoder:
         sign = 1 if mark_high else -1
         self.f_mark = StreamFIR(tone if sign > 0 else np.conj(tone))       # filtre mark
         self.f_space = StreamFIR(np.conj(tone) if sign > 0 else tone)      # filtre space
-        self.state = "idle"
-        self.t = 0.0
-        self.bits = []
         self.figures = False
         self.q = 0.5
-        self.was_mark = True
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
+        self._frame_buf = np.zeros(0, dtype=np.float32)
+        self._frame_locked = False
+        self._frame_next = 0.0
+        self._frame_period = 7.5 * self.bit
+        self._frame_bad = 0
+        self._frame_wait = 0
+        self._frame_lock_frames = 16
+        self._frame_threshold = 0.45
+        self._frame_lock_ratio = 0.70
+
+    def _frame_info(self, base):
+        if base < 0:
+            return None
+        pos = [int(round(base + (1.5 + k) * self.bit)) for k in range(5)]
+        stop_index = int(round(base + 6.5 * self.bit))
+        if max(pos + [stop_index]) >= len(self._frame_buf):
+            return None
+        start = self._frame_buf[int(round(base + 0.5 * self.bit))] <= 0
+        stop = self._frame_buf[stop_index] > 0
+        q = float(np.mean(np.abs(self._frame_buf[pos])))
+        code = sum(int(self._frame_buf[p] > 0) << j for j, p in enumerate(pos))
+        return start and stop and q > self._frame_threshold, code, q
+
+    def _find_frame_phase(self):
+        best = None
+        n = self._frame_lock_frames
+        for period in (7.5 * self.bit, 8.0 * self.bit):
+            if len(self._frame_buf) < (n + 1) * period:
+                continue
+            phases = np.arange(0, period, 1.0)
+            bases = phases[:, None] + np.arange(n)[None, :] * period
+            start_indices = np.rint(bases + 0.5 * self.bit).astype(int)
+            data_indices = np.rint(
+                bases[..., None] + (1.5 + np.arange(5))[None, None, :] * self.bit
+            ).astype(int)
+            stop_indices = np.rint(bases + 6.5 * self.bit).astype(int)
+            if stop_indices.max() >= len(self._frame_buf):
+                continue
+            start = self._frame_buf[start_indices] <= 0
+            stop = self._frame_buf[stop_indices] > 0
+            quality = np.mean(np.abs(self._frame_buf[data_indices]), axis=-1)
+            valid = start & stop & (quality > self._frame_threshold)
+            ratios = valid.mean(axis=1)
+            mean_quality = quality.mean(axis=1)
+            index = np.lexsort((mean_quality, ratios))[-1]
+            candidate = (float(ratios[index]), float(mean_quality[index]),
+                         float(phases[index]), float(period))
+            if best is None or candidate[:2] > best[:2]:
+                best = candidate
+        if best is None or best[0] < self._frame_lock_ratio:
+            self._frame_wait = max(1, int(7.5 * self.bit))
+            return False
+        self._frame_next = best[2]
+        self._frame_period = best[3]
+        self._frame_locked = True
+        self._frame_bad = 0
+        return True
+
+    def _drain_frames(self):
+        if not self._frame_locked and not self._find_frame_phase():
+            return
+        while self._frame_next + 6.5 * self.bit < len(self._frame_buf):
+            info = self._frame_info(self._frame_next)
+            if info is None:
+                break
+            ok, code, q = info
+            self.q = 0.9 * self.q + 0.1 * q
+            if ok:
+                self._frame_bad = 0
+                self._char(code)
+            else:
+                self._frame_bad += 1
+            self._frame_next += self._frame_period
+            if self._frame_bad >= 8:
+                self._frame_locked = False
+                self._frame_wait = 0
+                self.figures = False
+                required = int((self._frame_lock_frames + 2) * 8.0 * self.bit)
+                self._frame_buf = self._frame_buf[-required:]
+                return
+        cut = min(max(0, int(self._frame_next - self.bit)), len(self._frame_buf))
+        if cut:
+            self._frame_buf = self._frame_buf[cut:]
+            self._frame_next -= cut
 
     def process(self, audio):
         z = self.bb.process(audio)
@@ -196,24 +276,14 @@ class RTTYDecoder:
         m, s = np.abs(self.f_mark.process(z)), np.abs(self.f_space.process(z))
         self.history.extend(20 * np.log10(np.maximum(m, s)[::5] + 1e-12))
         x = (m - s) / (m + s + 1e-30)                                      # +1 = mark, -1 = space
-        for v in x:
-            mark = v > 0
-            if self.state == "idle":
-                if self.was_mark and not mark:                             # front descendant : bit de départ
-                    self.state, self.t, self.bits = "char", 0.0, []
-            else:
-                self.t += 1.0
-                k = len(self.bits)
-                if k == 0 and abs(self.t - 0.5 * self.bit) < 0.5 and mark:
-                    self.state = "idle"                                    # fausse alerte : ce n'était pas un départ
-                elif k < 5 and self.t >= (1.5 + k) * self.bit:
-                    self.bits.append(mark)
-                    self.q += 0.1 * (abs(v) - self.q)                      # au milieu d'un bit, un vrai signal donne |x| ~ 1
-                elif k == 5 and self.t >= 6.4 * self.bit:
-                    if mark and self.q > 0.6:                              # bit d'arrêt correct
-                        self._char(sum(int(b) << i for i, b in enumerate(self.bits)))
-                    self.state = "idle"
-            self.was_mark = mark
+        self._frame_buf = np.concatenate([self._frame_buf, x.astype(np.float32, copy=False)])
+        if not self._frame_locked and self._frame_wait > 0:
+            self._frame_wait -= len(x)
+        else:
+            self._drain_frames()
+        required = int((self._frame_lock_frames + 2) * 8.0 * self.bit)
+        if not self._frame_locked and len(self._frame_buf) > required:
+            self._frame_buf = self._frame_buf[-required:]
 
     def _char(self, code):
         if code == 27:
