@@ -44,6 +44,27 @@ def _params(submode="Normal", alternate=False):
     }
 
 
+def format_mode_info(submode="Normal", center=None, active=None):
+    """Décrit les paramètres utiles à l’affichage d’un mode JS8 dans une GUI."""
+    p = _params(submode)
+    baud = 1.0 / p["tsym"]
+
+    def number(value):
+        return ("%g" % value).replace(".", ",")
+
+    parts = [
+        "JS8 %s" % submode,
+        "%s ms/symbole (%s baud)" % (number(p["tsym"] * 1000), number(baud)),
+        "cycle %s s" % number(p["slot"]),
+        "Costas %s" % ("modifié" if p["modified"] else "original"),
+    ]
+    if center is not None:
+        parts.append("centre audio %d Hz" % int(round(center)))
+    if active is not None:
+        parts.append("actif" if active else "inactif")
+    return " | ".join(parts)
+
+
 def _tone_layout(patterns):
     tones = np.zeros(79, dtype=np.int64)
     sync_positions = set()

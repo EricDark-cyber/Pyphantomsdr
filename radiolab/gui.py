@@ -10,7 +10,7 @@ pg.setConfigOptions(antialias=False, useOpenGL=True)
 
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
 from .dsp.receiver import IQ_ANALYSIS_MODES
-from .dsp.hfdigi import DRAFTS
+from .dsp.hfdigi import DRAFTS, JS8_SUBMODES
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -328,6 +328,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_clear = QtWidgets.QPushButton("Effacer le texte")
         self.digi_clear.clicked.connect(lambda *_: self.on_digi_clear())
         head.addWidget(self.digi_title); head.addWidget(self.digi_status, 1); head.addWidget(self.digi_clear)
+        self.digi_mode_info = QtWidgets.QLabel("")
+        self.digi_mode_info.setWordWrap(True)
+        self.digi_mode_info.setVisible(False)
         self.level_plot = pg.PlotWidget()
         self.level_plot.setFixedHeight(110)
         self.level_plot.setMouseEnabled(x=False, y=False)
@@ -354,7 +357,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.const_plot.setVisible(False)
         graphs = QtWidgets.QHBoxLayout()
         graphs.addWidget(self.level_plot, 1); graphs.addWidget(self.const_plot)
-        dlay.addLayout(head); dlay.addLayout(graphs); dlay.addWidget(self.digi_out)
+        dlay.addLayout(head); dlay.addWidget(self.digi_mode_info); dlay.addLayout(graphs); dlay.addWidget(self.digi_out)
         # Fenêtre FT8/FT4 style cartes
         self.ft8_frame = QtWidgets.QFrame()
         self.ft8_frame.setVisible(False)
@@ -1949,6 +1952,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self.notch_list.addItem("%d Hz (largeur %d Hz)" % (hz, width))
         self.on_fx()
 
+    def _update_js8_info(self):
+        kind = self.digi_kind.currentData()
+        if kind not in JS8_SUBMODES:
+            self.digi_mode_info.setText("")
+            self.digi_mode_info.setVisible(False)
+            return
+        from .dsp.js8 import format_mode_info
+        rx = self.radio.rx
+        active = bool(self.ready() and rx.digi is not None and rx.digi_kind == kind)
+        self.digi_mode_info.setText(format_mode_info(JS8_SUBMODES[kind], self.digi_center.value(), active=active))
+        self.digi_mode_info.setVisible(True)
+
     def _on_digi_kind_changed(self, *_):
         kind = self.digi_kind.currentData()
         if kind in ("FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "WSPR"):
@@ -1956,6 +1971,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.digi_center.setValue(1500)        # milieu de la bande FT8/FT4/JS8/WSPR
         elif self.digi_center.value() == 1500:
             self.digi_center.setValue(1000)             # retour au centre par défaut des autres modes
+        self._update_js8_info()
 
     def on_decoders(self, *_):
         if self.ready():
@@ -1968,6 +1984,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tetra = self.current_mode() == "TETRA"
         iq_analysis = self.current_mode() in IQ_ANALYSIS_MODES   # TETRA, VDL2, LORA, ADSB978
         kind = self.digi_kind.currentData()
+        self._update_js8_info()
         self.digi_panel.setVisible(iq_analysis or ((not tetra) and kind is not None))
         # Visibilité par mode : ne montrer que ce qui concerne le décodeur actif
         is_ft = kind in ("FT8", "FT4")

@@ -846,6 +846,34 @@ def test_ft8_display_in_gui(window):
     assert not r.rx.digi_text
 
 
+def test_js8_mode_info_in_gui(window):
+    win = window
+    kinds = [it[1] for it in win.digi_kind.items]
+    win.digi_kind.setCurrentIndex(kinds.index("JS8FAST"))
+    win.digi_center.setValue(1600)
+    text = win.digi_mode_info.text_
+    assert "JS8 Fast" in text and "100 ms/symbole" in text and "10 baud" in text
+    assert "Costas modifié" in text and "centre audio 1600 Hz" in text
+    win.digi_kind.setCurrentIndex(kinds.index("RTTY45"))
+    assert win.digi_mode_info.text_ == ""
+
+
+def test_pyphantom_js8_mode_info():
+    from pyphantom.gui.main_window import MainWindow as PyPhantomWindow
+    win = PyPhantomWindow()
+    try:
+        kinds = [win.digi_kind_combo.itemData(i) for i in range(win.digi_kind_combo.count())]
+        win.digi_kind_combo.setCurrentIndex(kinds.index("JS8FAST"))
+        win.digi_center.setValue(1600)
+        text = win.digi_mode_info.text_
+        assert "JS8 Fast" in text and "100 ms/symbole" in text and "centre audio 1600 Hz" in text
+        win.digi_kind_combo.setCurrentIndex(kinds.index("RTTY45"))
+        assert win.digi_mode_info.text_ == ""
+    finally:
+        win.audio.close()
+        win.worker.stop()
+
+
 def test_avions_navires_in_gui(window):
     """AIS et ACARS passent par le menu des décodeurs, l'ADS-B reçoit tous les blocs I/Q,
     « RR73 » n'est pas pris pour un locator, et les périodes FT8 sont séparées."""

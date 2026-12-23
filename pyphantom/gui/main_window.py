@@ -40,6 +40,7 @@ from .themes import theme_names
 from .widgets import SpectrumWaterfall
 from .worker import SdrWorker
 from radiolab.scanner import Scanner
+from radiolab.dsp.hfdigi import JS8_SUBMODES
 
 SAMPLE_RATES = [250_000, 500_000, 1_000_000, 1_024_000, 1_800_000, 2_000_000, 2_048_000, 2_400_000, 2_500_000, 3_200_000, 10_000_000]
 
@@ -383,6 +384,10 @@ class MainWindow(QMainWindow):
         self.digi_shift.setValue(170)
         dh2.addWidget(self.digi_shift)
         dv2.addLayout(dh2)
+        self.digi_mode_info = QLabel("")
+        self.digi_mode_info.setWordWrap(True)
+        self.digi_mode_info.setVisible(False)
+        dv2.addWidget(self.digi_mode_info)
         dv2.addWidget(QLabel("FT8 / FT4 : voir le panneau dédié « FT8 / FT4 » ci-dessus."))
         self.digi_list = QListWidget()
         dv2.addWidget(self.digi_list)
@@ -856,9 +861,21 @@ class MainWindow(QMainWindow):
             self.tetra_list.takeItem(self.tetra_list.count() - 1)
         self.statusBar().showMessage(f"TETRA : {msg}")
 
+    def _update_digi_info(self) -> None:
+        kind = self.digi_kind_combo.currentData()
+        if kind not in JS8_SUBMODES:
+            self.digi_mode_info.setText("")
+            self.digi_mode_info.setVisible(False)
+            return
+        from radiolab.dsp.js8 import format_mode_info
+        active = bool(self.digi_check.isChecked() and self.worker.digi is not None and self.worker.digi_kind == kind)
+        self.digi_mode_info.setText(format_mode_info(JS8_SUBMODES[kind], self.digi_center.value(), active=active))
+        self.digi_mode_info.setVisible(True)
+
     def _apply_digi(self, *_) -> None:
         kind = self.digi_kind_combo.currentData() if self.digi_check.isChecked() else None
         self.worker.set_digi(kind, float(self.digi_center.value()), float(self.digi_shift.value()))
+        self._update_digi_info()
 
     def _on_digi_toggled(self, on: bool) -> None:
         self._apply_digi()
@@ -867,8 +884,9 @@ class MainWindow(QMainWindow):
     def _on_digi_kind(self, idx: int) -> None:
         kind = self.digi_kind_combo.itemData(idx)
         if not kind:
+            self._update_digi_info()
             return
-        # centre par défaut : 1500 Hz pour WSPR, 1000 Hz sinon (comme RadioLab)
+        # centre par défaut : 1500 Hz pour WSPR et JS8, 1000 Hz sinon (comme RadioLab)
         self.digi_center.blockSignals(True)
         self.digi_center.setValue(DIGI_CENTER_DEFAULT.get(kind, 1000))
         self.digi_center.blockSignals(False)
@@ -880,6 +898,7 @@ class MainWindow(QMainWindow):
 
     def _on_digi_center(self, v: int) -> None:
         self.worker.set_digi_center(float(v))
+        self._update_digi_info()
 
     def _on_digi_msg(self, msg: str) -> None:
         self.digi_list.insertItem(0, QListWidgetItem(f"{datetime.now():%H:%M:%S}  {msg}"))

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from radiolab.dsp.hfdigi import DRAFTS, make_decoder
-from radiolab.dsp.js8 import JS8_COSTAS, JS8_COSTAS_ALT, JS8Decoder, _params, encode_tones, synth
+from radiolab.dsp.js8 import JS8_COSTAS, JS8_COSTAS_ALT, JS8Decoder, _params, format_mode_info, encode_tones, synth
 from radiolab.dsp.js8_codec import (
     crc12,
     decode_codeword,
@@ -51,6 +51,15 @@ def test_js8_official_mode_parameters(submode, nsps, downsps, slot, start, patte
     assert params["slot"] == slot
     assert params["start"] == start
     assert [params["sync"][position] for position in (0, 36, 72)] == patterns
+
+
+def test_js8_mode_info_format():
+    assert format_mode_info("Fast", center=1600, active=True) == (
+        "JS8 Fast | 100 ms/symbole (10 baud) | cycle 10 s | Costas modifié | centre audio 1600 Hz | actif"
+    )
+    assert format_mode_info("Normal", active=False).endswith("inactif")
+    assert "Costas original" in format_mode_info("Normal")
+    assert "320 ms/symbole (3,125 baud)" in format_mode_info("Slow")
 
 
 def test_official_js8_frame_and_crc():
