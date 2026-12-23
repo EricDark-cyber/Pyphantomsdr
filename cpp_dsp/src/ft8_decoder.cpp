@@ -24,7 +24,7 @@ using Complex = std::complex<double>;
 constexpr int SPS = 32;
 constexpr int MAX_CANDIDATES = 160;
 constexpr int AP_MAX = 40;
-constexpr int AP_ITERS = 50;
+constexpr int AP_ITERS = 100;
 constexpr int AP_ERRORS = 36;
 constexpr double SYNC_MIN = 1.2;
 

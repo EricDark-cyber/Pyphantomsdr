@@ -151,7 +151,7 @@ def synth(tones, fs, f0, mode="FT8", gfsk=True):
 # ---------------------------------------------------------------------------------------------
 class FT8Decoder:
     AP_MAX = 40                   # hypothèse « CQ » : essayée sur au plus 40 signaux non lus par fenêtre (les plus nets)
-    AP_ITERS = 50
+    AP_ITERS = 100
     AP_ERRORS = 36                # ... et rejetée si elle change plus de 36 bits reçus sur 174
 
     def __init__(self, fs, emit=None, mode="FT8", center=1500.0, threaded=None):

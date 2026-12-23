@@ -80,6 +80,27 @@ def test_ft4_is_really_ft4():
     assert not decode("FT4", scene("FT8", [("CQ", "F1ABC", "JN18", 800.0, 0.5, 0)], 0, 17.0)).decodes
 
 
+def test_ft4_a_priori_cq_iterations():
+    from radiolab.dsp.ft8_crc import add_crc14, check_crc14
+
+    forget_calls()
+    m77 = np.array(pack_standard("CQ", "F1ABC", grid="JN18"), dtype=np.uint8)
+    scrambled = m77 ^ np.array(ft8.FT4_RVEC, dtype=np.uint8)
+    m91 = np.array(add_crc14([int(v) for v in scrambled]), dtype=np.uint8)
+    codeword = np.concatenate([m91, (ft8._generator() @ m91 % 2).astype(np.uint8)])
+    metrics = (np.where(codeword == 1, 5.66, -5.66)
+               + np.random.default_rng(26).normal(0, 5, size=174))[None, :]
+    decoder = ft8.FT8Decoder(FS, emit=None, mode="FT4", threaded=False)
+    ok = np.zeros(1, dtype=bool)
+    bits = np.zeros((1, 174), dtype=np.uint8)
+    guessed = decoder._guess_cq(metrics, [(None, 1234.5, 0.0)], ok, bits)
+    assert guessed[0]
+    assert check_crc14([int(v) for v in bits[0, :91]])
+    message = bits[0, :77] ^ np.array(ft8.FT4_RVEC, dtype=np.uint8)
+    assert unpack_ft8([int(v) for v in message]) == "CQ F1ABC JN18"
+    forget_calls()
+
+
 def test_continuous_listening_no_duplicates_and_nothing_on_noise():
     """Plusieurs périodes de suite : chaque message sort une fois par période, jamais deux."""
     parts = [scene("FT8", [("CQ", c, "JN18", 1000.0 + 100 * k, 0.8, 0), ("CQ", "DL1XYZ", "JO62", 2000.0, 1.0, 0)], -5, 15.0, seed=k)
