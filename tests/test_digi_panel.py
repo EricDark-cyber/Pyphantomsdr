@@ -56,6 +56,15 @@ def test_make_decoder_builds_every_gui_kind_at_audio_rate():
         assert hasattr(dec, "process")
 
 
+def test_js8_mode_info_is_wired_in_both_guis():
+    with open(os.path.join(REPO, "radiolab", "gui.py"), encoding="utf-8") as f:
+        radiolab_src = f.read()
+    pyphantom_src, _ = _gui_and_worker_src()
+    assert "digi_mode_info" in radiolab_src and "format_mode_info" in radiolab_src
+    assert "digi_mode_info" in pyphantom_src and "format_mode_info" in pyphantom_src
+    assert "_update_js8_info" in radiolab_src and "_update_digi_info" in pyphantom_src
+
+
 def test_digi_path_decodes_navtex_end_to_end():
     """Signal NAVTEX synth -> make_decoder('NAVTEX') -> callback emit : le texte sort."""
     from radiolab.dsp import navtex
