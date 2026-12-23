@@ -69,6 +69,20 @@ def test_control_crc_rejects_damaged_block():
     assert control.decode_block(raw, CELL) is None
 
 
+def test_control_tail_bit_errors_preserve_payload():
+    for hex_string, paired in ((SYNC_RAW, False), (PAIR_RAW, True), (GRANT_RAW, False)):
+        raw = _raw(hex_string)
+        for decoder in (control.decode_block, control.decode_block_python):
+            expected = decoder(raw, CELL, paired)
+            assert expected is not None
+            for position in range(len(raw) - 12, len(raw)):
+                damaged = raw.copy()
+                damaged[position] ^= 1
+                decoded = decoder(damaged, CELL, paired)
+                assert decoded is not None
+                assert np.array_equal(decoded, expected)
+
+
 def test_control_decoder_updates_system_and_call_state():
     decoder = control.TetraControlDecoder()
     sync = np.zeros(510, dtype=np.int8)
@@ -86,6 +100,21 @@ def test_control_decoder_updates_system_and_call_state():
     assert decoder.calls[192]["to"] == 27900
     assert decoder.slots()[1]["call_id"] == 192
     assert any("D_Setup" in message["text"] for message in decoder.messages)
+
+
+def test_invalid_sync_preserves_previous_control_cell():
+    decoder = control.TetraControlDecoder()
+    sync = np.zeros(510, dtype=np.int8)
+    sync[282:498] = _raw(SYNC_RAW)
+    decoder.process_burst({"kind": "synchro", "bits": sync, "cell": CELL, "slot": 1,
+                           "bsch_valid": True})
+    previous = dict(decoder.sync_info)
+    invalid = np.zeros(510, dtype=np.int8)
+    decoder.process_burst({"kind": "synchro", "bits": invalid,
+                           "cell": dict(CELL, timeslot=2, frame=99, multiframe=99),
+                           "slot": 1, "bsch_valid": False})
+    assert decoder.sync_info == previous
+    assert decoder.cell == previous
 
 
 def test_fragmented_llc_is_reassembled_before_cmce_parsing():

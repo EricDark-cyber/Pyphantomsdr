@@ -14,6 +14,7 @@ namespace {
 using ComplexDouble = std::complex<double>;
 
 constexpr double PI = 3.14159265358979323846;
+constexpr int MAX_MISSED_BURSTS = 40;
 constexpr std::array<double, 4> STEPS = {PI / 4, 3 * PI / 4, -3 * PI / 4, -PI / 4};
 constexpr std::array<std::array<int8_t, 2>, 4> BIT_MAP = {{
     {{0, 0}}, {{0, 1}}, {{1, 1}}, {{1, 0}}
@@ -300,6 +301,7 @@ void TetraDemod::reset() {
     all_bits_.clear();
     soft_all_.clear();
     next_burst_ = -1;
+    total_bits_dropped_ = 0;
     slot_phase_.reset();
     locked_ = false;
     burst_index_ = 0;
@@ -319,6 +321,41 @@ void TetraDemod::reset() {
     cell_sent_.reset();
     history_.clear();
     bursts_.clear();
+}
+
+void TetraDemod::reset_acquisition() {
+    total_bits_dropped_ += static_cast<std::int64_t>(all_bits_.size());
+    locked_ = false;
+    next_burst_ = -1;
+    slot_phase_.reset();
+    have_sym_pos_ = false;
+    sym_pos_ = 0.0;
+    have_prev_ = false;
+    prev_sample_ = Complex(0.0, 0.0);
+    y_.clear();
+    all_bits_.clear();
+    soft_all_.clear();
+    residuals_.clear();
+    p4_buffer_.clear();
+    points_.clear();
+    cfo_phase_ = 0.0;
+    rotation_ = 0.0;
+    freq_error_hz_ = 0.0;
+    quality_ = 0.0;
+    counts_ = {{"normale 1", 0}, {"normale 2", 0}, {"synchro", 0}};
+    slot_counts_ = {{1, 0}, {2, 0}, {3, 0}, {4, 0}};
+    burst_index_ = 0;
+    current_slot_.reset();
+    last_pdu_.reset();
+    bsch_ok_ = 0;
+    bsch_bad_ = 0;
+    cell_.reset();
+    timeslot_.reset();
+    frame_.reset();
+    multiframe_.reset();
+    missed_ = 0;
+    bursts_.clear();
+    cell_sent_.reset();
 }
 
 void TetraDemod::process(const std::vector<std::complex<float>>& z) {
@@ -350,6 +387,14 @@ void TetraDemod::process(const std::vector<std::complex<float>>& z) {
         if (have_sym_pos_) sym_pos_ -= static_cast<double>(drop);
     }
     demod();
+    if (have_sym_pos_) {
+        const double consumed = sym_pos_ - sps_;
+        if (consumed > 0.0) {
+            const size_t drop = std::min(y_.size(), static_cast<size_t>(consumed));
+            y_.erase(y_.begin(), y_.begin() + static_cast<std::ptrdiff_t>(drop));
+            sym_pos_ -= static_cast<double>(drop);
+        }
+    }
     scan_bursts();
 }
 
@@ -408,6 +453,7 @@ void TetraDemod::demod() {
         soft_all_.insert(soft_all_.end(), new_soft.begin(), new_soft.end());
         if (all_bits_.size() > 600000) {
             const size_t drop = all_bits_.size() - 600000;
+            total_bits_dropped_ += static_cast<std::int64_t>(drop);
             all_bits_.erase(all_bits_.begin(), all_bits_.begin() + static_cast<std::ptrdiff_t>(drop));
             if (next_burst_ >= 0) {
                 next_burst_ -= static_cast<int>(drop);
@@ -604,6 +650,11 @@ void TetraDemod::scan_bursts() {
         }
         if (kind.empty()) {
             ++missed_;
+            if (locked_ && missed_ >= MAX_MISSED_BURSTS) {
+                reset_acquisition();
+                emit_status("Perte de porteuse TETRA");
+                return;
+            }
             next_burst_ = start + BURST_BITS;
             continue;
         }
@@ -620,6 +671,7 @@ void TetraDemod::scan_bursts() {
             locked_ = true;
             emit_status("Porteuse TETRA verrouillée (" + std::to_string(total) + " salves)");
         }
+        bool bsch_valid = false;
         if (kind == "synchro") {
             const int bsch_start = start + BSCH_START;
             if (bsch_start >= 0 && static_cast<size_t>(bsch_start) + BSCH_LEN <= n) {
@@ -639,6 +691,7 @@ void TetraDemod::scan_bursts() {
                     ++bsch_bad_;
                 } else {
                     ++bsch_ok_;
+                    bsch_valid = true;
                     timeslot_ = info->timeslot;
                     frame_ = info->frame;
                     multiframe_ = info->multiframe;
@@ -656,7 +709,8 @@ void TetraDemod::scan_bursts() {
         TetraBurst event;
         event.kind = kind;
         event.slot = slot;
-        event.start = start;
+        event.start = total_bits_dropped_ + static_cast<std::int64_t>(start);
+        event.bsch_valid = bsch_valid;
         event.bits = std::vector<int8_t>(
             all_bits_.begin() + static_cast<std::ptrdiff_t>(start),
             all_bits_.begin() + static_cast<std::ptrdiff_t>(start + BURST_BITS));
@@ -714,7 +768,8 @@ std::vector<TetraBurst> TetraDemod::take_bursts() {
 }
 
 std::map<std::string, double> TetraDemod::burst_rates() const {
-    const double seconds = std::max(static_cast<double>(y_.size()) / fs_, 1e-9);
+    const double total_bits = static_cast<double>(total_bits_dropped_) + static_cast<double>(all_bits_.size());
+    const double seconds = std::max(total_bits / (2.0 * BAUD), 1e-9);
     std::map<std::string, double> rates;
     for (const auto& item : counts_) rates[item.first] = item.second / seconds;
     return rates;

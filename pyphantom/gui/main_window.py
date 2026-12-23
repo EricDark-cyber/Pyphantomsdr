@@ -337,10 +337,6 @@ class MainWindow(QMainWindow):
         th = QHBoxLayout()
         self.tetra_check = QCheckBox("Activer")
         th.addWidget(self.tetra_check)
-        th.addWidget(QLabel("Version :"))
-        self.tetra_version_combo = QComboBox()
-        self.tetra_version_combo.addItems(["Standard", "Amélioré (expérimental)"])
-        th.addWidget(self.tetra_version_combo)
         th.addWidget(QLabel("Timeslot :"))
         self.tetra_slot_combo = QComboBox()
         self.tetra_slot_combo.addItems(["Auto", "TS1", "TS2", "TS3", "TS4"])
@@ -427,7 +423,6 @@ class MainWindow(QMainWindow):
         self.dec_notch50_check.toggled.connect(self._on_dec_changed)
         self.btn_dec_clear.clicked.connect(self.dec_list.clear)
         self.tetra_check.toggled.connect(self._on_tetra_toggled)
-        self.tetra_version_combo.currentTextChanged.connect(lambda _s: self._apply_tetra())
         self.tetra_slot_combo.currentIndexChanged.connect(self._on_tetra_slot)
         self.tetra_voice_check.toggled.connect(self._on_tetra_voice)
         self.btn_tetra_clear.clicked.connect(self.tetra_list.clear)
@@ -476,7 +471,6 @@ class MainWindow(QMainWindow):
         self.dec_pocsag_check.setChecked(bool(c.get("dec_pocsag", False)))
         self.dec_notch50_check.setChecked(bool(c.get("dec_notch50", False)))
         self.tetra_check.setChecked(bool(c.get("tetra_enabled", False)))
-        self.tetra_version_combo.setCurrentIndex(int(c.get("tetra_version", 0)))
         self.tetra_slot_combo.setCurrentIndex(int(c.get("tetra_slot", 0)))
         self.digi_check.setChecked(bool(c.get("digi_enabled", False)))
         didx = int(c.get("digi_kind", 0))
@@ -830,8 +824,7 @@ class MainWindow(QMainWindow):
     def _apply_tetra(self) -> None:
         self.worker.set_tetra(
             self.tetra_check.isChecked(),
-            self.tetra_version_combo.currentText(),
-            self.tetra_slot_combo.currentIndex(),
+            slot=self.tetra_slot_combo.currentIndex(),
         )
         self.worker.set_tetra_voice(self.tetra_voice_check.isChecked())
 
@@ -991,7 +984,6 @@ class MainWindow(QMainWindow):
                 "dec_pocsag": self.dec_pocsag_check.isChecked(),
                 "dec_notch50": self.dec_notch50_check.isChecked(),
                 "tetra_enabled": self.tetra_check.isChecked(),
-                "tetra_version": self.tetra_version_combo.currentIndex(),
                 "tetra_slot": self.tetra_slot_combo.currentIndex(),
                 "digi_enabled": self.digi_check.isChecked(),
                 "digi_kind": self.digi_kind_combo.currentIndex(),

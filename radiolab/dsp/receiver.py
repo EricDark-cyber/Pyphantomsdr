@@ -164,7 +164,6 @@ class Receiver:
         self.raw_output = False            # FM étroite : sortie directe du discriminateur, pour décodeur externe
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
-        self.tetra_improved = __import__("os").environ.get("TETRA_IMPROVED", "0") not in ("", "0", "false", "False")
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
@@ -238,12 +237,6 @@ class Receiver:
                 self.digi_center = float(center)
             if reverse is not None:
                 self.digi_reverse = bool(reverse)
-            self._make_digi()
-
-    def set_tetra_improved(self, on):
-        """Choisit le decodeur TETRA 'ameliore' (tetra_improved) au lieu du normal."""
-        with self.lock:
-            self.tetra_improved = bool(on)
             self._make_digi()
 
     def set_tetra_voice(self, enabled):
@@ -352,11 +345,7 @@ class Receiver:
             wanted += ("NFM",)
         if self.mode in IQ_ANALYSIS_MODES:
             if self.mode == "TETRA":
-                if getattr(self, "tetra_improved", False):
-                    from .tetra_improved import TetraDecoder as ImprovedTetraDecoder
-                    self.digi = ImprovedTetraDecoder(self.fs1, self.digi_text.append)
-                else:
-                    self.digi = TetraDecoder(self.fs1, self.digi_text.append)
+                self.digi = TetraDecoder(self.fs1, self.digi_text.append)
                 self.digi.voice_pipeline = self.tetra_voice_pipeline
             else:                                             # VDL2, LoRa, ADS-B 978 : ébauches, rien n'est décodé
                 self.digi = DraftDecoder(self.mode, self.digi_text.append)

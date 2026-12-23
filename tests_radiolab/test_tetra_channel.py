@@ -10,7 +10,7 @@ from radiolab.dsp.tetra_channel import (
     decode_tch_slot,
     scrambler_sequence,
 )
-from radiolab.dsp.tetra_voice_pipeline import TetraVoicePipeline
+from radiolab.dsp.tetra_voice_pipeline import AUTO_TIMESLOT_TIMEOUT, TetraVoicePipeline
 
 CELL = {"mcc": 208, "mnc": 74, "colour": 43, "timeslot": 4, "frame": 1, "multiframe": 1}
 FULL_TYPE4 = bytes.fromhex(
@@ -38,7 +38,10 @@ def _sync_event():
         "soft": np.zeros(510, dtype=np.float32),
         "kind": "synchro",
         "start": 0,
+        "bsch_valid": True,
         "cell": CELL,
+        "frame": CELL["frame"],
+        "multiframe": CELL["multiframe"],
     }
 
 
@@ -64,6 +67,7 @@ def _burst_event(type4, half=False, aach_codeword=0x11C3A7AB):
         "soft": (1.0 - 2.0 * bits.astype(np.float64)) * 4.0,
         "kind": "normale 2" if half else "normale 1",
         "start": 510,
+        "bsch_valid": False,
         "cell": CELL,
     }
 
@@ -109,6 +113,26 @@ def test_scrambler_and_aach_vectors():
     bits = np.asarray([(common >> (29 - i)) & 1 for i in range(30)], dtype=np.int8)
     bits ^= scrambler_sequence(CELL, n=30).astype(np.int8)
     assert aach_usage(decode_aach(bits, CELL), frame=2) == 2
+
+
+def test_sync_aach_updates_usage_only_when_bsch_is_valid():
+    decoder = TrafficChannelDecoder()
+    event = _sync_event()
+    codeword = 0x11C3A7AB
+    aach = np.asarray([(codeword >> (29 - i)) & 1 for i in range(30)], dtype=np.int8)
+    event["bits"][252:282] = aach ^ scrambler_sequence(CELL, n=30).astype(np.int8)
+    decoder.feed_burst(event)
+    expected = aach_usage(0x11C3, decoder.frame)
+    assert decoder.aach_ok == 1
+    assert decoder._usage[decoder.timeslot] == expected
+
+    previous_slot = decoder.timeslot
+    previous = decoder._usage[previous_slot]
+    invalid = _sync_event()
+    invalid["start"] = 510
+    invalid["bsch_valid"] = False
+    decoder.feed_burst(invalid)
+    assert decoder._usage[previous_slot] == previous
 
 
 def test_burst_extraction_full_and_half_slots():
@@ -184,6 +208,21 @@ def test_voice_pipeline_auto_selects_crc_valid_timeslot():
     assert np.all(pipeline.read_audio(480) == 1)
 
 
+def test_voice_pipeline_auto_timeslot_changes_after_inactivity():
+    pipeline = TetraVoicePipeline(_FakeVoice())
+    pipeline._auto_timeslot = 1
+    for _ in range(AUTO_TIMESLOT_TIMEOUT - 1):
+        assert pipeline._selected_timeslot([]) == 1
+    assert pipeline._selected_timeslot([{"timeslot": 3, "bfi": False}]) == 3
+    assert pipeline._auto_timeslot == 3
+
+    pipeline._auto_timeslot = 2
+    pipeline._auto_idle = 0
+    for _ in range(AUTO_TIMESLOT_TIMEOUT):
+        pipeline._selected_timeslot([])
+    assert pipeline._auto_timeslot is None
+
+
 def test_sync_event_refreshes_timeslot_frame_and_multiframe():
     decoder = TrafficChannelDecoder()
     decoder.feed_burst(_sync_event())
@@ -195,6 +234,38 @@ def test_sync_event_refreshes_timeslot_frame_and_multiframe():
     assert decoder.timeslot == 2
     assert decoder.frame == 7
     assert decoder.multiframe == 3
+
+
+def test_invalid_sync_advances_without_restoring_stale_cell():
+    decoder = TrafficChannelDecoder()
+    decoder.feed_burst(_sync_event())
+    invalid = _sync_event()
+    invalid["start"] = 510
+    invalid["bsch_valid"] = False
+    invalid["cell"] = dict(CELL, timeslot=2, frame=99, multiframe=99)
+    invalid["frame"] = 99
+    invalid["multiframe"] = 99
+    decoder.feed_burst(invalid)
+    assert decoder.timeslot == 1
+    assert decoder.frame == 2
+    assert decoder.cell["timeslot"] == CELL["timeslot"]
+    assert decoder.frame != 99
+
+
+def test_absolute_start_preserves_delta_across_buffer_truncation():
+    decoder = TrafficChannelDecoder()
+    decoder.cell = dict(CELL)
+    decoder.timeslot = 1
+    decoder.frame = 1
+    decoder._last_start = 599490
+    first = _burst_event(FULL_TYPE4)
+    first["start"] = 600000
+    decoder.feed_burst(first)
+    assert decoder.timeslot == 2
+    second = _burst_event(FULL_TYPE4)
+    second["start"] = 600510
+    decoder.feed_burst(second)
+    assert decoder.timeslot == 3
 
 
 def test_voice_pipeline_waits_for_valid_sync():
@@ -210,7 +281,7 @@ def test_voice_pipeline_waits_for_valid_sync():
     assert not any(frame["bfi"] for frame in frames)
 
 
-def test_voice_pipeline_timeslot_change_resets_stream():
+def test_voice_pipeline_timeslot_change_preserves_control_sync():
     voice = _FakeVoice()
     pipeline = TetraVoicePipeline(voice, timeslot=1)
     pipeline.set_enabled(True)
@@ -219,15 +290,10 @@ def test_voice_pipeline_timeslot_change_resets_stream():
     assert pipeline._audio[1]
 
     pipeline.set_timeslot(2)
-    assert not pipeline._synchronized
-    assert pipeline.traffic.cell is None
+    assert pipeline._synchronized
+    assert pipeline.traffic.cell is not None
     assert voice.close_calls >= 2
     assert np.all(pipeline.read_audio(480) == 0)
-    assert pipeline.process_burst(_burst_event(FULL_TYPE4)) == []
-
-    sync = _sync_event()
-    sync["cell"] = dict(CELL, timeslot=1)
-    pipeline.process_burst(sync)
     frames = pipeline.process_burst(_burst_event(FULL_TYPE4))
     assert len(frames) == 2
     assert all(frame["timeslot"] == 2 for frame in frames)

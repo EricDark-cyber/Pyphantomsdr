@@ -40,7 +40,8 @@ struct TetraPduInfo {
 struct TetraBurst {
     std::string kind;
     int slot = 0;
-    int start = 0;
+    std::int64_t start = 0;
+    bool bsch_valid = false;
     std::vector<int8_t> bits;
     std::vector<float> soft;
     std::optional<TetraCellInfo> cell;
@@ -128,6 +129,7 @@ private:
     std::vector<int8_t> all_bits_;
     std::vector<float> soft_all_;
     int next_burst_;
+    std::int64_t total_bits_dropped_ = 0;
     std::optional<int> slot_phase_;
     bool locked_;
     int burst_index_;
@@ -154,6 +156,7 @@ private:
     static double wrap(double a);
     static std::vector<double> make_rrc_taps(double sps);
     void demod();
+    void reset_acquisition();
     double search_timing();
     int train_score(const std::vector<int8_t>& bits) const;
     std::optional<std::tuple<int, int, std::string>> find_training(size_t start, size_t end) const;

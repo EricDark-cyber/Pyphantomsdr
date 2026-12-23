@@ -6,7 +6,7 @@ import pytest
 from radiolab.dsp.receiver import Receiver
 from radiolab.sources.iqfile import IQFileSource
 from radiolab.dsp.tetra import (PyTetraDecoder, TetraDecoder, rrc_taps, bits_to_phase_steps, TRAIN_NORMAL_1, TRAIN_NORMAL_2,
-                                TRAIN_SYNC, NORMAL_TRAIN_START, SYNC_TRAIN_START, BURST_BITS, BSCH_SCRAMBLING,
+                                TRAIN_SYNC, NORMAL_TRAIN_START, SYNC_TRAIN_START, BURST_BITS, MAX_MISSED_BURSTS, BSCH_SCRAMBLING,
                                 BSCH_ORDER, decode_bsch, decode_bsch_soft, crc16_ok)
 
 SPS = 16
@@ -77,6 +77,15 @@ def modulate(bits, freq_hz, snr_db=25.0, seed=1, drift_hz_s=0.0, rotation=0.0):
     return (x + sigma * (r.standard_normal(len(x)) + 1j * r.standard_normal(len(x))) / np.sqrt(2)).astype(np.complex64)
 
 
+def modulate_sps(bits, sps, freq_hz):
+    phase = np.cumsum(bits_to_phase_steps(bits))
+    up = np.zeros(len(phase) * sps, dtype=np.complex128)
+    up[::sps] = np.exp(1j * phase)
+    samples = np.convolve(up, rrc_taps(sps) * sps, "same")
+    t = np.arange(len(samples)) / (18000 * sps)
+    return (0.05 * samples * np.exp(2j * np.pi * freq_hz * t)).astype(np.complex64)
+
+
 def run(rx, iq, block=20000):
     for i in range(0, len(iq), block):
         rx.process(iq[i:i + block])
@@ -108,8 +117,6 @@ def test_demodulated_bits_match(snr_db, offset_hz):
 @pytest.mark.parametrize("rotation", [0.0, np.pi / 2, np.pi, -np.pi / 2])
 def test_phase_rotation_is_automatic(rotation):
     from radiolab.dsp import tetra as tetra_module
-    from radiolab.dsp.tetra_improved import TetraDecoder as ImprovedTetraDecoder
-
     bits, _ = tetra_bits(100, cell=(208, 74, 43))
     iq = modulate(bits, 250.0, snr_db=30.0, drift_hz_s=25.0, rotation=rotation)
     decoders = [PyTetraDecoder(FS)]
@@ -133,11 +140,36 @@ def test_phase_rotation_is_automatic(rotation):
     if len(outputs) == 2:
         assert np.array_equal(outputs[0], outputs[1])
 
-    improved = ImprovedTetraDecoder(FS)
-    run(improved, iq)
-    assert improved.locked
-    assert improved.bsch_ok >= 3
-    assert (improved.cell["mcc"], improved.cell["mnc"], improved.cell["colour"]) == (208, 74, 43)
+
+
+def test_python_burst_start_is_absolute_after_buffer_drop():
+    dec = PyTetraDecoder(FS)
+    dec._all_bits = np.zeros(600000, dtype=np.int8)
+    dec._soft_all = np.zeros(600000, dtype=np.float32)
+    dec._next_burst = 0
+    dec._on_bits(np.ones(100, dtype=np.int8))
+    dec._next_burst = 0
+    dec._all_bits[NORMAL_TRAIN_START:NORMAL_TRAIN_START + 22] = TRAIN_NORMAL_1
+    dec._scan_bursts()
+    events = dec.take_bursts()
+    assert events
+    assert events[0]["start"] == 100
+    assert events[0]["bsch_valid"] is False
+
+
+def test_lock_is_released_after_missed_bursts():
+    dec = PyTetraDecoder(FS)
+    dec.locked = True
+    dec._next_burst = 0
+    dec._all_bits = np.zeros(BURST_BITS, dtype=np.int8)
+    dec._soft_all = np.zeros(BURST_BITS, dtype=np.float32)
+    dec._missed = MAX_MISSED_BURSTS - 1
+    dec._scan_bursts()
+    assert not dec.locked
+    assert dec._next_burst is None
+    assert len(dec._all_bits) == 0
+    assert dec._total_bits_dropped >= BURST_BITS
+    assert any("Perte de porteuse" in message for message in dec.messages)
 
 
 def test_bursts_are_found_and_counted():
@@ -278,12 +310,9 @@ def test_training_sequences_are_en300392():
     assert TRAIN_SYNC.tolist() == [1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1]
 
 
-def test_receiver_can_switch_tetra_versions():
-    rx = Receiver(FS); rx.set_mode("TETRA")
-    assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
-    rx.set_tetra_improved(True)
-    assert type(rx.digi).__module__ == "radiolab.dsp.tetra_improved"
-    rx.set_tetra_improved(False)
+def test_receiver_uses_standard_tetra_decoder():
+    rx = Receiver(FS)
+    rx.set_mode("TETRA")
     assert type(rx.digi).__module__ == "radiolab.dsp.tetra"
 
 
@@ -317,3 +346,49 @@ def test_cpp_decoder_matches_python_on_same_signal():
     assert abs(cpp_decoder.quality - python_decoder.quality) < 1e-6
     assert abs(cpp_decoder.freq_error_hz - python_decoder.freq_error_hz) < 1e-6
     assert cpp_decoder.status() == python_decoder.status()
+    python_events = python_decoder.take_bursts()
+    cpp_events = cpp_decoder.take_bursts()
+    assert len(cpp_events) == len(python_events)
+    for python_event, cpp_event in zip(python_events, cpp_events):
+        assert cpp_event["kind"] == python_event["kind"]
+        assert cpp_event["start"] == python_event["start"]
+        assert cpp_event["bsch_valid"] == python_event["bsch_valid"]
+
+
+def test_cpp_burst_start_is_monotonic_after_buffer_truncation():
+    from radiolab.dsp import tetra as tetra_module
+
+    if tetra_module._CppTetraDemod is None:
+        pytest.skip("extension C++ TETRA indisponible")
+    sps = 4
+    fs = 18000 * sps
+    bits, _ = tetra_bits(1250, cell=(208, 74, 43))
+    samples = modulate_sps(bits, sps, 1000.0)
+    decoder = tetra_module._CppTetraDemod(fs)
+    for start in range(0, len(samples), 20000):
+        decoder.process(samples[start:start + 20000])
+    starts = [event["start"] for event in decoder.take_bursts()]
+    assert starts
+    assert starts[-1] > 600000
+    assert all(later > earlier for earlier, later in zip(starts, starts[1:]))
+
+
+def test_cpp_lock_is_released_on_noise():
+    from radiolab.dsp import tetra as tetra_module
+
+    if tetra_module._CppTetraDemod is None:
+        pytest.skip("extension C++ TETRA indisponible")
+    sps = 4
+    fs = 18000 * sps
+    bits, _ = tetra_bits(100, cell=(208, 74, 43))
+    samples = modulate_sps(bits, sps, 1000.0)
+    rng = np.random.default_rng(4)
+    noise = (0.001 * (rng.standard_normal(len(samples)) + 1j * rng.standard_normal(len(samples)))).astype(np.complex64)
+    decoder = tetra_module._CppTetraDemod(fs)
+    for start in range(0, len(samples), 20000):
+        decoder.process(samples[start:start + 20000])
+    assert decoder.locked
+    for start in range(0, len(noise), 20000):
+        decoder.process(noise[start:start + 20000])
+    assert not decoder.locked
+    assert any("Perte de porteuse" in message for message in decoder.messages)

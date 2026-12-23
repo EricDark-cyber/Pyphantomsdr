@@ -18,7 +18,7 @@ def test_radiolab_gui_is_real_not_placeholder():
     src = _read("radiolab", "gui.py")
     assert len(src.splitlines()) > 2000, "radiolab/gui.py est redevenu un placeholder !"
     assert "class MainWindow" in src and "def main(" in src
-    assert "digi_kind" in src and "tetra_improved" in src   # panneau décodeurs + TETRA A/B
+    assert "digi_kind" in src and "Version amelioree" not in src
 
 
 def test_entry_defaults_to_radiolab_gui():

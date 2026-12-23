@@ -12,6 +12,7 @@ import numpy as np
 
 BAUD = 18000.0
 BURST_BITS = 510
+MAX_MISSED_BURSTS = 40
 NORMAL_TRAIN_START = 244
 SYNC_TRAIN_START = 214
 BSCH_START = 94
@@ -279,6 +280,7 @@ class PyTetraDecoder:
         self._all_bits = np.zeros(0, dtype=np.int8)
         self._bits = self._on_bits
         self._next_burst = None
+        self._total_bits_dropped = 0
         self.locked = False
         self.slot_phase = None
         self.counts = {"normale 1": 0, "normale 2": 0, "synchro": 0}
@@ -312,6 +314,7 @@ class PyTetraDecoder:
         self._all_bits = np.concatenate([self._all_bits, b]) if len(self._all_bits) else b
         if len(self._all_bits) > 600000:
             drop = len(self._all_bits) - 600000
+            self._total_bits_dropped += drop
             self._all_bits = self._all_bits[drop:]
             if self._next_burst is not None:
                 self._next_burst -= drop
@@ -319,6 +322,39 @@ class PyTetraDecoder:
                     self._next_burst += ((-self._next_burst + BURST_BITS - 1) // BURST_BITS) * BURST_BITS
             if len(self._soft_all) > len(self._all_bits):
                 self._soft_all = self._soft_all[-len(self._all_bits):]
+
+    def _reset_acquisition(self):
+        self._total_bits_dropped += len(self._all_bits)
+        self.locked = False
+        self._next_burst = None
+        self.slot_phase = None
+        self._sym_pos = None
+        self._prev = None
+        self.y = np.zeros(0, dtype=np.complex64)
+        self._all_bits = np.zeros(0, dtype=np.int8)
+        self._soft_all = np.zeros(0, dtype=np.float32)
+        self._res = []
+        self._p4 = []
+        self.points = collections.deque(maxlen=1500)
+        self._cfo_phase = 0.0
+        self._rotation = 0.0
+        self.freq_error_hz = 0.0
+        self.quality = 0.0
+        self.counts = {"normale 1": 0, "normale 2": 0, "synchro": 0}
+        self.slot_counts = {1: 0, 2: 0, 3: 0, 4: 0}
+        self.burst_index = 0
+        self.current_slot = None
+        self.last_pdu = None
+        self.bsch_ok = 0
+        self.bsch_bad = 0
+        self.cell = {}
+        self.timeslot = None
+        self.frame = None
+        self.multiframe = None
+        self._missed = 0
+        self._burst_queue.clear()
+        self._lock_sent = False
+        self._cell_sent = None
 
     def process(self, z):
         if z is None or len(z) == 0:
@@ -335,6 +371,11 @@ class PyTetraDecoder:
             if self._sym_pos is not None:
                 self._sym_pos -= drop
         self._demod()
+        if self._sym_pos is not None:
+            drop = max(0, int(self._sym_pos - self.sps))
+            if drop:
+                self.y = self.y[drop:]
+                self._sym_pos -= drop
         self._scan_bursts()
         return []
 
@@ -496,6 +537,10 @@ class PyTetraDecoder:
                     kind = "normale 1" if normal1 >= normal2 else "normale 2"
             if kind is None:
                 self._missed += 1
+                if self.locked and self._missed >= MAX_MISSED_BURSTS:
+                    self._reset_acquisition()
+                    self._emit("Perte de porteuse TETRA")
+                    return
                 self._next_burst = start + BURST_BITS
                 continue
             self.counts[kind] += 1
@@ -507,6 +552,7 @@ class PyTetraDecoder:
             if not self.locked and sum(self.counts.values()) >= 3:
                 self.locked = True
                 self._emit("Porteuse TETRA verrouillée (%d salves)" % sum(self.counts.values()))
+            bsch_valid = False
             if kind == "synchro":
                 bs = start + BSCH_START
                 if bs >= 0 and bs + BSCH_LEN <= n:
@@ -519,6 +565,7 @@ class PyTetraDecoder:
                         self.bsch_bad += 1
                     else:
                         self.bsch_ok += 1
+                        bsch_valid = True
                         self.timeslot = info["timeslot"]
                         self.frame = info["frame"]
                         self.multiframe = info["multiframe"]
@@ -531,7 +578,8 @@ class PyTetraDecoder:
             event = {
                 "kind": kind,
                 "slot": slot,
-                "start": start,
+                "start": self._total_bits_dropped + start,
+                "bsch_valid": bsch_valid,
                 "bits": b[start:start + BURST_BITS].copy(),
                 "soft": self._soft_all[start:start + BURST_BITS].copy()
                 if len(self._soft_all) >= start + BURST_BITS else None,
@@ -586,7 +634,8 @@ class PyTetraDecoder:
         return "Pas de porteuse TETRA"
 
     def burst_rates(self):
-        sec = max(len(self.y) / self.fs, 1e-9)
+        total_bits = self._total_bits_dropped + len(self._all_bits)
+        sec = max(total_bits / (2 * self.baud), 1e-9)
         return {k: v / sec for k, v in self.counts.items()}
 
 
@@ -609,6 +658,17 @@ class TetraDecoder(PyTetraDecoder):
         else:
             super().__init__(self.fs, callback)
 
+    @property
+    def history(self):
+        impl = self.__dict__.get("_impl")
+        if impl is not None:
+            return collections.deque(impl.history, maxlen=1500)
+        return self.__dict__.get("_history")
+
+    @history.setter
+    def history(self, value):
+        self.__dict__["_history"] = value
+
     def _dispatch_bits(self, bits):
         self._bits(bits)
 
@@ -623,7 +683,6 @@ class TetraDecoder(PyTetraDecoder):
             return []
         samples = np.asarray(z, dtype=np.complex64).flatten()
         self._impl.process(samples)
-        self.history = collections.deque(self._impl.history, maxlen=1500)
         return []
 
     def __getattr__(self, name):
