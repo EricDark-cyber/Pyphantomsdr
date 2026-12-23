@@ -13,7 +13,7 @@ from .filters import (
     taps_for_transition,
 )
 
-MODES = ("AM", "NFM", "WFM", "USB", "LSB", "CW")
+MODES = ("AM", "NFM", "WFM", "USB", "LSB", "CW", "LORA")
 MODE_BW = {
     "AM": 10_000.0,
     "NFM": 12_000.0,
@@ -21,6 +21,7 @@ MODE_BW = {
     "USB": 2_700.0,
     "LSB": 2_700.0,
     "CW": 600.0,
+    "LORA": 125_000.0,
 }
 BFO_CW = 700.0
 DEEMPHASIS_TAU = 50e-6
@@ -98,6 +99,10 @@ class Demodulator:
         self._agc_env = 1e-6
         self._agc_gain = 1.0
         self.last_chan_db = -120.0            # puissance du canal (apres DDC), pour le S-metre
+        self.discriminator_hz = None
+        self.discriminator_rate = None
+        self.analysis_iq = None
+        self.analysis_rate = None
         self._sql_open = False                # etat du squelch (hysteresis)
         self._sql_was_open = False
         self._dc_hp = None
@@ -125,7 +130,10 @@ class Demodulator:
             pass1 = bw
         else:
             pass1 = bw / 2.0
-        self._ddc = PolyDDC(self.fs_in, m, pass1)
+        if self.mode == "LORA" and m == 1:
+            self._ddc = Mixer(self.fs_in)
+        else:
+            self._ddc = PolyDDC(self.fs_in, m, pass1)
         self.fs_demod = self.fs_in / m
         self.out_rate = float(self.audio_rate)
         if self.mode == "CW":
@@ -170,6 +178,14 @@ class Demodulator:
             return np.zeros(0, dtype=np.float32)
         fs = self.fs_demod
         m = self.mode
+        self.discriminator_hz = None
+        self.discriminator_rate = None
+        self.analysis_iq = None
+        self.analysis_rate = None
+        if m == "LORA":
+            self.analysis_iq = x
+            self.analysis_rate = fs
+            return np.zeros(max(1, int(round(len(x) * self.out_rate / fs))), dtype=np.float32)
         if m == "AM":
             env = np.abs(self._lp_pre.process(x)).astype(np.float64)
             base = self._lp.process(self._dc_hp.process(env) if self._dc_hp is not None else env - env.mean())
@@ -179,6 +195,8 @@ class Demodulator:
             prev = np.concatenate(([self._prev], y[:-1]))
             d = np.angle(y * np.conj(prev)) / (2.0 * np.pi) * fs / ref_dev
             self._prev = y[-1]
+            self.discriminator_hz = (d * ref_dev).astype(np.float32)
+            self.discriminator_rate = fs
             base = self._lp.process(d)
         elif m == "USB":
             z = self._lp.process(self._mix.process(x))

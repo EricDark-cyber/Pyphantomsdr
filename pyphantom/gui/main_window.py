@@ -57,14 +57,14 @@ DIGI_ITEMS = [
     ("JT65 (signaux faibles)", "JT65"),
     ("Olivia 16/1500", "OLIVIA"), ("Contestia 16/1500", "CONTESTIA"),
     # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
-    ("M17 (ébauche : ne décode pas encore)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
+    ("M17 4-FSK (paquets et LSF, en NFM)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
     ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
     ("FLEX pagers (ébauche : ne décode pas encore)", "FLEX"), ("Sub-GHz OOK (ébauche : ne décode pas encore)", "SUBGHZ"),
     ("Golay 24,12 (ébauche : un code correcteur, pas un mode radio)", "GOLAY"),
 ]
 # mode de réception conseillé par decodeur (comme radiolab.dsp.receiver)
 DIGI_MODE_HINT = {
-    "APRS1200": "NFM", "DMR": "NFM", "DSTAR": "NFM", "C4FM": "NFM", "AIS": "NFM", "SSTV": "NFM",
+    "APRS1200": "NFM", "DMR": "NFM", "DSTAR": "NFM", "C4FM": "NFM", "AIS": "NFM", "SSTV": "NFM", "M17": "NFM",
     "ACARS": "AM", "HFDL": "USB", "CW": "CW",
 }
 DIGI_CENTER_DEFAULT = {"WSPR": 1500, "JS8": 1500, "JS8FAST": 1500, "JS8TURBO": 1500, "JS8SLOW": 1500, "JS8ULTRA": 1500,

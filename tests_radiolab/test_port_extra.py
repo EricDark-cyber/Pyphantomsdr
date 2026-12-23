@@ -46,7 +46,7 @@ def test_navtex_encode_follows_ccir476():
     assert slots[i + 5] == a and slots[i + 2] == b and slots[i + 7] == b
 
 
-ALL_KINDS = list(KINDS) + ["M17", "DSTAR", "DMR", "C4FM"]
+ALL_KINDS = list(KINDS) + ["DSTAR", "DMR", "C4FM"]
 
 
 @pytest.mark.parametrize("kind", ALL_KINDS)
