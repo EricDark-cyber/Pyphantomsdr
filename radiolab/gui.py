@@ -1187,10 +1187,10 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
                            ("JS8Call Turbo", "JS8TURBO"), ("JS8Call Slow", "JS8SLOW"), ("JS8Call Ultra", "JS8ULTRA"),
                            ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
+                           ("Olivia 16/1500", "OLIVIA"),
+                           ("Contestia 16/1500", "CONTESTIA"),
                            # Ébauches : ces modes ne sont pas encore décodés (voir radiolab/dsp/hfdigi.py, DRAFTS).
                            # Ils restent visibles pour mémoire, mais n'affichent rien d'inventé.
-                           ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"),
-                           ("Contestia (ébauche : ne décode pas encore)", "CONTESTIA"),
                            ("JT65 (signaux faibles)", "JT65"),
                            ("M17 (ébauche : ne décode pas encore)", "M17"),
                            ("D-STAR (ébauche : ne décode pas encore)", "DSTAR"),
@@ -1998,7 +1998,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_digi_kind_changed(self, *_):
         kind = self.digi_kind.currentData()
-        if kind in ("FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "WSPR"):
+        if kind in ("FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "WSPR", "OLIVIA", "CONTESTIA"):
             if self.digi_center.value() < 1200:
                 self.digi_center.setValue(1500)        # milieu de la bande FT8/FT4/JS8/WSPR
         elif self.digi_center.value() == 1500:
