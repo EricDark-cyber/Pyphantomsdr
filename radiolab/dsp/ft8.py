@@ -154,7 +154,7 @@ class FT8Decoder:
     AP_ITERS = 100
     AP_ERRORS = 36                # ... et rejetée si elle change plus de 36 bits reçus sur 174
 
-    def __init__(self, fs, emit=None, mode="FT8", center=1500.0, threaded=None):
+    def __init__(self, fs, emit=None, mode="FT8", center=1500.0, threaded=None, params=None, downsps=SPS):
         self.fs_in = float(fs)
         # Decimation d'entree : FT8/FT4 tient dans 100..3200 Hz, ~12 kHz suffisent (comme WSJT-X) :
         # divise par ~4 la RAM et le CPU de toutes les FFT / soustractions internes.
@@ -170,7 +170,8 @@ class FT8Decoder:
         self.emit = emit
         self.mode = "FT4" if mode == "FT4" else "FT8"
         self.center = float(center)
-        p = self.p = _mode_params(self.mode)
+        p = self.p = _mode_params(self.mode) if params is None else params
+        self.sps = int(downsps)
         self.nsym, self.tsym, self.ntones, self.bps = p["nsym"], p["tsym"], p["ntones"], p["bps"]
         self.tone = 1.0 / self.tsym
         self.period = self.nsym * self.tsym
@@ -194,8 +195,8 @@ class FT8Decoder:
         self.i_lo = int(np.ceil(self.f_lo / self.bin_hz))
         self.i_hi = int(np.floor(self.f_hi / self.bin_hz))
 
-        # signal ramené autour de 0 Hz : 32 échantillons par symbole
-        self.fs_d = SPS / self.tsym
+        # signal ramené autour de 0 Hz : nombre d'échantillons par symbole du mode
+        self.fs_d = self.sps / self.tsym
         self.n_d = int(round(p["window"] * self.fs_d))
         self.df = self.fs / self.n_win                                 # pas de la grande FFT
         self.q_lo = -int(round(1.5 * self.tone / self.df))
@@ -214,9 +215,9 @@ class FT8Decoder:
         self.sync_pos = np.array(pos)
         self.sync_tone = np.array(tones)
         self.data_pos = np.array([k for k in range(self.nsym) if k not in set(pos)])
-        n = self._n = np.arange(SPS)
-        self.sync_ref = np.exp(-2j * np.pi * self.sync_tone[:, None] * n[None, :] / SPS)
-        self.sym_idx = np.arange(self.nsym)[:, None] * SPS + n[None, :]
+        n = self._n = np.arange(self.sps)
+        self.sync_ref = np.exp(-2j * np.pi * self.sync_tone[:, None] * n[None, :] / self.sps)
+        self.sym_idx = np.arange(self.nsym)[:, None] * self.sps + n[None, :]
         vals = np.arange(1 << self.bps)
         self.gray = np.array(p["gray"])
         self.bit_sets = [((vals >> (self.bps - 1 - b)) & 1).astype(bool) for b in range(self.bps)]
@@ -459,7 +460,7 @@ class FT8Decoder:
         X = np.fft.rfft(x)
         band = np.abs(X[int(300 / self.df):int(min(2700.0, self.fs / 2 - 100) / self.df)]) ** 2
         noise_x = np.percentile(band, 25) / 0.2877 + 1e-30             # puissance moyenne du bruit par case
-        noise_sym = SPS * noise_x / self.n_d                           # ... et par case de symbole
+        noise_sym = self.sps * noise_x / self.n_d                           # ... et par case de symbole
         metrics, info = [], []
         for f0, j0 in cands:
             r = self._demodulate(X, f0, j0)
@@ -493,7 +494,7 @@ class FT8Decoder:
             # qu'au milieu de la bande, et le rapport signal/bruit serait sinon sous-estimé
             a, z = int(max(freq - 200.0, 0.0) / self.df), int(min(freq + 250.0, self.fs / 2) / self.df)
             local = np.percentile(np.abs(X[a:z]) ** 2, 25) / 0.2877 + 1e-30 if z - a > 100 else noise_x
-            out.append((text, self._snr(cs, tones, SPS * min(local, noise_x) / self.n_d), freq, start, tones))
+            out.append((text, self._snr(cs, tones, self.sps * min(local, noise_x) / self.n_d), freq, start, tones))
         return out
 
     def _guess_cq(self, metrics, info, ok, bits):
@@ -566,10 +567,10 @@ class FT8Decoder:
         Retourne un tableau (instants, décalages)."""
         starts = np.atleast_1d(starts)
         deltas = np.atleast_1d(np.asarray(deltas, dtype=np.float64))
-        idx = starts[:, None, None] + self.sync_pos[None, :, None] * SPS + self._n[None, None, :]
+        idx = starts[:, None, None] + self.sync_pos[None, :, None] * self.sps + self._n[None, None, :]
         good = (idx >= 0) & (idx < len(z))
         seg = np.where(good, z[np.clip(idx, 0, len(z) - 1)], 0.0) * self.sync_ref[None, :, :]
-        rot = np.exp(-2j * np.pi * deltas[:, None] * self._n[None, :] / SPS)          # (décalages, 32)
+        rot = np.exp(-2j * np.pi * deltas[:, None] * self._n[None, :] / self.sps)
         c = seg @ rot.T                                                # (instants, symboles, décalages)
         return (c.real ** 2 + c.imag ** 2).sum(axis=1)
 
@@ -581,8 +582,8 @@ class FT8Decoder:
         q = np.arange(self.q_lo, self.q_hi + 1)
         Z[q % self.n_d] = X[k0 + q] * self.taper
         z = np.fft.ifft(Z)
-        start = int(round(j0 * SPS / 4.0))
-        shifts = np.arange(-SPS // 4, SPS // 4 + 1)
+        start = int(round(j0 * self.sps / 4.0))
+        shifts = np.arange(-self.sps // 4, self.sps // 4 + 1)
         deltas = np.linspace(-0.4, 0.4, 11)
         delta = 0.0
         for _ in range(2):                                             # instant, puis fréquence, deux fois
@@ -591,7 +592,7 @@ class FT8Decoder:
         idx = start + self.sym_idx
         good = (idx >= 0) & (idx < len(z))
         seg = np.where(good, z[np.clip(idx, 0, len(z) - 1)], 0.0)
-        seg = seg * np.exp(-2j * np.pi * delta * np.arange(SPS) / SPS)[None, :]
+        seg = seg * np.exp(-2j * np.pi * delta * np.arange(self.sps) / self.sps)[None, :]
         cs = np.fft.fft(seg, axis=1)[:, :self.ntones]                  # (symboles, tonalités)
         hits = int((np.argmax(np.abs(cs[self.sync_pos]), axis=1) == self.sync_tone).sum())
         if hits < self.p["min_sync"]:

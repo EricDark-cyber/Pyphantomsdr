@@ -1170,7 +1170,11 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
-                           ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"), ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"), ("JS8Call Normal (signaux faibles)", "JS8"), ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
+                           ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"),
+                           ("FT8 (signaux faibles)", "FT8"), ("FT4 (signaux faibles)", "FT4"),
+                           ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
+                           ("JS8Call Turbo", "JS8TURBO"), ("JS8Call Slow", "JS8SLOW"), ("JS8Call Ultra", "JS8ULTRA"),
+                           ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
                            # Ébauches : ces modes ne sont pas encore décodés (voir radiolab/dsp/hfdigi.py, DRAFTS).
                            # Ils restent visibles pour mémoire, mais n'affichent rien d'inventé.
                            ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"),
@@ -1947,7 +1951,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_digi_kind_changed(self, *_):
         kind = self.digi_kind.currentData()
-        if kind in ("FT8", "FT4", "JS8", "WSPR"):
+        if kind in ("FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "WSPR"):
             if self.digi_center.value() < 1200:
                 self.digi_center.setValue(1500)        # milieu de la bande FT8/FT4/JS8/WSPR
         elif self.digi_center.value() == 1500:

@@ -1,4 +1,4 @@
-"""LDPC(174,87) du JS8Call Normal.
+"""LDPC(174,87) partagé par les modes JS8Call.
 
 La matrice est celle de ``ldpc_174_87_params.f90`` / ``bpdecode174.f90``
 dans JS8Call.  Les 87 premiers bits du mot transmis sont les bits de parité
