@@ -117,20 +117,13 @@ class SdrWorker(QThread):
         if self.tetra_voice_pipeline is not None:
             self.tetra_voice_pipeline.close()
         from ..decoders.tetra import TetraDecoder
-        cls = TetraDecoder
-        if self.tetra_version.lower().startswith(("am\u00e9lior", "improved")):
-            try:
-                from radiolab.dsp.tetra_improved import TetraDecoder as ImprovedTetraDecoder
-                cls = ImprovedTetraDecoder
-            except Exception:
-                cls = TetraDecoder
         M = tetra_decim_for_fs(self.fs)
         fs_t = self.fs / M
         if M > 1:
             self._tetra_ddc = PolyDDC(self.fs, M, min(110e3, 0.45 * fs_t))
         else:
             self._tetra_ddc = None
-        self.tetra = cls(fs_t, callback=self._on_tetra_line)
+        self.tetra = TetraDecoder(fs_t, callback=self._on_tetra_line)
         if hasattr(self.tetra, "set_timeslot"):
             self.tetra.set_timeslot(self.tetra_slot)
         self.tetra_voice_pipeline = TetraVoicePipeline(timeslot=self.tetra_slot)

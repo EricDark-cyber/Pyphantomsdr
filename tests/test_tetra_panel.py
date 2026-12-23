@@ -39,13 +39,12 @@ def test_tetra_decoder_interface_used_by_worker():
     assert len(dec.get_ts_bits()) <= 510
 
 
-def test_tetra_improved_version_importable():
-    # le worker importe radiolab.dsp.tetra_improved pour la version "Amélioré"
-    # (le worker protege les appels avec hasattr : l'ancienne version n'a pas set_timeslot)
+def test_tetra_improved_is_a_standard_decoder_alias():
+    from radiolab.dsp.tetra import TetraDecoder
     from radiolab.dsp.tetra_improved import TetraDecoder as Improved
+    assert Improved is TetraDecoder
     dec = Improved(TETRA_TARGET_FS)
-    if hasattr(dec, "set_timeslot"):
-        dec.set_timeslot(0)
+    dec.set_timeslot(0)
     assert isinstance(dec.status(), str)
     with open(os.path.join(REPO, "pyphantom", "gui", "worker.py"), encoding="utf-8") as f:
         assert 'hasattr(self.tetra, "set_timeslot")' in f.read()

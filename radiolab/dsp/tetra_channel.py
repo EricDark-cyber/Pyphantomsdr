@@ -421,16 +421,25 @@ class TrafficChannelDecoder:
         return True
 
     def _update_aach(self, bits, sync=False):
-        if sync or self.cell is None or self.timeslot is None:
+        if self.cell is None or self.timeslot is None:
             return False
-        if bits is None or len(bits) < BURST_BITS:
+        if bits is None:
             self.aach_bad += 1
-            return self._traffic_allowed()
-        raw = np.concatenate((bits[NDB_AACH1:NDB_AACH1 + 14], bits[NDB_AACH2:NDB_AACH2 + 16]))
+            return False if sync else self._traffic_allowed()
+        if sync:
+            if len(bits) < SB_AACH + 30:
+                self.aach_bad += 1
+                return False
+            raw = bits[SB_AACH:SB_AACH + 30]
+        else:
+            if len(bits) < BURST_BITS:
+                self.aach_bad += 1
+                return self._traffic_allowed()
+            raw = np.concatenate((bits[NDB_AACH1:NDB_AACH1 + 14], bits[NDB_AACH2:NDB_AACH2 + 16]))
         data = decode_aach(raw, self.cell)
         if data is None:
             self.aach_bad += 1
-            return self._traffic_allowed()
+            return False if sync else self._traffic_allowed()
         self.aach_ok += 1
         usage = aach_usage(data, self.frame)
         self._usage[self.timeslot] = usage
@@ -463,6 +472,7 @@ class TrafficChannelDecoder:
         """Consomme un événement de salve et retourne les trames de parole."""
         frame = None
         multiframe = None
+        bsch_valid = True
         if isinstance(burst, dict):
             bits = np.asarray(burst.get("bits", []), dtype=np.int8).flatten()
             kind = burst.get("kind", kind)
@@ -471,24 +481,25 @@ class TrafficChannelDecoder:
             soft = burst.get("soft", soft)
             frame = burst.get("frame")
             multiframe = burst.get("multiframe")
+            bsch_valid = bool(burst.get("bsch_valid", True))
         else:
             bits = np.asarray(burst, dtype=np.int8).flatten()
         sync = kind == "synchro"
         had_timeslot = self.timeslot is not None
         if cell and not isinstance(cell, dict):
             cell = {"mcc": cell[0], "mnc": cell[1], "colour": cell[2]}
-        if cell:
+        if cell and (not sync or bsch_valid):
             self._set_cell(cell, sync=sync)
         if start is None:
             start = self._last_start + BURST_BITS if self._last_start is not None else None
         if sync:
-            sync_cell = cell or self.cell
-            if sync_cell and sync_cell.get("timeslot") in (1, 2, 3, 4):
-                self._set_cell(sync_cell, sync=True)
+            if bsch_valid and cell and cell.get("timeslot") in (1, 2, 3, 4):
+                self._set_cell(cell, sync=True)
                 if frame is not None:
                     self.frame = int(frame)
                 if multiframe is not None:
                     self.multiframe = int(multiframe)
+                self._update_aach(bits, sync=True)
             else:
                 self._advance()
             self._last_start = start

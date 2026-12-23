@@ -885,10 +885,14 @@ class TetraControlDecoder:
         cell = burst.get("cell") or self.cell
         if not cell or not all(key in cell for key in ("mcc", "mnc", "colour")):
             return
-        self.cell = dict(cell)
         kind = burst.get("kind")
+        bsch_valid = bool(burst.get("bsch_valid", True))
+        if kind == "synchro" and not bsch_valid:
+            cell = self.cell or cell
+        self.cell = dict(cell)
         if kind == "synchro":
-            self.sync_info = dict(cell)
+            if bsch_valid:
+                self.sync_info = dict(cell)
             candidates = (("bkn2", bits[282:498], False),)
         else:
             candidates = (

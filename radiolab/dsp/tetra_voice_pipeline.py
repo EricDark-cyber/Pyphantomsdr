@@ -9,6 +9,9 @@ from .tetra_channel import TrafficChannelDecoder
 from .tetra_voice import TetraVoiceDecoder
 
 
+AUTO_TIMESLOT_TIMEOUT = 20
+
+
 class TetraVoicePipeline:
     def __init__(self, voice=None, timeslot=0):
         self.voice = voice if voice is not None else TetraVoiceDecoder()
@@ -16,6 +19,7 @@ class TetraVoicePipeline:
         self.timeslot = int(timeslot or 0)
         self.enabled = False
         self._auto_timeslot = None
+        self._auto_idle = 0
         self._synchronized = False
         self._audio = {ts: collections.deque(maxlen=64) for ts in (1, 2, 3, 4)}
 
@@ -32,6 +36,7 @@ class TetraVoicePipeline:
         self.voice.close()
         self._synchronized = False
         self._auto_timeslot = None
+        self._auto_idle = 0
         for queue in self._audio.values():
             queue.clear()
 
@@ -48,17 +53,34 @@ class TetraVoicePipeline:
             raise ValueError("timeslot must be 0 (auto) or 1..4")
         if selected != self.timeslot:
             self.timeslot = selected
-            self._reset_stream()
+            self._auto_timeslot = None
+            self._auto_idle = 0
+            self.voice.close()
+            for queue in self._audio.values():
+                queue.clear()
 
     def _selected_timeslot(self, frames):
         if self.timeslot:
             return self.timeslot
+        valid = [frame for frame in frames if not frame["bfi"]]
         if self._auto_timeslot is None:
-            valid = [frame for frame in frames if not frame["bfi"]]
             if not valid:
                 return None
             self._auto_timeslot = int(valid[0]["timeslot"])
-        return self._auto_timeslot
+            self._auto_idle = 0
+            return self._auto_timeslot
+        if any(frame["timeslot"] == self._auto_timeslot for frame in valid):
+            self._auto_idle = 0
+            return self._auto_timeslot
+        self._auto_idle += 1
+        if self._auto_idle < AUTO_TIMESLOT_TIMEOUT:
+            return self._auto_timeslot
+        self._auto_timeslot = None
+        self._auto_idle = 0
+        if valid:
+            self._auto_timeslot = int(valid[0]["timeslot"])
+            return self._auto_timeslot
+        return None
 
     def process_burst(self, burst):
         if not self.enabled:
@@ -75,6 +97,8 @@ class TetraVoicePipeline:
         else:
             frames = self.traffic.feed_burst(burst)
         if not frames:
+            if not self.timeslot:
+                self._selected_timeslot([])
             return []
         timeslot = self._selected_timeslot(frames)
         if timeslot is None:

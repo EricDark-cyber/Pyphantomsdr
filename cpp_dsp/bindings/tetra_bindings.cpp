@@ -89,6 +89,7 @@ py::dict burst_to_dict(const TetraBurst& burst) {
     out["kind"] = burst.kind;
     out["slot"] = burst.slot;
     out["start"] = burst.start;
+    out["bsch_valid"] = burst.bsch_valid;
     out["bits"] = bits_to_array(burst.bits);
     out["soft"] = burst.soft.empty() ? py::object(py::none()) : py::object(soft_to_array(burst.soft));
     out["cell"] = burst.cell ? py::object(cell_to_dict(*burst.cell)) : py::object(py::dict());
