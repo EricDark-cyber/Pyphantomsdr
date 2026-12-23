@@ -7,6 +7,7 @@ rem   PyPhantom.bat --iq enregistrement.cf32 --rate 2500000
 rem
 rem Utilise .venv s'il existe (voir README), sinon .venv39, sinon le python du PATH.
 cd /d "%~dp0"
+set "PYTHONPATH=%~dp0cpp_dsp\build\Release;%~dp0cpp_dsp\build;%PYTHONPATH%"
 if exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" -m pyphantom %*
 ) else if exist ".venv39\Scripts\python.exe" (
