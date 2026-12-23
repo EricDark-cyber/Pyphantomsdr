@@ -124,6 +124,33 @@ def test_rtty_shift_validation():
         make_decoder("RTTY50", 8000, 808.0, lambda _: None, shift=0)
 
 
+@pytest.mark.parametrize("stop_bits,period", [(1.5, 150.0), (2.0, 160.0)])
+def test_rtty_frame_grid_supports_uart_frame_periods(stop_bits, period):
+    text = "RYRYRYRY CQ DE TEST "
+    samples = []
+    for ch in text:
+        code = LETTERS[ch]
+        samples += [-1.0] * 20
+        samples += [1.0 if (code >> i) & 1 else -1.0 for i in range(5) for _ in range(20)]
+        samples += [1.0] * int(stop_bits * 20)
+    dec = make_decoder("RTTY50", 1000.0, 808.0, lambda _: None, mark_high=False, shift=446.0)
+    noise = np.random.default_rng(1).uniform(-0.2, 0.2, 37).astype(np.float32)
+    dec._frame_buf = np.concatenate([noise, np.asarray(samples, dtype=np.float32)])
+    assert dec._find_frame_phase()
+    assert dec._frame_period == period
+    out = []
+    dec.emit = out.append
+    dec._drain_frames()
+    assert "CQ DE TEST" in "".join(out)
+
+
+def test_rtty_frame_grid_rejects_noise():
+    dec = make_decoder("RTTY50", 1000.0, 808.0, lambda _: None, mark_high=False, shift=446.0)
+    dec._frame_buf = np.random.default_rng(4).uniform(-1.0, 1.0, 30000).astype(np.float32)
+    assert not dec._find_frame_phase()
+    assert not dec._frame_locked
+
+
 def test_rtty_polarity():
     text = "CQ DE F4TEST 12345"
     sig = rtty_signal("RYRY " + text, 45.45, 1000.0, mark_high=False)
