@@ -28,7 +28,7 @@ IQ_DRAFTS = ("VDL2", "LORA", "ADSB978")                       # ébauches propos
 MENU_DRAFTS = sorted(set(DRAFTS) - set(IQ_DRAFTS))            # ébauches proposées dans le menu des décodeurs
 REAL_KINDS = [k for k in KINDS if k not in DRAFTS]
 # Anciens modules d'ébauche gardés dans le dépôt comme points de départ, mais branchés nulle part
-DRAFT_MODULES = ("dmr", "c4fm", "m17", "dstar", "js8", "jt65", "olivia", "contestia", "golay",
+DRAFT_MODULES = ("dmr", "c4fm", "m17", "dstar", "js8", "olivia", "contestia", "golay",
                  "psk31", "rtty", "hell", "fax")
 NOISE_CHARS_ALLOWED = {}                                      # aucune tolérance : PSK31/63 ont maintenant un squelch
 

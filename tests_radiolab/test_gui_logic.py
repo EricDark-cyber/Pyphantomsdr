@@ -873,7 +873,8 @@ def test_avions_navires_in_gui(window):
     kinds = [it[1] for it in win.digi_kind.items]
     assert {"AIS", "ACARS"} <= set(kinds)
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
-    assert "ébauche" in labels["JS8"] and "ébauche" in labels["JT65"] and "ébauche" in labels["OLIVIA"]
+    assert "ébauche" in labels["JS8"] and "ébauche" in labels["OLIVIA"]
+    assert "ébauche" not in labels["JT65"]
 
     r.rx.set_mode("NFM")
     win.ais_on.setChecked(True)                               # la case AIS est un raccourci vers le menu
@@ -1103,9 +1104,9 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     r.rx = Receiver(250_000.0)
     r.center_hz = r.vfo_hz = 145_000_000.0
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
-    for kind in ("JS8", "JT65", "OLIVIA", "CONTESTIA", "M17", "DSTAR", "C4FM", "DMR", "FLEX", "SUBGHZ", "GOLAY"):
+    for kind in ("JS8", "OLIVIA", "CONTESTIA", "M17", "DSTAR", "C4FM", "DMR", "FLEX", "SUBGHZ", "GOLAY"):
         assert kind in DRAFTS and "ébauche" in labels[kind], kind
-    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "WSPR", "ALS162"):
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "JT65", "WSPR", "ALS162"):
         assert "ébauche" not in labels[kind], kind
     assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
 
