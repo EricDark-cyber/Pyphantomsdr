@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # Fabrique PyPhantom.exe : pyinstaller PyPhantom.spec
+import glob
+import os
 from PyInstaller.utils.hooks import collect_all
 
 datas = []
@@ -13,9 +15,14 @@ for pkg in ("pyqtgraph", "sounddevice", "PySide6"):
 
 # DLL de l'Airspy R2 (pilotées en ctypes), à embarquer à côté de l'exe
 for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll", "libwinpthread-1.dll"):
-    import os
     if os.path.exists(dll):
         binaries.append((dll, "."))
+
+cpp_modules = glob.glob(os.path.join("cpp_dsp", "build", "Release", "*.pyd"))
+if not cpp_modules:
+    cpp_modules = glob.glob(os.path.join("cpp_dsp", "build", "*.pyd"))
+for pyd in cpp_modules:
+    binaries.append((pyd, "."))
 
 a = Analysis(
     ["run_pyphantom.py"],
