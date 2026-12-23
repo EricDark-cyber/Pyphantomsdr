@@ -4,7 +4,13 @@ rem A lancer une fois, sur un PC ou PyPhantom fonctionne deja (Python et les bib
 cd /d "%~dp0"
 python -m pip install --upgrade pyinstaller
 if errorlevel 1 goto erreur
-python -m PyInstaller --noconfirm --clean --windowed --name PyPhantom --collect-all pyqtgraph --collect-all sounddevice --collect-all PySide6 run_pyphantom.py
+if not exist "cpp_dsp\build\Release\*.pyd" (
+    if not exist "cpp_dsp\build\*.pyd" (
+        echo Aucun module C++ compile. Compilez cpp_dsp d'abord.
+        goto erreur
+    )
+)
+python -m PyInstaller --noconfirm --clean PyPhantom.spec
 if errorlevel 1 goto erreur
 rem Les DLL de l'Airspy R2 doivent se trouver a cote de PyPhantom.exe (et dans _internal
 rem avec PyInstaller 6+, qui regroupe tout sauf l'exe dans _internal).
