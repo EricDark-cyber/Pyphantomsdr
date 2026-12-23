@@ -1,56 +1,190 @@
-# ÉBAUCHE NON BRANCHÉE : ce module ne lit aucune trame réelle et peut produire du texte sans signification.
-# Il n'est proposé nulle part dans l'interface (voir radiolab/dsp/hfdigi.py, DRAFTS) ; à réécrire avant usage,
-# puis à vérifier sur un signal de référence.
-"""Décodeur JS8Call (dérivé de FT8, texte libre).
+"""Décodeur JS8Call Normal (15 s, 8-FSK, LDPC(174,87)).
 
-JS8Call utilise la même modulation que FT8 mais permet
-des messages texte libres au lieu de messages structurés.
+JS8Call ne réutilise pas le format de message FT8 : ses trois Costas,
+son mapping binaire naturel, son CRC-12 et sa couche Varicode sont indépendants.
 """
 import numpy as np
-from .ft8_ldpc import FT8LDPC
-from .ft8_crc import check_crc14
+
+from .ft8 import FT8Decoder
+from .js8_codec import decode_codeword, decode_frame, decode_message, encode_codeword_for_frame
+from .js8_ldpc import JS8LDPC, encode_codeword
+
+JS8_COSTAS = [4, 2, 5, 6, 1, 3, 0]
+JS8_COSTAS_ALT = [
+    [0, 6, 2, 3, 5, 4, 1],
+    [1, 5, 0, 2, 3, 6, 4],
+    [2, 5, 0, 6, 4, 1, 3],
+]
 
 
-class JS8Decoder:
-    """Décodeur JS8Call."""
+def _params(alternate=False):
+    patterns = JS8_COSTAS_ALT if alternate else [JS8_COSTAS] * 3
+    return {
+        "name": "JS8", "nsym": 79, "tsym": 0.16, "ntones": 8, "bps": 3,
+        "gray": list(range(8)),
+        "sync": {0: patterns[0], 36: patterns[1], 72: patterns[2]},
+        "slot": 15.0, "window": 18.0, "min_sync": 7, "rvec": None, "bt": 0.0,
+    }
 
-    def __init__(self, fs=12000):
-        self.fs = fs
-        self.ldpc = FT8LDPC()
-        self.messages = []
-        self.buf = np.zeros(0, dtype=np.float32)
 
-    def process(self, audio):
-        """Traite un buffer audio et retourne les messages décodés."""
-        if audio is None or len(audio) == 0:
+def encode_tones(message, transmission_type=0, alternate=False):
+    """Encode une trame texte ou 87 bits utiles en 79 tonalités JS8."""
+    if isinstance(message, str):
+        codeword = encode_codeword_for_frame(message, transmission_type)
+    else:
+        codeword = encode_codeword(message)
+    values = np.asarray(codeword, dtype=np.int64).reshape(58, 3) @ np.array([4, 2, 1])
+    patterns = JS8_COSTAS_ALT if alternate else [JS8_COSTAS] * 3
+    tones = np.zeros(79, dtype=np.int64)
+    for start, pattern in ((0, patterns[0]), (36, patterns[1]), (72, patterns[2])):
+        tones[start:start + 7] = pattern
+    data_positions = [k for k in range(79) if k not in {0, 1, 2, 3, 4, 5, 6,
+                   36, 37, 38, 39, 40, 41, 42, 72, 73, 74, 75, 76, 77, 78}]
+    tones[data_positions] = values.reshape(-1)
+    return tones
+
+
+def synth(tones, fs=12000, f0=1500.0, alternate=False):
+    """Syntétise des tonalités JS8 pour les tests hors ligne."""
+    from .ft8 import _phase
+    return np.sin(_phase(np.asarray(tones), fs, f0, 0.16, 0.0))
+
+
+class JS8Decoder(FT8Decoder):
+    """Décodeur JS8Call Normal, avec la même interface de flux que FT8Decoder."""
+
+    AP_MAX = 0
+
+    def __init__(self, fs=12000, emit=None, center=1500.0, threaded=None, alternate=False):
+        super().__init__(fs, emit, mode="FT8", center=center, threaded=threaded)
+        self.mode = "JS8"
+        self.sync_min = 1.2
+        self.max_candidates = 300
+        self.alternate = bool(alternate)
+        self.p = _params(self.alternate)
+        self.costas = JS8_COSTAS_ALT if self.alternate else JS8_COSTAS
+        self._set_js8_layout()
+        self.ldpc = JS8LDPC()
+        self._cpp_demo = None
+        self._cq_pos = np.zeros(0, dtype=np.int64)
+        self._cq_val = np.zeros(0, dtype=np.uint8)
+
+    def _set_js8_layout(self):
+        pos, tones = [], []
+        for start, pattern in sorted(self.p["sync"].items()):
+            pos.extend(range(start, start + len(pattern)))
+            tones.extend(pattern)
+        self.sync_pos = np.asarray(pos, dtype=np.int64)
+        self.sync_tone = np.asarray(tones, dtype=np.int64)
+        sync_set = set(pos)
+        self.data_pos = np.asarray([k for k in range(self.nsym) if k not in sync_set], dtype=np.int64)
+        n = self._n
+        self.sync_ref = np.exp(-2j * np.pi * self.sync_tone[:, None] * n[None, :] / 32)
+        self.gray = np.arange(8, dtype=np.int64)
+        values = np.arange(8)
+        self.bit_sets = [((values >> (2 - bit)) & 1).astype(bool) for bit in range(3)]
+
+    @staticmethod
+    def _metrics_from_powers(powers):
+        high = np.max(powers[:, 4:8], axis=1) - np.max(powers[:, 0:4], axis=1)
+        middle = np.max(powers[:, [2, 3, 6, 7]], axis=1) - np.max(powers[:, [0, 1, 4, 5]], axis=1)
+        low = np.max(powers[:, [1, 3, 5, 7]], axis=1) - np.max(powers[:, [0, 2, 4, 6]], axis=1)
+        return np.stack([high, middle, low], axis=1).reshape(-1)
+
+    @staticmethod
+    def _normalize_js8(metrics):
+        mean = float(np.mean(metrics))
+        variance = float(np.mean((metrics - mean) ** 2))
+        scale = np.sqrt(variance if variance > 0 else np.mean(metrics * metrics))
+        if scale <= 0:
+            return None
+        return 2.83 * metrics / scale
+
+    def _bit_metrics(self, cs):
+        powers = np.abs(cs[self.data_pos])
+        amplitude = self._normalize_js8(self._metrics_from_powers(powers))
+        logarithmic = self._normalize_js8(self._metrics_from_powers(np.log(powers + 1e-32)))
+        return [metric for metric in (amplitude, logarithmic) if metric is not None]
+
+    def _tones_of(self, bits):
+        values = np.asarray(bits, dtype=np.int64).reshape(-1, 3) @ np.array([4, 2, 1])
+        tones = np.zeros(self.nsym, dtype=np.int64)
+        tones[self.sync_pos] = self.sync_tone
+        tones[self.data_pos] = values
+        return tones
+
+    def _guess_cq(self, metrics, info, ok, bits):
+        return np.zeros(len(ok), dtype=bool)
+
+    def _one_pass(self, x, seen):
+        candidates = self._candidates(x)
+        self.last_candidates += len(candidates)
+        if not candidates:
             return []
-        self.buf = np.concatenate([self.buf, np.asarray(audio, dtype=np.float32)])
-        # Garder 15 secondes
-        max_len = int(self.fs * 15)
-        if len(self.buf) > max_len:
-            self.buf = self.buf[-max_len:]
-        return self.try_decode()
-
-    def try_decode(self):
-        """Tente de décoder un message JS8."""
-        # Placeholder : utilise la même structure que FT8
-        # mais interprète les bits comme du texte libre
-        msgs = []
-        # TODO: synchronisation Costas + démodulation 8-FSK
-        return msgs
+        spectrum = np.fft.rfft(x)
+        band = np.abs(spectrum[int(300 / self.df):int(min(2700.0, self.fs / 2 - 100) / self.df)]) ** 2
+        noise_x = np.percentile(band, 25) / 0.2877 + 1e-30
+        noise_sym = 32 * noise_x / self.n_d
+        rows, info = [], []
+        for candidate, (frequency, start) in enumerate(candidates):
+            demodulated = self._demodulate(spectrum, frequency, start)
+            if demodulated is None:
+                continue
+            cs, fine_frequency, fine_start = demodulated
+            metrics = self._bit_metrics(cs)
+            for metric_index, metric in enumerate(metrics):
+                for pass_index in range(4):
+                    row = metric.copy()
+                    if pass_index == 2:
+                        row[:24] = 0.0
+                    elif pass_index == 3:
+                        row[:48] = 0.0
+                    rows.append(row)
+                    info.append((candidate, metric_index, pass_index, cs, fine_frequency, fine_start))
+        if not rows:
+            return []
+        rows = np.asarray(rows)
+        output = []
+        for pass_index in range(4):
+            indices = [i for i, item in enumerate(info) if item[2] == pass_index]
+            if not indices:
+                continue
+            ok, decoded = self.ldpc.decode(rows[indices], iters=30)
+            for local_index, index in enumerate(indices):
+                if not ok[local_index]:
+                    continue
+                bits = decoded[local_index]
+                if not np.any(bits):
+                    continue
+                metric = rows[index]
+                hard_errors = int(np.count_nonzero((bits > 0) != (metric > 0)))
+                if hard_errors >= 60:
+                    continue
+                decoded_frame = decode_codeword(bits)
+                if decoded_frame is None:
+                    continue
+                frame, transmission_type = decoded_frame
+                text = decode_frame(frame, transmission_type)
+                if not text or text in seen:
+                    continue
+                candidate, _, _, cs, frequency, start = info[index]
+                if any(abs(item[2] - frequency) < 3.0 and abs(item[3] - start) < 0.5 for item in output):
+                    continue
+                tones = self._tones_of(bits)
+                snr = self._snr(cs, tones, 32 * noise_x / self.n_d)
+                output.append((text, snr, frequency, start, tones))
+                seen.add(text)
+        return output
 
     def decode_text(self, bits):
-        """Décode des bits JS8 en texte."""
-        if len(bits) < 77:
+        values = [int(bit) for bit in bits]
+        if len(values) >= 174:
+            decoded = decode_codeword(values[:174])
+        elif len(values) >= 87:
+            decoded = decode_message(values[:87])
+        else:
             return None
-        # JS8 encode le texte dans les 77 bits
-        chars = []
-        for i in range(0, 72, 6):
-            if i + 6 > len(bits):
-                break
-            val = 0
-            for b in bits[i:i+6]:
-                val = (val << 1) | b
-            if 32 <= val < 127:
-                chars.append(chr(val))
-        return "".join(chars).strip() or None
+        if decoded is None:
+            return None
+        frame, transmission_type = decoded
+        return decode_frame(frame, transmission_type) or frame

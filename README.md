@@ -383,20 +383,21 @@ de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent).
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
 RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
 FAX météo, SSTV, WSPR, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
-`radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR,
-1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour ACARS, USB
-pour HFDL, CW pour le morse). FT8/FT4 restent dans leur panneau dédié avec réglage de l'offset.
+`radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR et
+JS8Call Normal, 1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour
+ACARS, USB pour HFDL, CW pour le morse). FT8/FT4 restent dans leur panneau dédié avec réglage de
+l'offset.
 Les modes étiquetés **« ébauche »** (voir ci-dessous) y figurent pour mémoire : ils ne décodent rien.
 
 ## Décodeurs audio (panneau « Décodeurs »)
 
 Le combo **Décodeurs** couvre les modes audio de `radiolab/dsp/hfdigi.py` : RTTY, PSK, CW,
-packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, DCF77, Allouis. Le bouton
+packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, JS8Call Normal, DCF77, Allouis. Le bouton
 de mode **TETRA** envoie le flux I/Q au décodeur TETRA (`receiver.py`, `IQ_ANALYSIS_MODES`).
 Pour RTTY, le **shift est configurable** (170 Hz par défaut) ; il peut être réglé sur 425/450 Hz
 pour les émissions qui utilisent ces valeurs.
 
-**Ébauches — rien n'est décodé.** JS8Call, Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
+**Ébauches — rien n'est décodé.** Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
 Sub-GHz OOK, Golay, et les boutons de mode VDL2, LoRa et ADS-B 978 MHz sont des modes *prévus* :
 aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
 une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient
@@ -404,6 +405,11 @@ une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens mod
 Règle du projet, vérifiée par `tests/test_decoder_audit.py` : **sur du bruit, un silence ou une
 porteuse, aucun décodeur n'affiche de message** ; un nouveau décodeur n'entre dans les menus
 qu'après avoir lu un signal de référence.
+
+**Licence JS8Call.** Le décodeur JS8Call Normal et sa table de décompression JSC sont adaptés du
+projet JS8Call, distribué sous GNU GPL version 3 ou version ultérieure. Les notices et le texte
+complet de la licence sont dans `radiolab/dsp/JS8CALL-NOTICE.md` et
+`radiolab/dsp/JS8CALL-COPYING.txt` ; les autres fichiers conservent leur licence d'origine.
 
 **Protection du son.** Si un décodeur lève une erreur, ou prend durablement plus de 1,5 fois le
 temps réel, lui seul est arrêté ; la ligne d'état dit pourquoi et la réception continue. Il

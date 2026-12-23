@@ -14,7 +14,7 @@ from radiolab.dsp.hfdigi import KINDS, make_decoder
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-EXTRA_KINDS = ["JS8", "M17", "DSTAR", "DMR", "C4FM", "OLIVIA", "CONTESTIA"]
+EXTRA_KINDS = ["M17", "DSTAR", "DMR", "C4FM", "OLIVIA", "CONTESTIA"]
 ALL_MAKE_KINDS = list(KINDS) + EXTRA_KINDS
 
 

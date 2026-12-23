@@ -552,11 +552,11 @@ class FT8Decoder:
         jbest = np.argmax(sync, axis=0)
         red = sync[jbest, np.arange(ni)]
         red = red / (np.percentile(red, 40) + 1e-30)
-        peak = red >= SYNC_MIN
+        peak = red >= getattr(self, "sync_min", SYNC_MIN)
         peak[1:] &= red[1:] >= red[:-1]
         peak[:-1] &= red[:-1] > red[1:]
         order = np.flatnonzero(peak)
-        order = order[np.argsort(-red[order])][:MAX_CANDIDATES]
+        order = order[np.argsort(-red[order])][:getattr(self, "max_candidates", MAX_CANDIDATES)]
         return [((self.i_lo + i) * self.bin_hz, int(jbest[i])) for i in order]
 
     # ---------------------------------------------------------------- 3 : un candidat

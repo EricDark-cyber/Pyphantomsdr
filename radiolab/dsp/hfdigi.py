@@ -428,14 +428,14 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JT65", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JT65", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
 
 
 # Ébauches : modes prévus mais PAS ENCORE DÉCODÉS.  Les anciens modules correspondants ne lisaient aucune
 # trame (ils signalaient une « détection » dès qu'il y avait du niveau, même sur du bruit).  Tant qu'un vrai
 # décodeur, vérifié sur un signal de référence, n'existe pas, le menu les montre comme ébauches et rien
 # d'inventé n'est affiché.  Clé : le nom dans le menu ; valeur : le nom affiché.
-DRAFTS = {"JS8": "JS8Call", "OLIVIA": "Olivia", "CONTESTIA": "Contestia", "M17": "M17",
+DRAFTS = {"OLIVIA": "Olivia", "CONTESTIA": "Contestia", "M17": "M17",
           "DSTAR": "D-STAR", "C4FM": "C4FM (Yaesu)", "DMR": "DMR", "GOLAY": "Golay (24,12)", "FLEX": "FLEX",
           "SUBGHZ": "Sub-GHz OOK", "VDL2": "VDL2", "LORA": "LoRa", "ADSB978": "ADS-B 978 MHz (UAT)"}
 
@@ -542,6 +542,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
     if kind in ("FT8", "FT4"):
         from .ft8 import FT8Decoder, FT4Decoder
         return FT4Decoder(fs, emit, center) if kind == "FT4" else FT8Decoder(fs, emit, center=center)
+    if kind == "JS8":
+        from .js8 import JS8Decoder
+        return JS8Decoder(fs, emit, center=center)
     if kind == "PACKET300":                       # packet HF : deux tonalités à 200 Hz d'écart, autour de `center`
         try:
             from cpp_dsp.python_wrapper import AFSKDecoder
