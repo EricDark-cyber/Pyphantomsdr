@@ -374,6 +374,12 @@ class MainWindow(QMainWindow):
         self.digi_center.setSingleStep(50)
         self.digi_center.setValue(1500)
         dh2.addWidget(self.digi_center)
+        dh2.addWidget(QLabel("Shift RTTY (Hz) :"))
+        self.digi_shift = QSpinBox()
+        self.digi_shift.setRange(50, 2000)
+        self.digi_shift.setSingleStep(10)
+        self.digi_shift.setValue(170)
+        dh2.addWidget(self.digi_shift)
         dv2.addLayout(dh2)
         dv2.addWidget(QLabel("FT8 / FT4 : voir le panneau dédié « FT8 / FT4 » ci-dessus."))
         self.digi_list = QListWidget()
@@ -431,6 +437,7 @@ class MainWindow(QMainWindow):
         self.digi_check.toggled.connect(self._on_digi_toggled)
         self.digi_kind_combo.currentIndexChanged.connect(self._on_digi_kind)
         self.digi_center.valueChanged.connect(self._on_digi_center)
+        self.digi_shift.valueChanged.connect(self._apply_digi)
         self.btn_digi_clear.clicked.connect(self.digi_list.clear)
         self.worker.digiReady.connect(self._on_digi_msg)
         self.freq_spin.valueChanged.connect(lambda mhz: self.freq_lcd.display(f"{mhz:.6f}"))
@@ -477,6 +484,7 @@ class MainWindow(QMainWindow):
         if 0 <= didx < self.digi_kind_combo.count():
             self.digi_kind_combo.setCurrentIndex(didx)
         self.digi_center.setValue(int(c.get("digi_center", 1500)))
+        self.digi_shift.setValue(int(c.get("digi_shift", 170)))
         self.bandplan_check.setChecked(bool(c.get("bandplan", False)))
         tname = str(c.get("theme", "Default"))
         tidx = self.theme_combo.findText(tname)
@@ -846,9 +854,9 @@ class MainWindow(QMainWindow):
             self.tetra_list.takeItem(self.tetra_list.count() - 1)
         self.statusBar().showMessage(f"TETRA : {msg}")
 
-    def _apply_digi(self) -> None:
+    def _apply_digi(self, *_) -> None:
         kind = self.digi_kind_combo.currentData() if self.digi_check.isChecked() else None
-        self.worker.set_digi(kind, float(self.digi_center.value()))
+        self.worker.set_digi(kind, float(self.digi_center.value()), float(self.digi_shift.value()))
 
     def _on_digi_toggled(self, on: bool) -> None:
         self._apply_digi()
@@ -988,6 +996,7 @@ class MainWindow(QMainWindow):
                 "digi_enabled": self.digi_check.isChecked(),
                 "digi_kind": self.digi_kind_combo.currentIndex(),
                 "digi_center": self.digi_center.value(),
+                "digi_shift": self.digi_shift.value(),
                 "bandplan": self.bandplan_check.isChecked(),
                 "theme": self.theme_combo.currentText(),
                 "scan_threshold_db": self.scan_thr.value(),

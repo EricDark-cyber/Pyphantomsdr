@@ -164,6 +164,7 @@ class Receiver:
         self.raw_output = False            # FM étroite : sortie directe du discriminateur, pour décodeur externe
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
+        self.digi_shift = 170.0
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
@@ -229,14 +230,16 @@ class Receiver:
             self.anf_enabled = bool(enabled)
             self._apply_audio_options()
 
-    def set_digi(self, kind, center=None, reverse=None):
-        """Décodeur HF : None, "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal."""
+    def set_digi(self, kind, center=None, reverse=None, shift=None):
+        """Décodeur HF : None, "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal, `shift` = écartement RTTY."""
         with self.lock:
             self.digi_kind = kind
             if center is not None:
                 self.digi_center = float(center)
             if reverse is not None:
                 self.digi_reverse = bool(reverse)
+            if shift is not None:
+                self.digi_shift = float(shift)
             self._make_digi()
 
     def set_tetra_voice(self, enabled):
@@ -356,7 +359,7 @@ class Receiver:
             mark_high = (self.mode != "LSB") != self.digi_reverse
             fs = self.fs1 if self.digi_kind == "AIS" else self.fs2     # AIS : avant réduction de débit
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),
-                                     self.digi_text.append, mark_high)
+                                     self.digi_text.append, mark_high, shift=self.digi_shift)
             if self.digi is not None and self.digi_kind == "CW":
                 self.digi.set_speed(self.cw_wpm)
                 self.digi.set_threshold_db(self.cw_threshold_db)

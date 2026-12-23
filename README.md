@@ -393,6 +393,8 @@ Les modes étiquetés **« ébauche »** (voir ci-dessous) y figurent pour mémo
 Le combo **Décodeurs** couvre les modes audio de `radiolab/dsp/hfdigi.py` : RTTY, PSK, CW,
 packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, DCF77, Allouis. Le bouton
 de mode **TETRA** envoie le flux I/Q au décodeur TETRA (`receiver.py`, `IQ_ANALYSIS_MODES`).
+Pour RTTY, le **shift est configurable** (170 Hz par défaut) ; il peut être réglé sur 425/450 Hz
+pour les émissions qui utilisent ces valeurs.
 
 **Ébauches — rien n'est décodé.** JS8Call, Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
 Sub-GHz OOK, Golay, et les boutons de mode VDL2, LoRa et ADS-B 978 MHz sont des modes *prévus* :

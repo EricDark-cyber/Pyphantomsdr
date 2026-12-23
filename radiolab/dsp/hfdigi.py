@@ -162,18 +162,21 @@ class PSKDecoder:
 
 
 class RTTYDecoder:
-    """RTTY : deux fréquences écartées de 170 Hz (repos = « mark », travail = « space »), code Baudot."""
+    """RTTY : deux fréquences écartées d’un shift configurable (repos = « mark », travail = « space »), code Baudot."""
 
     def __init__(self, fs, center, baud, emit, mark_high=True, shift=170.0):
         self.emit = emit
-        self.bb = Baseband(fs, center, shift / 2 + 1.2 * baud, 150.0)
+        self.shift = float(shift)
+        if not np.isfinite(self.shift) or self.shift <= 0:
+            raise ValueError("RTTY shift must be a positive finite frequency")
+        self.bb = Baseband(fs, center, self.shift / 2 + 1.2 * baud, 150.0)
         fs_d = self.bb.fs_out
         self.bit = fs_d / baud                                             # échantillons par bit (~11)
         k = int(round(self.bit))
-        tone = np.exp(2j * np.pi * (shift / 2) / fs_d * np.arange(k)) / k
+        tone = np.exp(2j * np.pi * (self.shift / 2) / fs_d * np.arange(k)) / k
         sign = 1 if mark_high else -1
-        self.f_mark = StreamFIR(tone if sign > 0 else np.conj(tone))       # énergie autour de +85 Hz
-        self.f_space = StreamFIR(np.conj(tone) if sign > 0 else tone)      # énergie autour de -85 Hz
+        self.f_mark = StreamFIR(tone if sign > 0 else np.conj(tone))       # filtre mark
+        self.f_space = StreamFIR(np.conj(tone) if sign > 0 else tone)      # filtre space
         self.state = "idle"
         self.t = 0.0
         self.bits = []
@@ -378,15 +381,15 @@ def _audio_decoder(dec, emit):
     return dec
 
 
-def make_decoder(kind, fs, center, emit, mark_high=True):
+def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
     if kind == "PSK31":
         return PSKDecoder(fs, center, 31.25, emit)
     if kind == "PSK63":
         return PSKDecoder(fs, center, 62.5, emit)
     if kind == "RTTY45":
-        return RTTYDecoder(fs, center, 45.45, emit, mark_high)
+        return RTTYDecoder(fs, center, 45.45, emit, mark_high, shift=shift)
     if kind == "RTTY50":
-        return RTTYDecoder(fs, center, 50.0, emit, mark_high)
+        return RTTYDecoder(fs, center, 50.0, emit, mark_high, shift=shift)
     if kind == "CW":
         return CWDecoder(fs, center, emit)
     if kind == "AIS":                             # navires : signal pris en sortie du démodulateur FM

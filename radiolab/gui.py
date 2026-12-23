@@ -1190,6 +1190,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_center = QtWidgets.QSpinBox(); self.digi_center.setRange(300, 3000); self.digi_center.setSuffix(" Hz")
         self.digi_center.setSingleStep(10); self.digi_center.setValue(1000); self.digi_center.setKeyboardTracking(False)
         self.digi_center.valueChanged.connect(self.on_decoders)
+        self.digi_shift = QtWidgets.QSpinBox(); self.digi_shift.setRange(50, 2000); self.digi_shift.setSuffix(" Hz")
+        self.digi_shift.setSingleStep(10); self.digi_shift.setValue(170); self.digi_shift.setKeyboardTracking(False)
+        self.digi_shift.valueChanged.connect(self.on_decoders)
         self.digi_rev = QtWidgets.QCheckBox("Inverser mark / space (RTTY)"); self.digi_rev.toggled.connect(self.on_decoders)
         self.cw_auto_speed = QtWidgets.QCheckBox("CW : vitesse automatique"); self.cw_auto_speed.setChecked(True)
         self.cw_wpm = QtWidgets.QSpinBox(); self.cw_wpm.setRange(5, 60); self.cw_wpm.setValue(20)
@@ -1205,6 +1208,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                 "(fax, SSTV) sous la cascade. Fax et SSTV : en USB, cliquer au milieu du signal.")
         hint.setWordWrap(True)
         form.addRow("Mode", self.digi_kind); form.addRow("Fréquence audio", self.digi_center)
+        form.addRow("Shift RTTY", self.digi_shift)
         form.addRow(self.digi_rev)
         form.addRow(self.cw_auto_speed); form.addRow("Vitesse", self.cw_wpm)
         self.digi_clear2 = QtWidgets.QPushButton("Effacer le texte décodé")
@@ -1955,7 +1959,7 @@ class MainWindow(QtWidgets.QMainWindow):
             rx = self.radio.rx
             rx.set_pocsag(self.pocsag.isChecked())
             rx.set_raw_output(self.raw.isChecked())
-            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), self.digi_rev.isChecked())
+            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), self.digi_rev.isChecked(), self.digi_shift.value())
             rx.set_cw_options(None if self.cw_auto_speed.isChecked() else self.cw_wpm.value(),
                               None if self.cw_auto_thr.isChecked() else float(self.cw_thr.value()))
         tetra = self.current_mode() == "TETRA"
