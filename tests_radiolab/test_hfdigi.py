@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 from radiolab.dsp.receiver import Receiver
-from radiolab.dsp.hfdigi import VARICODE, MORSE, _LETTERS, _FIGURES
+from radiolab.dsp.hfdigi import VARICODE, MORSE, _LETTERS, _FIGURES, make_decoder
 
 FS = 250e3
 OFF = 30e3
@@ -66,9 +66,9 @@ def cw_signal(text, wpm, f_rf):
     return 0.02 * key * np.exp(2j * np.pi * f_rf * np.arange(len(key)) / FS)
 
 
-def decode(iq, mode, kind, center=1000.0, reverse=False, chunk=32768):
+def decode(iq, mode, kind, center=1000.0, reverse=False, chunk=32768, shift=None):
     rx = Receiver(FS); rx.set_mode(mode); rx.set_offset(OFF)
-    rx.set_digi(kind, center, reverse)
+    rx.set_digi(kind, center, reverse, shift)
     for i in range(0, len(iq), chunk):
         rx.process(iq[i:i + chunk])
     return "".join(rx.digi_text)
@@ -94,6 +94,20 @@ def test_rtty(kind, baud, snr):
     text = "RYRYRY CQ CQ DE F4TEST F4TEST 599 73 K"
     out = decode(add_noise(rtty_signal(text, baud, 1000.0), snr), "USB", kind)
     assert "CQ CQ DE F4TEST F4TEST 599 73 K" in out, repr(out)      # les tout premiers caractères peuvent manquer
+
+
+def test_rtty_custom_shift():
+    text = "RYRY CQ CQ DE F4TEST 599 73 K"
+    sig = rtty_signal(text, 50.0, 808.0, mark_high=False, shift=446.0)
+    out = decode(add_noise(sig, 20), "USB", "RTTY50", center=808.0, reverse=True, shift=446.0)
+    assert "CQ CQ DE F4TEST 599 73 K" in out, repr(out)
+
+
+def test_rtty_shift_validation():
+    dec = make_decoder("RTTY50", 8000, 808.0, lambda _: None, mark_high=False, shift=446.0)
+    assert dec.shift == 446.0
+    with pytest.raises(ValueError):
+        make_decoder("RTTY50", 8000, 808.0, lambda _: None, shift=0)
 
 
 def test_rtty_polarity():

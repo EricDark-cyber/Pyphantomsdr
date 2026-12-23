@@ -57,6 +57,7 @@ class SdrWorker(QThread):
         self.digi = None
         self.digi_kind = None
         self.digi_center = 1500.0
+        self.digi_shift = 170.0
         self._digi_tick = 0
         self.dec_names = set()
         self._decoders = {}
@@ -139,9 +140,9 @@ class SdrWorker(QThread):
             self.tetraReady.emit(line)
 
     # ------------------------------------------------------- decodeurs numeriques (audio)
-    def set_digi(self, kind, center=None) -> None:
+    def set_digi(self, kind, center=None, shift=None) -> None:
         """Decodeur 'digi' (radiolab.dsp.hfdigi.make_decoder) sur l'audio demodule.
-        kind=None desactive. `center` = frequence audio du signal (1500 Hz pour WSPR...)."""
+        kind=None desactive. `center` = frequence audio du signal (1500 Hz pour WSPR...), `shift` = ecart RTTY."""
         from radiolab.dsp.hfdigi import make_decoder
         with self._cfg_lock:
             if not kind:
@@ -150,13 +151,16 @@ class SdrWorker(QThread):
                 return
             if center is not None:
                 self.digi_center = float(center)
+            if shift is not None:
+                self.digi_shift = float(shift)
             self.digi_kind = str(kind)
-            self.digi = make_decoder(self.digi_kind, float(self.out_rate), self.digi_center, self._on_digi_line)
+            self.digi = make_decoder(self.digi_kind, float(self.out_rate), self.digi_center, self._on_digi_line,
+                                     shift=self.digi_shift)
             self._digi_tick = 0
 
     def set_digi_center(self, center: float) -> None:
         if self.digi_kind:
-            self.set_digi(self.digi_kind, float(center))
+            self.set_digi(self.digi_kind, float(center), shift=self.digi_shift)
 
     def _on_digi_line(self, line: str) -> None:
         line = str(line).strip()
