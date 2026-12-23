@@ -428,7 +428,8 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JT65", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+JS8_SUBMODES = {"JS8": "Normal", "JS8FAST": "Fast", "JS8TURBO": "Turbo", "JS8SLOW": "Slow", "JS8ULTRA": "Ultra"}
 
 
 # Ébauches : modes prévus mais PAS ENCORE DÉCODÉS.  Les anciens modules correspondants ne lisaient aucune
@@ -542,9 +543,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
     if kind in ("FT8", "FT4"):
         from .ft8 import FT8Decoder, FT4Decoder
         return FT4Decoder(fs, emit, center) if kind == "FT4" else FT8Decoder(fs, emit, center=center)
-    if kind == "JS8":
+    if kind in JS8_SUBMODES:
         from .js8 import JS8Decoder
-        return JS8Decoder(fs, emit, center=center)
+        return JS8Decoder(fs, emit, center=center, submode=JS8_SUBMODES[kind])
     if kind == "PACKET300":                       # packet HF : deux tonalités à 200 Hz d'écart, autour de `center`
         try:
             from cpp_dsp.python_wrapper import AFSKDecoder

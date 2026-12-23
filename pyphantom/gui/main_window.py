@@ -51,7 +51,9 @@ DIGI_ITEMS = [
     ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
     ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
-    ("JS8Call Normal (signaux faibles)", "JS8"), ("JT65 (signaux faibles)", "JT65"),
+    ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
+    ("JS8Call Turbo", "JS8TURBO"), ("JS8Call Slow", "JS8SLOW"), ("JS8Call Ultra", "JS8ULTRA"),
+    ("JT65 (signaux faibles)", "JT65"),
     # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
     ("M17 (ébauche : ne décode pas encore)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
     ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
@@ -64,7 +66,7 @@ DIGI_MODE_HINT = {
     "APRS1200": "NFM", "DMR": "NFM", "DSTAR": "NFM", "C4FM": "NFM", "AIS": "NFM", "SSTV": "NFM",
     "ACARS": "AM", "HFDL": "USB", "CW": "CW",
 }
-DIGI_CENTER_DEFAULT = {"WSPR": 1500, "JS8": 1500}
+DIGI_CENTER_DEFAULT = {"WSPR": 1500, "JS8": 1500, "JS8FAST": 1500, "JS8TURBO": 1500, "JS8SLOW": 1500, "JS8ULTRA": 1500}
 
 
 class _ScanRx:

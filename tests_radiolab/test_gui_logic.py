@@ -1106,7 +1106,7 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
     for kind in ("OLIVIA", "CONTESTIA", "M17", "DSTAR", "C4FM", "DMR", "FLEX", "SUBGHZ", "GOLAY"):
         assert kind in DRAFTS and "ébauche" in labels[kind], kind
-    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JT65", "WSPR", "ALS162"):
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162"):
         assert "ébauche" not in labels[kind], kind
     assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
 

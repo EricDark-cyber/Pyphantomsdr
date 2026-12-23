@@ -1,7 +1,8 @@
 import numpy as np
+import pytest
 
 from radiolab.dsp.hfdigi import DRAFTS, make_decoder
-from radiolab.dsp.js8 import JS8Decoder, encode_tones, synth
+from radiolab.dsp.js8 import JS8_COSTAS, JS8_COSTAS_ALT, JS8Decoder, _params, encode_tones, synth
 from radiolab.dsp.js8_codec import (
     crc12,
     decode_codeword,
@@ -34,6 +35,22 @@ def test_js8_ldpc_random_codewords_and_bp_recovery():
         ok, decoded = ldpc.decode(llr[None, :], iters=30)
         assert ok[0]
         np.testing.assert_array_equal(decoded[0], codeword)
+
+
+@pytest.mark.parametrize("submode,nsps,downsps,slot,start,patterns", (
+    ("Normal", 1920, 32, 15.0, 0.5, [JS8_COSTAS] * 3),
+    ("Fast", 1200, 20, 10.0, 0.2, JS8_COSTAS_ALT),
+    ("Turbo", 600, 12, 6.0, 0.1, JS8_COSTAS_ALT),
+    ("Slow", 3840, 32, 30.0, 0.5, JS8_COSTAS_ALT),
+    ("Ultra", 384, 12, 4.0, 0.1, JS8_COSTAS_ALT),
+))
+def test_js8_official_mode_parameters(submode, nsps, downsps, slot, start, patterns):
+    params = _params(submode)
+    assert params["nsps"] == nsps
+    assert params["downsps"] == downsps
+    assert params["slot"] == slot
+    assert params["start"] == start
+    assert [params["sync"][position] for position in (0, 36, 72)] == patterns
 
 
 def test_official_js8_frame_and_crc():
@@ -107,16 +124,17 @@ def test_js8_data_frame_payload_offsets_and_heartbeat():
     assert decode_frame("2Y-wUW3FOjFp", 3) == "KN4ZXG: @HB HEARTBEAT FM16"
 
 
-def _audio_scene(fs=12000):
-    signal = synth(encode_tones("SN5-lUuJkby0", 1), fs=fs, f0=1500.0)
-    audio = np.zeros(int(18 * fs), dtype=np.float32)
-    start = int(0.5 * fs)
+def _audio_scene(fs=12000, submode="Normal"):
+    params = _params(submode)
+    signal = synth(encode_tones("SN5-lUuJkby0", 1, submode=submode), fs=fs, f0=1500.0, submode=submode)
+    audio = np.zeros(int((params["window"] + 1.0) * fs), dtype=np.float32)
+    start = int(params["start"] * fs)
     audio[start:start + len(signal)] += signal.astype(np.float32)
     return audio
 
 
-def _decode(audio, fs=12000):
-    decoder = JS8Decoder(fs, emit=None, center=1500.0)
+def _decode(audio, fs=12000, submode="Normal"):
+    decoder = JS8Decoder(fs, emit=None, center=1500.0, submode=submode)
     for offset in range(0, len(audio), 4096):
         decoder.process(audio[offset:offset + 4096])
         decoder.try_decode()
@@ -132,6 +150,23 @@ def test_js8_audio_round_trip_and_factory():
     assert isinstance(factory_decoder, JS8Decoder)
 
 
+@pytest.mark.parametrize("submode", ("Fast", "Turbo", "Slow", "Ultra"))
+def test_js8_additional_modes_audio_round_trip(submode):
+    params = _params(submode)
+    decoder = _decode(_audio_scene(submode=submode), submode=submode)
+    assert decoder.sps == params["downsps"]
+    assert decoder.tsym == params["nsps"] / 12000.0
+    assert any(text.strip() == "KN4CRD: K0OG" for text, _, _, _ in decoder.decodes)
+
+
+@pytest.mark.parametrize("kind,submode", (("JS8FAST", "Fast"), ("JS8TURBO", "Turbo"),
+                                          ("JS8SLOW", "Slow"), ("JS8ULTRA", "Ultra")))
+def test_js8_additional_mode_factory(kind, submode):
+    decoder = make_decoder(kind, 12000, 1500.0, None)
+    assert isinstance(decoder, JS8Decoder)
+    assert decoder.submode == submode
+
+
 def test_js8_shared_seen_set_prevents_duplicate_passes():
     decoder = JS8Decoder(12000, emit=None, center=1500.0)
     audio = _audio_scene()[:decoder.n_win]
@@ -141,9 +176,10 @@ def test_js8_shared_seen_set_prevents_duplicate_passes():
     assert decoder._one_pass(audio, seen) == []
 
 
-def test_js8_rejects_silence_noise_and_carrier():
+@pytest.mark.parametrize("submode", ("Normal", "Fast", "Turbo", "Slow", "Ultra"))
+def test_js8_rejects_silence_noise_and_carrier(submode):
     fs = 12000
-    n = int(20 * fs)
+    n = int((_params(submode)["window"] + 1.0) * fs)
     rng = np.random.default_rng(4)
     signals = (
         np.zeros(n, dtype=np.float32),
@@ -151,4 +187,4 @@ def test_js8_rejects_silence_noise_and_carrier():
         (0.3 * np.sin(2 * np.pi * 1500 * np.arange(n) / fs)).astype(np.float32),
     )
     for signal in signals:
-        assert not _decode(signal).messages
+        assert not _decode(signal, submode=submode).messages

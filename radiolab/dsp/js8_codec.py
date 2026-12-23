@@ -1,4 +1,4 @@
-"""Codec des trames JS8Call Normal et de leur couche Varicode."""
+"""Codec des trames JS8Call et de leur couche Varicode."""
 import numpy as np
 
 from .js8_ldpc import encode_codeword
