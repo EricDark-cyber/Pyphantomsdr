@@ -31,7 +31,7 @@ def psk_signal(text, baud, f_audio):
     return 0.02 * amp * np.exp(2j * np.pi * (OFF + f_audio) * t)
 
 
-def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0):
+def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0, fs=FS, offset=OFF):
     bits = [1] * 30
     figs = False
     for ch in text:
@@ -44,10 +44,10 @@ def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0):
         if ch == " ": figs = False
         bits += [0] + [(code >> i) & 1 for i in range(5)] + [1, 1]            # départ, 5 bits, arrêt (2 bits)
     bits += [1] * 20
-    n = int(len(bits) * FS / baud)
-    b = np.array(bits)[np.minimum((np.arange(n) * baud / FS).astype(np.int64), len(bits) - 1)]
+    n = int(len(bits) * fs / baud)
+    b = np.array(bits)[np.minimum((np.arange(n) * baud / fs).astype(np.int64), len(bits) - 1)]
     dev = (shift / 2) * (2 * b - 1) * (1 if mark_high else -1)
-    phase = 2 * np.pi * np.cumsum(OFF + f_audio + dev) / FS
+    phase = 2 * np.pi * np.cumsum(offset + f_audio + dev) / fs
     return 0.02 * np.exp(1j * phase)
 
 
@@ -101,6 +101,20 @@ def test_rtty_custom_shift():
     sig = rtty_signal(text, 50.0, 808.0, mark_high=False, shift=446.0)
     out = decode(add_noise(sig, 20), "USB", "RTTY50", center=808.0, reverse=True, shift=446.0)
     assert "CQ CQ DE F4TEST 599 73 K" in out, repr(out)
+
+
+def test_rtty_large_shift_at_low_internal_rate():
+    from radiolab.dsp.filters import StreamFIR, lowpass_taps, taps_for_transition
+    text = "RYRYRY CQ CQ DE F4TEST 599 73 K"
+    audio = rtty_signal(text, 50.0, 808.0, mark_high=False, shift=446.0, fs=48000.0, offset=0.0).real
+    taps = lowpass_taps(5400.0, 48000.0, taps_for_transition(48000.0, 1000.0))
+    audio = StreamFIR(taps).process(audio)[::4]
+    out = []
+    dec = make_decoder("RTTY50", 12000.0, 808.0, out.append, mark_high=False, shift=446.0)
+    for i in range(0, len(audio), 300):
+        dec.process(audio[i:i + 300])
+    assert "CQ CQ DE F4TEST 599 73 K" in "".join(out)
+    assert dec.bb.fs_out >= 1000.0
 
 
 def test_rtty_shift_validation():
