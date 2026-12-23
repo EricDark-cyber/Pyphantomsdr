@@ -190,9 +190,36 @@ class RTTYDecoder:
         self._frame_period = 7.5 * self.bit
         self._frame_bad = 0
         self._frame_wait = 0
+        self._frame_edge_offset = 0.0
         self._frame_lock_frames = 16
         self._frame_threshold = 0.45
         self._frame_lock_ratio = 0.70
+
+    def _start_edge(self, base):
+        if base < 0 or len(self._frame_buf) < 2:
+            return None
+        center = int(round(base))
+        radius = max(1, int(round(0.45 * self.bit)))
+        lo = max(0, center - radius)
+        hi = min(len(self._frame_buf) - 1, center + radius)
+        if hi - lo < 1:
+            return None
+        crossings = np.flatnonzero(
+            (self._frame_buf[lo:hi] > 0) & (self._frame_buf[lo + 1:hi + 1] <= 0)
+        ) + lo + 1
+        if not len(crossings):
+            return None
+        edge = int(crossings[np.argmin(np.abs(crossings - base))])
+        return edge if abs(edge - base) <= 0.45 * self.bit else None
+
+    def _track_frame_phase(self):
+        target = self._frame_next + self._frame_edge_offset
+        edge = self._start_edge(target)
+        if edge is None:
+            return
+        error = edge - target
+        if abs(error) > 0.1 * self.bit:
+            self._frame_next += 0.1 * error
 
     def _frame_info(self, base):
         if base < 0:
@@ -237,6 +264,8 @@ class RTTYDecoder:
             self._frame_wait = max(1, int(7.5 * self.bit))
             return False
         self._frame_next = best[2]
+        edge = self._start_edge(self._frame_next)
+        self._frame_edge_offset = edge - self._frame_next if edge is not None else 0.0
         self._frame_period = best[3]
         self._frame_locked = True
         self._frame_bad = 0
@@ -246,6 +275,7 @@ class RTTYDecoder:
         if not self._frame_locked and not self._find_frame_phase():
             return
         while self._frame_next + 6.5 * self.bit < len(self._frame_buf):
+            self._track_frame_phase()
             info = self._frame_info(self._frame_next)
             if info is None:
                 break

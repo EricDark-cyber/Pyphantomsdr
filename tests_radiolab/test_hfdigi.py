@@ -117,6 +117,19 @@ def test_rtty_large_shift_at_low_internal_rate():
     assert dec.bb.fs_out >= 1000.0
 
 
+def test_rtty_tracks_clock_drift_over_repeated_messages():
+    message = "RYRY CQ CQ DE F4TEST 599 73 K"
+    fs = 12000.0
+    audio = rtty_signal((message + " ") * 6, 50.0 * 1.0003, 808.0,
+                        mark_high=False, shift=446.0, fs=fs, offset=0.0).real
+    out = []
+    dec = make_decoder("RTTY50", fs, 808.0, out.append, mark_high=False, shift=446.0)
+    for i in range(0, len(audio), 2048):
+        dec.process(audio[i:i + 2048].astype(np.float32))
+    decoded = "".join(out)
+    assert decoded.count(message) == 6, repr(decoded)
+
+
 def test_rtty_shift_validation():
     dec = make_decoder("RTTY50", 8000, 808.0, lambda _: None, mark_high=False, shift=446.0)
     assert dec.shift == 446.0
