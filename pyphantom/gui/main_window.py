@@ -52,7 +52,7 @@ DIGI_ITEMS = [
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
     ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
     # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
-    ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("JT65 (ébauche : ne décode pas encore)", "JT65"),
+    ("JS8Call (ébauche : ne décode pas encore)", "JS8"), ("JT65 (signaux faibles)", "JT65"),
     ("M17 (ébauche : ne décode pas encore)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
     ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
     ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"), ("Contestia (ébauche : ne décode pas encore)", "CONTESTIA"),

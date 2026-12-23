@@ -1176,7 +1176,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("JS8Call (ébauche : ne décode pas encore)", "JS8"),
                            ("Olivia (ébauche : ne décode pas encore)", "OLIVIA"),
                            ("Contestia (ébauche : ne décode pas encore)", "CONTESTIA"),
-                           ("JT65 (ébauche : ne décode pas encore)", "JT65"),
+                           ("JT65 (signaux faibles)", "JT65"),
                            ("M17 (ébauche : ne décode pas encore)", "M17"),
                            ("D-STAR (ébauche : ne décode pas encore)", "DSTAR"),
                            ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
