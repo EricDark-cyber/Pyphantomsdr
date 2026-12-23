@@ -56,6 +56,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | wireless M-Bus | `wmbus.py` | `wmbus.cpp`, `wmbus_decoder.cpp` | ✓ Complete T1/C1 A/B demodulator, header filter, CRC and threaded worker ported; Python fallback available |
 | FAX / SSTV / Hell | `pictures.py` | `pictures.cpp` | ✓ Complete FAX, SSTV and Hell decoders, including VIS, line resynchronization and tape rendering; Python fallback available |
 | FineMemory | `cascade.py` | `cascade.cpp` | ✓ FFT, fine/MIP memory, render and threaded worker ported |
+| Spectrum FFT | `spectrum.py` | `spectrum.cpp` | ✓ Radix-2 FFT, zero-padding and averaged dB spectrum for large transforms; Python fallback for small transforms and other formats |
 | FT8 / FT4 | `ft8.py`, `ft8_crc.py` | `ft8.cpp`, `ft8_decoder.cpp` | ✓ Complete FFT demodulation, candidate search, bit metrics, LDPC and CQ a-priori decoding; Python message formatter and fallback |
 
 ## Building
@@ -76,7 +77,7 @@ cmake .. -DCMAKE_BUILD_TYPE=Release -Dpybind11_DIR=$(python -m pybind11 --cmaked
 make -j$(nproc)
 ```
 
-This produces seven Python extension modules in `build/`:
+This produces the Python extension modules in `build/`:
 - `sdr_dsp_poly.so` (or `.pyd`)
 - `sdr_dsp_ldpc.so`
 - `sdr_dsp_tetra.so`
@@ -84,6 +85,7 @@ This produces seven Python extension modules in `build/`:
 - `sdr_dsp_ais.so`
 - `sdr_dsp_packet.so`
 - `sdr_dsp_acars.so`
+- `sdr_dsp_spectrum.so` (or `.pyd`)
 
 ### Using the accelerator
 

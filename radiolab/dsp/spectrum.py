@@ -11,6 +11,14 @@ signaux faibles voisins, ou des raies plus larges mais un fond bien propre.
 """
 import numpy as np
 
+try:
+    import sdr_dsp_spectrum as _cpp_spectrum
+except ImportError:
+    _cpp_spectrum = None
+
+_CPP_SPECTRUM_MIN_SIZE = 4096
+_CPP_ZOOM_FFT_MIN_SIZE = 65536
+
 # nom -> (description courte, fonction donnant la fenêtre de n points)
 def _cosine_sum(coeffs):
     def make(n):
@@ -48,7 +56,7 @@ def get_window(name, n):
     return _cache[key]
 
 
-def power_spectrum_db(iq, nfft=4096, max_avg=8, window=DEFAULT_WINDOW):
+def _python_power_spectrum_db(iq, nfft=4096, max_avg=8, window=DEFAULT_WINDOW):
     """Spectre moyen en dB (0 dB = sinusoïde pleine échelle), fréquences croissantes.
 
     On moyenne jusqu'à `max_avg` FFT prises à la fin du signal : la moyenne lisse
@@ -61,6 +69,38 @@ def power_spectrum_db(iq, nfft=4096, max_avg=8, window=DEFAULT_WINDOW):
     spec = np.fft.fft(frames, axis=1)
     p = np.mean(spec.real ** 2 + spec.imag ** 2, axis=0)
     return (10 * np.log10(np.fft.fftshift(p) + 1e-20)).astype(np.float32)
+
+
+def power_spectrum_db(iq, nfft=4096, max_avg=8, window=DEFAULT_WINDOW):
+    """Spectre moyen en dB, avec accélération C++ lorsque le format est compatible."""
+    if (
+        _cpp_spectrum is not None
+        and len(iq) >= nfft
+        and isinstance(iq, np.ndarray)
+        and iq.dtype == np.complex64
+        and nfft >= _CPP_SPECTRUM_MIN_SIZE
+        and not (nfft & (nfft - 1))
+    ):
+        count = max(min(len(iq) // nfft, max_avg), 1)
+        return _cpp_spectrum.power_spectrum_db(
+            np.ascontiguousarray(iq), get_window(window, nfft), nfft, count)
+    return _python_power_spectrum_db(iq, nfft, max_avg, window)
+
+
+def _fft_power_shifted(samples, window, nfft):
+    if (
+        _cpp_spectrum is not None
+        and isinstance(samples, np.ndarray)
+        and samples.dtype == np.complex64
+        and isinstance(window, np.ndarray)
+        and window.dtype == np.float32
+        and nfft >= _CPP_ZOOM_FFT_MIN_SIZE
+        and not (nfft & (nfft - 1))
+    ):
+        return _cpp_spectrum.fft_power(
+            np.ascontiguousarray(samples), np.ascontiguousarray(window), nfft)
+    spec = np.fft.fft(samples * window, nfft)
+    return np.fft.fftshift(spec.real ** 2 + spec.imag ** 2)
 
 
 def auto_nfft(fs, span_hz, npoints, available, lo=4096, hi=1 << 20):
@@ -229,22 +269,18 @@ def zoom_fft(iq, fs, center_hz, f_lo, f_hi, npoints=1536, window=DEFAULT_WINDOW,
     hop = max(n // 2, 1)
     count = min((len(y) - n) // hop + 1, 8)                   # moyenne de plusieurs analyses qui se chevauchent
     if sharp and n >= SHARP_MIN_S * fs_d:
-        spec = np.fft.fft(y[len(y) - n:] * win, nfft)
-        p = spec.real ** 2 + spec.imag ** 2
+        p = _fft_power_shifted(y[len(y) - n:], win, nfft)
         mid_at = len(y) - n // 2                              # toutes les analyses sont centrées sur cet instant
         for ratio in SHARP_RATIOS:
             m = max(n // ratio, 32)
             a = mid_at - m // 2
-            spec = np.fft.fft(y[a:a + m] * get_window(window, m), nfft)
-            np.minimum(p, spec.real ** 2 + spec.imag ** 2, out=p)
-        p = np.fft.fftshift(p)
+            np.minimum(p, _fft_power_shifted(y[a:a + m], get_window(window, m), nfft), out=p)
     else:
         p = np.zeros(nfft)
         for i in range(count):
             seg = y[len(y) - n - i * hop:len(y) - i * hop]
-            spec = np.fft.fft(seg * win, nfft)
-            p += spec.real ** 2 + spec.imag ** 2
-        p = np.fft.fftshift(p / count)
+            p += _fft_power_shifted(seg, win, nfft)
+        p /= count
     f_rel = (np.arange(nfft) - nfft // 2) * (fs_d / nfft)
     keep = np.flatnonzero((f_rel >= -span / 2) & (f_rel <= span / 2))
     f_rel, p = f_rel[keep], p[keep]
