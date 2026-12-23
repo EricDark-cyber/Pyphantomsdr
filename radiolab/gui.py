@@ -249,24 +249,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.splitter.addWidget(center)
 
         # ---- barre du haut : panneau, marche/arrêt, fichier, volume, fréquence, pas
-        self.btn_side = QtWidgets.QPushButton("☰")
-        self.btn_side.setObjectName("startButton")
+        self.btn_side = QtWidgets.QPushButton("☰ Réglages")
+        self.btn_side.setObjectName("sideButton")
         self.btn_side.setToolTip("Afficher ou masquer le panneau des réglages")
+        self.btn_side.setAccessibleName("Afficher ou masquer les réglages")
         self.btn_side.setCheckable(True)
         self.btn_side.setChecked(bool(cfg.get("side_visible", True)))
         self.btn_side.toggled.connect(self.on_side)
         self.side.setVisible(self.btn_side.isChecked())
         self.btn_start = QtWidgets.QPushButton("▶ Airspy")
+        self.btn_start.setObjectName("startButton")
         self.btn_start.setToolTip("Démarrer ou arrêter l'Airspy")
         self.btn_start.clicked.connect(self.toggle_airspy)
-        self.mute = QtWidgets.QPushButton("🔊")
+        self.mute = QtWidgets.QPushButton("🔊 Son")
         self.mute.setToolTip("Couper ou rétablir le son")
+        self.mute.setAccessibleName("Couper ou rétablir le son")
         self.mute.setCheckable(True)
         self.mute.toggled.connect(self.on_mute)
         self.vol_box = QtWidgets.QHBoxLayout()
         self.freq_digits = FreqDigits(self.on_digit)
+        self.freq_digits.setToolTip("Fréquence : cliquer sur un chiffre ou utiliser la molette pour l'ajuster")
         self.btn_file = QtWidgets.QPushButton("Ouvrir un fichier I/Q…")
+        self.btn_file.setToolTip("Ouvrir et lire un enregistrement I/Q (WAV ou CF32)")
         self.btn_file.clicked.connect(self.open_file)
+        self.btn_help = QtWidgets.QPushButton("Aide")
+        self.btn_help.setToolTip("Afficher les raccourcis clavier (F1)")
+        self.btn_help.clicked.connect(lambda *_: self.show_shortcuts())
         self.freq = FreqSpin()
         self.freq.setRange(0, 1_800_000_000)
         self.freq.setGroupSeparatorShown(True)
@@ -278,6 +286,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.freq.valueChanged.connect(self.on_freq)
         self.freq.valueChanged.connect(self.freq_digits.set_value)
         self.step = QtWidgets.QComboBox()
+        self.step.setToolTip("Pas d'accord utilisé par la fréquence, la molette et les flèches du clavier")
         for hz in STEP_VALUES:
             self.step.addItem(step_label(hz), hz)
         self.step.setMaxVisibleItems(len(STEP_VALUES))
@@ -285,7 +294,7 @@ class MainWindow(QtWidgets.QMainWindow):
         wanted = cfg.get("step_hz", 1000)
         self.step.setCurrentIndex(min(range(len(STEP_VALUES)), key=lambda i: abs(STEP_VALUES[i] - wanted)))
         self.on_step(self.step.currentIndex())
-        for w in (self.btn_side, self.btn_start, self.btn_file, self.mute):
+        for w in (self.btn_side, self.btn_start, self.btn_file, self.btn_help, self.mute):
             top.addWidget(w)
         top.addLayout(self.vol_box)
         for w in (self.freq_digits, self.freq, QtWidgets.QLabel("Pas"), self.step):
@@ -1328,6 +1337,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.install_shortcuts()
         side_layout.addStretch(1)
         self.status = self.statusBar()
+        self.receive_state = QtWidgets.QLabel("")
+        self.receive_state.setObjectName("receiveState")
+        self.receive_state.setToolTip("Source et mode de réception courants")
+        self.status.addPermanentWidget(self.receive_state)
+        self._update_receive_state()
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.on_timer)
         self.timer.start(50)
@@ -1356,12 +1370,26 @@ class MainWindow(QtWidgets.QMainWindow):
     def ready(self):
         return self.radio.source is not None and self.radio.rx is not None
 
+    def _update_receive_state(self):
+        if not hasattr(self, "receive_state"):
+            return
+        if not self.ready():
+            state = "Arrêté"
+        elif self.is_file():
+            state = "Fichier I/Q"
+        elif self.radio.running:
+            state = "Airspy"
+        else:
+            state = "Source prête"
+        self.receive_state.setText("%s | %s" % (state, self.current_mode()))
+
     # ------------------------------------------------------- source / marche
     def toggle_airspy(self):
         r = self.radio
         if r.running and r.source.kind == "airspy":
             r.stop()
             self.btn_start.setText("▶ Airspy")
+            self._update_receive_state()
             return
         try:
             if r.source is None or r.source.kind != "airspy":
@@ -1391,6 +1419,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.after_source(vfo)
             r.start()
             self.btn_start.setText("■ Arrêter")
+            self._update_receive_state()
         except Exception as e:
             self.fail("Airspy", e)
 
@@ -1416,6 +1445,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.after_source(src.center_hz)
             self.radio.start()
             self.btn_start.setText("▶ Airspy")
+            self._update_receive_state()
             self.status.showMessage("Lecture en boucle : %s" % os.path.basename(path))
             self.play_pause.setChecked(False)
         except Exception as e:
@@ -1446,6 +1476,7 @@ class MainWindow(QtWidgets.QMainWindow):
         r.tune(vfo_hz)
         self._set_freq_display(r.vfo_hz)
         self.frame_view(full=True)
+        self._update_receive_state()
 
     def frame_view(self, full=False, shift=0.0):
         """Cadre le spectre : toute la bande reçue, ou le même zoom décalé avec la fréquence centrale."""
@@ -1510,7 +1541,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.side.setVisible(bool(on))
 
     def on_mute(self, on):
-        self.mute.setText("🔇" if on else "🔊")
+        self.mute.setText("🔇 Muet" if on else "🔊 Son")
         self.on_audio()
 
     # ------------------------------------------------- clavier et souris
@@ -1742,6 +1773,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.show_filter()
             self.on_noise()
             self.on_decoders()
+        self._update_receive_state()
 
     def show_filter(self):
         """Recopie dans l'interface le filtre en vigueur (largeur et bords)."""
@@ -2517,6 +2549,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------ affichage
     def on_timer(self):
         r = self.radio
+        self._update_receive_state()
         if not self.ready():
             return
         lo, hi = r.passband()

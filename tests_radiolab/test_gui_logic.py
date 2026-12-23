@@ -629,6 +629,7 @@ def test_new_layout(window, tmp_path):
     make_iq_file(p, seconds=2.0)
     FileDialog.path = str(p); win.open_file()
     r = win.radio
+    assert win.receive_state.text_.startswith("Fichier I/Q |")
     win.snap_box.setChecked(False)
     start = win.freq.value()
     win.freq_digits.labels[-4].on_delta(1000)               # chiffre des kilohertz : +1 kHz
@@ -646,6 +647,23 @@ def test_new_layout(window, tmp_path):
     heads["Radio"].setChecked(False); assert win.cfg["panels"]["Radio"] is False
     win.btn_side.setChecked(False); assert win.cfg["side_visible"] is False
     import json; json.dumps(win.cfg["panels"])                # l'état des sections s'enregistre dans la configuration
+
+
+def test_reception_controls_are_explicit(window):
+    win = window
+    assert "Réglages" in win.btn_side.text_
+    assert win.btn_help.text_ == "Aide"
+    assert win.mute.text_ == "🔊 Son"
+    assert win.receive_state.text_ == "Arrêté | LSB"
+    win.mute.setChecked(True)
+    assert "Muet" in win.mute.text_
+    win.mute.setChecked(False)
+    win.on_mode("USB")
+    assert win.receive_state.text_ == "Arrêté | USB"
+    MessageBox.messages.clear()
+    win.btn_help.clicked.emit(False)
+    assert MessageBox.messages[-1][0] == "Raccourcis clavier"
+    MessageBox.messages.clear()
 
 
 def test_s_units():

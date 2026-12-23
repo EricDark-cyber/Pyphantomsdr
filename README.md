@@ -112,6 +112,7 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 
 ## Utilisation
 
+- **Barre de réception** : « Réglages » affiche ou masque le panneau latéral, « Aide » rappelle les raccourcis clavier (F1), et la barre d'état indique en permanence la source et le mode actifs.
 - **▶ Airspy** : démarre le récepteur (ctypes sur `airspy.dll`). **Ouvrir un fichier I/Q…** : rejoue un
   enregistrement WAV I/Q ou **.cf32 de SDR#** (le débit est demandé à l'ouverture d'un .cf32).
 - **Clic sur le spectre/cascade** : accorde. **Molette** : pas ; **Ctrl+molette** : zoom. Le plan de
