@@ -37,11 +37,13 @@ MORSE = {".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
 
 
 class Baseband:
-    """Ramène la fréquence audio `center` à 0 Hz et réduit le débit à ~500 Hz."""
+    """Ramène la fréquence audio `center` à 0 Hz et réduit le débit en gardant une résolution suffisante."""
 
-    def __init__(self, fs, center, cutoff, transition):
+    def __init__(self, fs, center, cutoff, transition, min_fs_out=None):
         self.fs = fs
         self.D = max(int(round(fs / 500.0)), 1)
+        if min_fs_out is not None:
+            self.D = min(self.D, max(1, int(fs / float(min_fs_out))))
         self.fs_out = fs / self.D
         self.center = float(center)
         self.phi = 0.0
@@ -169,9 +171,10 @@ class RTTYDecoder:
         self.shift = float(shift)
         if not np.isfinite(self.shift) or self.shift <= 0:
             raise ValueError("RTTY shift must be a positive finite frequency")
-        self.bb = Baseband(fs, center, self.shift / 2 + 1.2 * baud, 150.0)
+        self.bb = Baseband(fs, center, self.shift / 2 + 1.2 * baud, 150.0,
+                           min_fs_out=max(500.0, 2.0 * self.shift, 20.0 * baud))
         fs_d = self.bb.fs_out
-        self.bit = fs_d / baud                                             # échantillons par bit (~11)
+        self.bit = fs_d / baud                                             # échantillons par bit
         k = int(round(self.bit))
         tone = np.exp(2j * np.pi * (self.shift / 2) / fs_d * np.arange(k)) / k
         sign = 1 if mark_high else -1
