@@ -306,12 +306,14 @@ class MainWindow(QtWidgets.QMainWindow):
         grid = QtWidgets.QGridLayout(self.mode_grid)
         grid.setContentsMargins(0, 0, 0, 4)
         grid.setSpacing(4)
-        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA", "VDL2", "LORA", "ADSB978")):
-            b = QtWidgets.QPushButton(mode)
+        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA", "VDL2", "LORA", "LORA_MESH", "ADSB978")):
+            b = QtWidgets.QPushButton("LORA MeshCore" if mode == "LORA_MESH" else mode)
             b.setObjectName("modeButton")
             b.setCheckable(True)
             if mode in DRAFTS:                                # VDL2 et ADSB978 : rien n'est encore décodé
                 b.setToolTip("%s : ébauche, ce mode n'est pas encore décodé (pas de son, rien ne s'affichera)." % DRAFTS[mode])
+            if mode == "LORA_MESH":
+                b.setToolTip("MeshCore LilyGo : 869,618 MHz, BW 62,5 kHz, SF8, CR8, préambule 32")
             b.clicked.connect(lambda _=False, m=mode: self.on_mode(m))
             group.addButton(b)
             self.mode_buttons[mode] = b

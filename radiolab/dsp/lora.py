@@ -13,6 +13,16 @@ import numpy as np
 
 _SHUFFLE = (5, 0, 1, 2, 4, 3, 6, 7)
 _MASK = {1: 0x3E, 2: 0x3F, 3: 0x7F, 4: 0xFF}
+
+
+def _coding_rate_index(cr):
+    if cr in (5, 6, 7, 8):
+        return cr - 4
+    if cr in (1, 2, 3, 4):
+        return cr
+    raise ValueError("LoRa coding rate must be 4/5 to 4/8")
+
+
 _PRNG56 = bytes.fromhex(
     "ffff2dff78ff302e002e123c14280a3036001e122e143c0a2836301e122e063c0c283a3024121806300c003a0024001800301200140018003000121206141e183c3028123006121e143c1828223014120a1436181e223c14280a3036001e003c0028123006000c00280022121406180c222814221814221806220c143a1836221e063c0c283a2236141e183c302800220014121814300a0024000a1236140c0a3a24360a0c363a0c243a0a36360c0c3a2824220a14360a0c36280c222814300a0036120c06281e302e002e123c063a1e362e0c2e3a3c363a1e362e0c3c3a3a36241e0a2e363c1e3a3c243a0a2436181e303c123a1424181830300012121406180c303a0036120c06280c303a1236060c1e282e303c122806221e062e1e3c3c2828222206061e0c3c282830221206140c0a2836300c123a14240a1836220c143a18243018122214140a18243018122214140a0a2424180a222414180a2224060a1e243c183a2236061e1e3c3c3a3a36360c1e283c223a06361e0c2e283c223a06361e1e2e2e3c2e3a2e363c1e3a2e242e182e223c063a0c242818222206060c0c3a2824220a06240c183a3024120a06240c18283030120006000c122806301e003c003a1224060a1e243c0a3a24240a0a36241e0a2e242e0a3c36281e222e142e0a3c242818223014000a122414181830220006121e142e182e222e062e1e000000002406"
 )
@@ -184,7 +194,8 @@ def encode_lora_packet(payload, fs=125000, bandwidth=125000, spreading_factor=7,
                        has_crc=False, preamble=8):
     """Modulate one explicit-header packet for loopback and known-answer tests."""
     payload = bytes(payload)
-    if not 7 <= spreading_factor <= 12 or cr not in (1, 2, 3, 4):
+    cr = _coding_rate_index(cr)
+    if not 7 <= spreading_factor <= 12:
         raise ValueError("invalid LoRa configuration")
     if not 1 <= len(payload) <= 255:
         raise ValueError("LoRa payload length must be between 1 and 255 bytes")
@@ -251,6 +262,30 @@ def _find_preamble(buffer, fs, sf, bandwidth):
     return best_start, best_score
 
 
+def _refine_symbol_start(buffer, start, duration, fs, sf, bandwidth):
+    center = float(start)
+    span = duration / 2.0
+    step = max(1, int(duration // 64))
+    best = None
+    size = 1 << sf
+    for _ in range(6):
+        candidates = []
+        low = max(0, int(center - span))
+        high = min(len(buffer) - int(duration), int(center + span))
+        for position in range(low, high + 1, step):
+            symbol = _resample_symbol(buffer, position, fs, sf, bandwidth)
+            bin_index, quality = _demodulate_symbol(symbol, sf, bandwidth)
+            distance = min(bin_index, size - bin_index)
+            candidates.append((quality - 0.01 * distance, quality, -distance, position))
+        if not candidates:
+            return None
+        best = max(candidates)
+        center = best[3]
+        span = step
+        step = max(1, step // 4)
+    return int(best[3]) if best is not None else None
+
+
 def _parse_header(raw):
     if len(raw) < 3:
         return None
@@ -284,15 +319,14 @@ def _decode_payload(words, sf, cr, total):
 
 class LoRaDecoder:
     def __init__(self, fs, bandwidth=125000, spreading_factor=7, cr=4, emit=None,
-                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False):
+                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False, meshcore=False):
         if sf is not None:
             spreading_factor = sf
         if bw is not None:
             bandwidth = bw
         if not 7 <= spreading_factor <= 12:
             raise ValueError("LoRa explicit headers require SF7 to SF12")
-        if cr not in (1, 2, 3, 4):
-            raise ValueError("LoRa coding rate must be 4/5 to 4/8")
+        cr = _coding_rate_index(cr)
         if implicit:
             raise ValueError("LoRa implicit headers are not supported")
         if fs < bandwidth:
@@ -302,7 +336,22 @@ class LoRaDecoder:
         self.sf = int(spreading_factor)
         self.cr = int(cr)
         self.emit = emit
-        self.preamble = int(preamble)
+        self.meshcore = bool(meshcore)
+        if isinstance(preamble, str):
+            if preamble != "auto":
+                raise ValueError("invalid LoRa preamble")
+            self.preamble = "auto"
+            self._preamble_choices = (8, 16, 32)
+        elif isinstance(preamble, (tuple, list)):
+            self._preamble_choices = tuple(int(value) for value in preamble)
+            if not self._preamble_choices or any(value < 0 for value in self._preamble_choices):
+                raise ValueError("invalid LoRa preamble")
+            self.preamble = self._preamble_choices[0]
+        else:
+            self.preamble = int(preamble)
+            if self.preamble < 0:
+                raise ValueError("invalid LoRa preamble")
+            self._preamble_choices = (self.preamble,)
         self.messages = []
         self.events = []
         self.buf = np.zeros(0, dtype=np.complex128)
@@ -317,7 +366,8 @@ class LoRaDecoder:
         self.draft = False
 
     def status(self):
-        return "LoRa PHY : SF%d, BW %d Hz, en-tête explicite" % (self.sf, self.bw)
+        suffix = ", MeshCore" if self.meshcore else ""
+        return "LoRa PHY : SF%d, BW %d Hz, en-tête explicite%s" % (self.sf, self.bw, suffix)
 
     def process(self, samples):
         if samples is None:
@@ -348,15 +398,37 @@ class LoRaDecoder:
         offsets = [0.0]
         for index in range(1, 65):
             offsets.extend((-index * duration / 64.0, index * duration / 64.0))
-        decoded = None
-        for offset in offsets:
-            candidate_start = start + offset
-            if candidate_start < 0:
-                continue
-            decoded = self._decode_from_start(candidate_start, preamble_score)
-            if decoded is not None:
-                start = candidate_start
-                break
+        def try_start(candidate_start):
+            for preamble in self._preamble_choices:
+                decoded = self._decode_from_start(candidate_start, preamble_score, preamble)
+                if decoded is not None:
+                    return decoded
+            return None
+
+        if len(self.buf) - start < (min(self._preamble_choices) + 2 + 8) * duration:
+            return []
+        decoded = try_start(start)
+        refined = None
+        if decoded is None:
+            refined = _refine_symbol_start(self.buf, start, duration, self.fs, self.sf, self.bw)
+            if refined is not None:
+                for candidate_start in (refined, refined - 1, refined + 1):
+                    if candidate_start < 0:
+                        continue
+                    decoded = try_start(candidate_start)
+                    if decoded is not None:
+                        start = candidate_start
+                        break
+        wide_margin = (min(self._preamble_choices) + 2 + 8 + 16) * duration
+        if decoded is None and (refined is None or (not self.meshcore and len(self.buf) - start >= wide_margin)):
+            for offset in offsets[1:]:
+                candidate_start = start + offset
+                if candidate_start < 0:
+                    continue
+                decoded = try_start(candidate_start)
+                if decoded is not None:
+                    start = candidate_start
+                    break
         if decoded is None:
             return []
         event, end_offset = decoded
@@ -376,11 +448,13 @@ class LoRaDecoder:
             self._seen_set = set(self._seen)
         return [event["message"]] if is_new else []
 
-    def _decode_from_start(self, start, preamble_score):
+    def _decode_from_start(self, start, preamble_score, preamble=None):
+        if preamble is None:
+            preamble = self._preamble_choices[0]
         size = 1 << self.sf
         duration = self.fs * size / self.bw
         available = int((len(self.buf) - start) / duration)
-        required = self.preamble + 2 + 8
+        required = preamble + 2 + 8
         if available < required:
             return None
         available = min(available, 4096)
@@ -393,14 +467,14 @@ class LoRaDecoder:
             bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
             bins.append(bin_index)
             qualities.append(quality)
-        if sum(value == 0 for value in bins[:self.preamble]) < math.ceil(self.preamble * 0.75):
+        if sum(value == 0 for value in bins[:preamble]) < math.ceil(preamble * 0.75):
             return None
         for index in range(2):
-            position = start + (self.preamble + index) * duration
+            position = start + (preamble + index) * duration
             symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
             if _downchirp_correlation(symbol, self.sf, self.bw) < 0.65:
                 return None
-        center = self.preamble + 2
+        center = preamble + 2
         candidates = []
         for header_index in range(max(0, center - 4), min(center + 4, len(bins) - 8) + 1):
             header_bins = bins[header_index:header_index + 8]
@@ -451,5 +525,11 @@ class LoRaDecoder:
         event = {"kind": "LORA", "sf": self.sf, "bw": self.bw, "cr": cr,
                  "payload": payload, "raw": body, "crc_ok": crc_ok, "header": header,
                  "quality": quality, "time": (self._buf_start + start) / self.fs,
-                 "message": message}
+                 "meshcore": None, "message": message}
+        if self.meshcore:
+            from .meshcore import format_packet, parse_packet
+            packet = parse_packet(payload)
+            event["meshcore"] = packet
+            if packet:
+                event["message"] += format_packet(packet)
         return event, end_symbol * duration

@@ -30,6 +30,7 @@ except ImportError:
 from .hfdigi import make_decoder, DraftDecoder, DRAFTS
 from .tetra import TetraDecoder
 from .tetra_control import TetraControlDecoder
+from .meshcore import MESH_CORE_RADIO_PRESET
 
 # mode : (filtre par défaut bas, haut en Hz ; largeur de transition du filtre)
 MODES = {
@@ -42,6 +43,7 @@ MODES = {
     "TETRA": (-12500.0, 12500.0, 0.0), # analyse d'un canal TETRA de 25 kHz (pas de son)
     "VDL2": (-12500.0, 12500.0, 0.0),  # ÉBAUCHE (rien n'est décodé) : VDL2 aviation (136,975 MHz), canal 25 kHz
     "LORA": (-62500.0, 62500.0, 0.0),  # LoRa CSS : canal complexe de 125 kHz
+    "LORA_MESH": (-31250.0, 31250.0, 0.0),  # preset MeshCore LilyGo : canal complexe de 62,5 kHz
     "ADSB978": (-500000.0, 500000.0, 0.0),  # ÉBAUCHE : ADS-B UAT 978 MHz, canal ~1 MHz
     "NFM": (-6000.0, 6000.0, 1500.0),
     "WFM": (-90000.0, 90000.0, 0.0),
@@ -49,7 +51,7 @@ MODES = {
 CW_PITCH = 700.0
 
 # modes "analyse I/Q seule" : le flux complexe apres DDC va au decodeur, pas de son
-IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "ADSB978")
+IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "LORA_MESH", "ADSB978")
 
 
 class AGC:
@@ -165,6 +167,13 @@ class Receiver:
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
         self.digi_shift = 170.0
+        self.lora_config = {
+            "LORA": {"bandwidth": 125000.0, "spreading_factor": 7, "cr": 4, "preamble": 8, "meshcore": False},
+            "LORA_MESH": {"bandwidth": float(MESH_CORE_RADIO_PRESET["bandwidth"]),
+                          "spreading_factor": MESH_CORE_RADIO_PRESET["spreading_factor"],
+                          "cr": MESH_CORE_RADIO_PRESET["cr"],
+                          "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True},
+        }
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
@@ -190,13 +199,28 @@ class Receiver:
                 raise ValueError("la FM large demande au moins 200 kHz de bande")
             if mode in IQ_ANALYSIS_MODES and self.fs_in < 54e3:
                 raise ValueError("l'analyse %s demande au moins 54 kHz de bande" % mode)
-            if mode == "LORA" and self.fs_in < 125e3:
-                raise ValueError("LoRa 125 kHz demande au moins 125 kHz d'échantillons complexes")
+            if mode in ("LORA", "LORA_MESH") and self.fs_in < self.lora_config[mode]["bandwidth"]:
+                raise ValueError("La bande LoRa demandée dépasse le débit des échantillons complexes")
             self.mode = mode
             if reset_filter:
                 self.lo, self.hi = MODES[mode][:2]
                 if mode == "CW":
                     self.lo, self.hi = self.cw_pitch - 250.0, self.cw_pitch + 250.0
+            self._build()
+
+    def set_lora_config(self, mode="LORA", bandwidth=None, spreading_factor=None, cr=None,
+                        preamble=None, meshcore=None):
+        """Modifie un preset LoRa ; le recalcul a lieu si ce preset est actif."""
+        if mode not in self.lora_config:
+            raise ValueError("preset LoRa inconnu : %s" % mode)
+        config = dict(self.lora_config[mode])
+        values = {"bandwidth": bandwidth, "spreading_factor": spreading_factor,
+                  "cr": cr, "preamble": preamble, "meshcore": meshcore}
+        config.update({key: value for key, value in values.items() if value is not None})
+        from .lora import LoRaDecoder
+        LoRaDecoder(max(float(self.fs_in), float(config["bandwidth"])), **config)
+        self.lora_config[mode] = config
+        if self.mode == mode:
             self._build()
 
     def set_offset(self, offset_hz):
@@ -352,10 +376,10 @@ class Receiver:
             if self.mode == "TETRA":
                 self.digi = TetraDecoder(self.fs1, self.digi_text.append)
                 self.digi.voice_pipeline = self.tetra_voice_pipeline
-            elif self.mode == "LORA":
+            elif self.mode in ("LORA", "LORA_MESH"):
                 from .lora import LoRaDecoder
-                self.digi = LoRaDecoder(self.fs1, bandwidth=125000, spreading_factor=7,
-                                        emit=self.digi_text.append)
+                config = dict(self.lora_config[self.mode])
+                self.digi = LoRaDecoder(self.fs1, emit=self.digi_text.append, **config)
             else:                                             # VDL2 et ADS-B 978 : ébauches
                 self.digi = DraftDecoder(self.mode, self.digi_text.append)
         elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
@@ -420,14 +444,17 @@ class Receiver:
     def _build(self):
         wide = self.mode == "WFM"
         tetra = self.mode in IQ_ANALYSIS_MODES      # tout mode d'analyse I/Q seule
-        target = 250e3 if wide else (300e3 if self.mode == "LORA" else (90e3 if tetra else 50e3))
+        lora = self.mode in ("LORA", "LORA_MESH")
+        lora_target = max(300e3, 2 * self.lora_config[self.mode]["bandwidth"]) if lora else 300e3
+        target = 250e3 if wide else (lora_target if lora else (90e3 if tetra else 50e3))
         self.M1 = max(int(self.fs_in // target), 1)
         self.fs1 = self.fs_in / self.M1
         if self.M1 >= 2:
             if wide:
                 ddc_cutoff = 100e3
-            elif self.mode == "LORA":
-                ddc_cutoff = min(75e3, 0.48 * self.fs1)
+            elif lora:
+                bandwidth = self.lora_config[self.mode]["bandwidth"]
+                ddc_cutoff = min(0.45 * self.fs1, max(0.6 * bandwidth, 0.3 * self.fs1))
             elif tetra:
                 ddc_cutoff = min(13e3, 0.3 * self.fs1)
             else:
@@ -486,7 +513,7 @@ class Receiver:
         m, fs1, fs2 = self.mode, self.fs1, self.fs2
         trans = MODES[m][2]
         self.deemph = None
-        if m == "TETRA":
+        if m in ("TETRA", "LORA_MESH"):
             self.chan = self.post = None
             return
         if m == "WFM":

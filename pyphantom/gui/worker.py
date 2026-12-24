@@ -13,6 +13,7 @@ from ..decoders import CTCSSDecoder, DCSDetector, Pocsag
 from ..decoders.audiofx import AudioFX
 from radiolab.dsp.filters import LinearResampler
 from radiolab.dsp.tetra_voice_pipeline import TetraVoicePipeline
+from radiolab.dsp.meshcore import MESH_CORE_RADIO_PRESET
 
 
 class SdrWorker(QThread):
@@ -58,6 +59,10 @@ class SdrWorker(QThread):
         self.digi_kind = None
         self.digi_center = 1500.0
         self.digi_shift = 170.0
+        self.lora_spreading_factor = 7
+        self.lora_cr = 4
+        self.lora_preamble = 8
+        self.lora_meshcore = False
         self._digi_tick = 0
         self.dec_names = set()
         self._decoders = {}
@@ -145,11 +150,18 @@ class SdrWorker(QThread):
         kind=None desactive. `center` = frequence audio du signal (1500 Hz pour WSPR...), `shift` = ecart RTTY."""
         from radiolab.dsp.hfdigi import make_decoder
         with self._cfg_lock:
-            if self.demod.mode == "LORA":
+            if self.demod.mode in ("LORA", "LORA_MESH"):
                 from radiolab.dsp.lora import LoRaDecoder
+                if self.demod.mode == "LORA_MESH":
+                    config = {"bandwidth": MESH_CORE_RADIO_PRESET["bandwidth"],
+                              "spreading_factor": MESH_CORE_RADIO_PRESET["spreading_factor"],
+                              "cr": MESH_CORE_RADIO_PRESET["cr"],
+                              "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True}
+                else:
+                    config = {"bandwidth": self.demod.bw, "spreading_factor": self.lora_spreading_factor,
+                              "cr": self.lora_cr, "preamble": self.lora_preamble, "meshcore": self.lora_meshcore}
                 self.digi_kind = "LORA"
-                self.digi = LoRaDecoder(self.demod.fs_demod, bandwidth=125000,
-                                        spreading_factor=7, emit=self._on_digi_line)
+                self.digi = LoRaDecoder(self.demod.fs_demod, emit=self._on_digi_line, **config)
                 self._digi_tick = 0
                 return
             if not kind:
@@ -171,6 +183,23 @@ class SdrWorker(QThread):
     def set_digi_center(self, center: float) -> None:
         if self.digi_kind:
             self.set_digi(self.digi_kind, float(center), shift=self.digi_shift)
+
+    def set_lora_config(self, bandwidth=None, spreading_factor=None, cr=None, preamble=None, meshcore=None):
+        with self._cfg_lock:
+            if self.demod.mode == "LORA_MESH":
+                raise ValueError("Le preset LORA_MESH est fixe ; utilise LORA pour une configuration personnalisée")
+            if bandwidth is not None:
+                self.demod.set_bw(float(bandwidth))
+            if spreading_factor is not None:
+                self.lora_spreading_factor = int(spreading_factor)
+            if cr is not None:
+                self.lora_cr = cr
+            if preamble is not None:
+                self.lora_preamble = preamble
+            if meshcore is not None:
+                self.lora_meshcore = bool(meshcore)
+        if self.demod.mode == "LORA":
+            self.set_digi("LORA", self.digi_center, self.digi_shift)
 
     def _on_digi_line(self, line: str) -> None:
         line = str(line).strip()
@@ -239,7 +268,7 @@ class SdrWorker(QThread):
     def set_mode(self, mode: str, bw: float | None = None) -> None:
         with self._cfg_lock:
             self.demod.set_mode(mode, bw)
-        if mode == "LORA":
+        if mode in ("LORA", "LORA_MESH"):
             self.set_digi("LORA", self.digi_center, self.digi_shift)
         elif self.digi_kind == "LORA":
             self.digi = None
@@ -321,7 +350,7 @@ class SdrWorker(QThread):
                         pass
                 if digi is not None:
                     try:
-                        if self.digi_kind == "LORA" and demod.mode == "LORA" and demod.analysis_iq is not None:
+                        if self.digi_kind == "LORA" and demod.mode in ("LORA", "LORA_MESH") and demod.analysis_iq is not None:
                             digi.process(demod.analysis_iq)
                         elif self.digi_kind == "M17" and demod.mode == "NFM" and demod.discriminator_hz is not None:
                             digi.process(demod.discriminator_hz)
