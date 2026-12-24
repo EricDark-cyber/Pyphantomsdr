@@ -12,6 +12,11 @@ from functools import lru_cache
 
 import numpy as np
 
+try:
+    import sdr_dsp_lora as _cpp_lora
+except ImportError:
+    _cpp_lora = None
+
 _SHUFFLE = (5, 0, 1, 2, 4, 3, 6, 7)
 _MASK = {1: 0x3E, 2: 0x3F, 3: 0x7F, 4: 0xFF}
 
@@ -251,7 +256,7 @@ def _preamble_score(buffer, start, count):
     return float(min(correlation1, correlation2))
 
 
-def _find_preamble(buffer, fs, sf, bandwidth):
+def _python_find_preamble(buffer, fs, sf, bandwidth):
     count = int(round(fs * (1 << sf) / bandwidth))
     if count < 16 or len(buffer) < 3 * count:
         return None
@@ -270,6 +275,15 @@ def _find_preamble(buffer, fs, sf, bandwidth):
         if score > best_score:
             best_score, best_start = score, start
     return best_start, best_score
+
+
+def _find_preamble(buffer, fs, sf, bandwidth):
+    if _cpp_lora is not None:
+        match = _cpp_lora.screen_preamble(
+            np.ascontiguousarray(buffer, dtype=np.complex64), float(fs), int(sf), float(bandwidth))
+        if match is None:
+            return None
+    return _python_find_preamble(buffer, fs, sf, bandwidth)
 
 
 def _refine_symbol_start(buffer, start, duration, fs, sf, bandwidth):
@@ -365,7 +379,7 @@ class LoRaDecoder:
             self._preamble_choices = (self.preamble,)
         self.messages = []
         self.events = []
-        self.buf = np.zeros(0, dtype=np.complex128)
+        self.buf = np.zeros(0, dtype=np.complex64)
         self._total = 0
         self._buf_start = 0
         self._buffer_samples = max(int(self.fs * buffer_seconds), int(self.fs * 0.2))
@@ -388,7 +402,7 @@ class LoRaDecoder:
         values = np.asarray(samples)
         if values.size == 0:
             return []
-        values = values.astype(np.complex128).ravel()
+        values = values.astype(np.complex64).ravel()
         self._total += len(values)
         self.buf = np.concatenate([self.buf, values])
         if len(self.buf) > self._buffer_samples:
