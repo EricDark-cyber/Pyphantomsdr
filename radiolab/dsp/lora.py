@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -141,6 +142,7 @@ def crc16_lora(data):
     return crc
 
 
+@lru_cache(maxsize=32)
 def _downchirp(size, bandwidth):
     time = np.arange(size, dtype=np.float64) / bandwidth
     phase = 2 * np.pi * (bandwidth / 2 * time - bandwidth ** 2 / (2 * size) * time ** 2)
@@ -150,7 +152,13 @@ def _downchirp(size, bandwidth):
 def _resample_symbol(buffer, start, fs, sf, bandwidth, axis=None):
     size = 1 << sf
     duration = fs * size / bandwidth
-    positions = start + np.arange(size) * duration / size
+    step = duration / size
+    if float(start).is_integer() and abs(step - round(step)) <= 1e-9 * max(1.0, step):
+        start = int(start)
+        step = int(round(step))
+        if start >= 0 and step >= 1 and start + size * step <= len(buffer):
+            return buffer[start:start + size * step:step]
+    positions = start + np.arange(size) * step
     if axis is None:
         axis = np.arange(len(buffer))
     real = np.interp(positions, axis, buffer.real)
@@ -268,12 +276,13 @@ def _refine_symbol_start(buffer, start, duration, fs, sf, bandwidth):
     step = max(1, int(duration // 64))
     best = None
     size = 1 << sf
+    axis = np.arange(len(buffer))
     for _ in range(6):
         candidates = []
         low = max(0, int(center - span))
         high = min(len(buffer) - int(duration), int(center + span))
         for position in range(low, high + 1, step):
-            symbol = _resample_symbol(buffer, position, fs, sf, bandwidth)
+            symbol = _resample_symbol(buffer, position, fs, sf, bandwidth, axis)
             bin_index, quality = _demodulate_symbol(symbol, sf, bandwidth)
             distance = min(bin_index, size - bin_index)
             candidates.append((quality - 0.01 * distance, quality, -distance, position))
@@ -461,19 +470,28 @@ class LoRaDecoder:
         axis = np.arange(len(self.buf))
         bins = []
         qualities = []
-        for index in range(available):
+        for index in range(preamble):
             position = start + index * duration
             symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
             bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
             bins.append(bin_index)
             qualities.append(quality)
-        if sum(value == 0 for value in bins[:preamble]) < math.ceil(preamble * 0.75):
+        if sum(value == 0 for value in bins) < math.ceil(preamble * 0.75):
             return None
         for index in range(2):
             position = start + (preamble + index) * duration
             symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
             if _downchirp_correlation(symbol, self.sf, self.bw) < 0.65:
                 return None
+            bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
+            bins.append(bin_index)
+            qualities.append(quality)
+        for index in range(preamble + 2, available):
+            position = start + index * duration
+            symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
+            bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
+            bins.append(bin_index)
+            qualities.append(quality)
         center = preamble + 2
         candidates = []
         for header_index in range(max(0, center - 4), min(center + 4, len(bins) - 8) + 1):
