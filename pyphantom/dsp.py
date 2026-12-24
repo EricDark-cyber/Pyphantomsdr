@@ -13,7 +13,7 @@ from .filters import (
     taps_for_transition,
 )
 
-MODES = ("AM", "NFM", "WFM", "USB", "LSB", "CW", "LORA")
+MODES = ("AM", "NFM", "WFM", "USB", "LSB", "CW", "LORA", "LORA_MESH")
 MODE_BW = {
     "AM": 10_000.0,
     "NFM": 12_000.0,
@@ -22,6 +22,7 @@ MODE_BW = {
     "LSB": 2_700.0,
     "CW": 600.0,
     "LORA": 125_000.0,
+    "LORA_MESH": 62_500.0,
 }
 BFO_CW = 700.0
 DEEMPHASIS_TAU = 50e-6
@@ -130,7 +131,7 @@ class Demodulator:
             pass1 = bw
         else:
             pass1 = bw / 2.0
-        if self.mode == "LORA" and m == 1:
+        if self.mode in ("LORA", "LORA_MESH") and m == 1:
             self._ddc = Mixer(self.fs_in)
         else:
             self._ddc = PolyDDC(self.fs_in, m, pass1)
@@ -182,7 +183,7 @@ class Demodulator:
         self.discriminator_rate = None
         self.analysis_iq = None
         self.analysis_rate = None
-        if m == "LORA":
+        if m in ("LORA", "LORA_MESH"):
             self.analysis_iq = x
             self.analysis_rate = fs
             return np.zeros(max(1, int(round(len(x) * self.out_rate / fs))), dtype=np.float32)
