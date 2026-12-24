@@ -57,6 +57,7 @@ Hybrid architecture: C++ for performance-critical DSP, Python for UI and glue lo
 | FAX / SSTV / Hell | `pictures.py` | `pictures.cpp` | ✓ Complete FAX, SSTV and Hell decoders, including VIS, line resynchronization and tape rendering; Python fallback available |
 | FineMemory | `cascade.py` | `cascade.cpp` | ✓ FFT, fine/MIP memory, render and threaded worker ported |
 | Spectrum FFT | `spectrum.py` | `spectrum.cpp` | ✓ Radix-2 FFT, zero-padding and averaged dB spectrum for large transforms; Python fallback for small transforms and other formats |
+| LoRa preamble | `lora.py` | `lora.cpp` | ✓ C++ coarse noise screen with exact Python validation and fallback |
 | FT8 / FT4 | `ft8.py`, `ft8_crc.py` | `ft8.cpp`, `ft8_decoder.cpp` | ✓ Complete FFT demodulation, candidate search, bit metrics, LDPC and CQ a-priori decoding; Python message formatter and fallback |
 
 ## Building
@@ -86,6 +87,7 @@ This produces the Python extension modules in `build/`:
 - `sdr_dsp_packet.so`
 - `sdr_dsp_acars.so`
 - `sdr_dsp_spectrum.so` (or `.pyd`)
+- `sdr_dsp_lora.so` (or `.pyd`)
 
 ### Using the accelerator
 

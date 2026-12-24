@@ -10,7 +10,7 @@ if not exist "cpp_dsp\build\CMakeCache.txt" (
 )
 cmake --build cpp_dsp\build --config Release -j 2
 if errorlevel 1 goto erreur
-for %%M in (sdr_dsp_poly sdr_dsp_cascade sdr_dsp_spectrum) do (
+for %%M in (sdr_dsp_poly sdr_dsp_cascade sdr_dsp_spectrum sdr_dsp_lora) do (
   if not exist "cpp_dsp\build\Release\%%M*.pyd" (
     if not exist "cpp_dsp\build\%%M*.pyd" (
       echo Module C++ manquant apres la compilation : %%M
