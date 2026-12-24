@@ -69,3 +69,30 @@ def test_pyphantom_exposes_complex_analysis_channel():
     decoder = lora.LoRaDecoder(demod.analysis_rate, spreading_factor=7)
     decoder.process(demod.analysis_iq)
     assert any(event["payload"] == b"pyphantom" for event in decoder.events)
+
+
+def test_invalid_candidate_stops_after_preamble(monkeypatch):
+    decoder = lora.LoRaDecoder(125000, spreading_factor=7)
+    decoder.buf = np.zeros(4096, dtype=np.complex64)
+    calls = []
+    original = lora._demodulate_symbol
+
+    def counted(symbol, sf, bandwidth):
+        calls.append(1)
+        return original(symbol, sf, bandwidth)
+
+    monkeypatch.setattr(lora, "_demodulate_symbol", counted)
+    assert decoder._decode_from_start(0, 1.0, 8) is None
+    assert len(calls) == 8
+
+
+def test_integer_resampling_matches_interpolation():
+    rng = np.random.default_rng(81)
+    buffer = (rng.standard_normal(8192) + 1j * rng.standard_normal(8192)).astype(np.complex64)
+    fs, sf, bandwidth, start = 312500, 8, 62500, 6
+    size = 1 << sf
+    duration = fs * size / bandwidth
+    positions = start + np.arange(size) * duration / size
+    axis = np.arange(len(buffer))
+    expected = np.interp(positions, axis, buffer.real) + 1j * np.interp(positions, axis, buffer.imag)
+    assert np.array_equal(lora._resample_symbol(buffer, start, fs, sf, bandwidth), expected)
