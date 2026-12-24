@@ -96,3 +96,40 @@ def test_integer_resampling_matches_interpolation():
     axis = np.arange(len(buffer))
     expected = np.interp(positions, axis, buffer.real) + 1j * np.interp(positions, axis, buffer.imag)
     assert np.array_equal(lora._resample_symbol(buffer, start, fs, sf, bandwidth), expected)
+
+
+def test_invalid_header_does_not_demodulate_the_whole_buffer(monkeypatch):
+    wave = lora.encode_lora_packet(b"x" * 100, spreading_factor=7, cr=4, preamble=8).copy()
+    size = 128
+    wave[10 * size:18 * size] = 0
+    decoder = lora.LoRaDecoder(125000, spreading_factor=7)
+    decoder.buf = wave
+    calls = []
+    original = lora._demodulate_symbol
+
+    def counted(symbol, sf, bandwidth):
+        calls.append(1)
+        return original(symbol, sf, bandwidth)
+
+    monkeypatch.setattr(lora, "_demodulate_symbol", counted)
+    assert decoder._decode_from_start(0, 1.0, 8) is None
+    assert len(calls) == 22
+    assert len(calls) < len(wave) // size
+
+
+def test_failed_preamble_waits_for_more_samples(monkeypatch):
+    decoder = lora.LoRaDecoder(125000, spreading_factor=7, meshcore=True)
+    duration = 128
+    decoder.buf = np.zeros(100 * duration, dtype=np.complex64)
+    monkeypatch.setattr(lora, "_find_preamble", lambda *args: (0, 1.0))
+    monkeypatch.setattr(lora, "_refine_symbol_start", lambda *args: 0)
+    calls = []
+    monkeypatch.setattr(decoder, "_decode_from_start", lambda *args: calls.append(1))
+    assert decoder._scan() == []
+    first = len(calls)
+    assert first > 0
+    assert decoder._scan() == []
+    assert len(calls) == first
+    decoder.buf = np.concatenate([decoder.buf, np.zeros(4 * duration, dtype=np.complex64)])
+    assert decoder._scan() == []
+    assert len(calls) > first
