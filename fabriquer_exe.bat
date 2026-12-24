@@ -8,7 +8,7 @@ if not exist "cpp_dsp\build\CMakeCache.txt" (
     echo Configurez d'abord cpp_dsp\build avec CMake en mode Release.
     goto erreur
 )
-cmake --build cpp_dsp\build --config Release -j 2
+cmake --build cpp_dsp\build --config Release --parallel 1
 if errorlevel 1 goto erreur
 for %%M in (sdr_dsp_poly sdr_dsp_cascade sdr_dsp_spectrum) do (
   if not exist "cpp_dsp\build\Release\%%M*.pyd" (
