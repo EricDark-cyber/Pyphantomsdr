@@ -70,7 +70,7 @@ def test_slow_decoder_is_stopped(monkeypatch):
 
 def test_draft_modes_do_not_trip_the_guard():
     rx = Receiver(2_500_000.0)
-    for mode in ("VDL2", "LORA", "ADSB978"):
+    for mode in ("VDL2", "ADSB978"):
         rx.set_mode(mode)
         for i in range(4):
             out = rx.process(block(i, 65536))

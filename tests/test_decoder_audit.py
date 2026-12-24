@@ -24,11 +24,11 @@ from radiolab.dsp.receiver import IQ_ANALYSIS_MODES, MODES, Receiver
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DSP = os.path.join(REPO, "radiolab", "dsp")
-IQ_DRAFTS = ("VDL2", "LORA", "ADSB978")                       # ébauches proposées comme modes de réception
+IQ_DRAFTS = ("VDL2", "ADSB978")                              # ébauches proposées comme modes de réception
 MENU_DRAFTS = sorted(set(DRAFTS) - set(IQ_DRAFTS))            # ébauches proposées dans le menu des décodeurs
 REAL_KINDS = [k for k in KINDS if k not in DRAFTS]
 # Anciens modules d'ébauche gardés dans le dépôt comme points de départ, mais branchés nulle part
-DRAFT_MODULES = ("dmr", "c4fm", "m17", "dstar", "golay",
+DRAFT_MODULES = ("dmr", "c4fm", "dstar", "golay",
                  "psk31", "rtty", "hell", "fax")
 NOISE_CHARS_ALLOWED = {}                                      # aucune tolérance : PSK31/63 ont maintenant un squelch
 

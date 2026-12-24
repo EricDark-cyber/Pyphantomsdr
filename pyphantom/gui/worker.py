@@ -145,6 +145,13 @@ class SdrWorker(QThread):
         kind=None desactive. `center` = frequence audio du signal (1500 Hz pour WSPR...), `shift` = ecart RTTY."""
         from radiolab.dsp.hfdigi import make_decoder
         with self._cfg_lock:
+            if self.demod.mode == "LORA":
+                from radiolab.dsp.lora import LoRaDecoder
+                self.digi_kind = "LORA"
+                self.digi = LoRaDecoder(self.demod.fs_demod, bandwidth=125000,
+                                        spreading_factor=7, emit=self._on_digi_line)
+                self._digi_tick = 0
+                return
             if not kind:
                 self.digi = None
                 self.digi_kind = None
@@ -154,8 +161,11 @@ class SdrWorker(QThread):
             if shift is not None:
                 self.digi_shift = float(shift)
             self.digi_kind = str(kind)
-            self.digi = make_decoder(self.digi_kind, float(self.out_rate), self.digi_center, self._on_digi_line,
+            decoder_fs = self.demod.fs_demod if self.digi_kind == "M17" else float(self.out_rate)
+            self.digi = make_decoder(self.digi_kind, decoder_fs, self.digi_center, self._on_digi_line,
                                      shift=self.digi_shift)
+            if self.digi_kind == "M17" and self.digi is not None:
+                self.digi.input_scale = 800.0
             self._digi_tick = 0
 
     def set_digi_center(self, center: float) -> None:
@@ -229,6 +239,13 @@ class SdrWorker(QThread):
     def set_mode(self, mode: str, bw: float | None = None) -> None:
         with self._cfg_lock:
             self.demod.set_mode(mode, bw)
+        if mode == "LORA":
+            self.set_digi("LORA", self.digi_center, self.digi_shift)
+        elif self.digi_kind == "LORA":
+            self.digi = None
+            self.digi_kind = None
+        elif self.digi_kind == "M17":
+            self.set_digi(self.digi_kind, self.digi_center, self.digi_shift)
 
     def run(self) -> None:
         while not self._stop:
@@ -304,7 +321,12 @@ class SdrWorker(QThread):
                         pass
                 if digi is not None:
                     try:
-                        digi.process(audio)
+                        if self.digi_kind == "LORA" and demod.mode == "LORA" and demod.analysis_iq is not None:
+                            digi.process(demod.analysis_iq)
+                        elif self.digi_kind == "M17" and demod.mode == "NFM" and demod.discriminator_hz is not None:
+                            digi.process(demod.discriminator_hz)
+                        else:
+                            digi.process(audio)
                     except Exception:
                         pass
                 self._dec_tick += 1

@@ -41,7 +41,7 @@ MODES = {
     "RAW": (-5000.0, 5000.0, 500.0),   # I/Q brut : I sur la voie gauche, Q sur la voie droite
     "TETRA": (-12500.0, 12500.0, 0.0), # analyse d'un canal TETRA de 25 kHz (pas de son)
     "VDL2": (-12500.0, 12500.0, 0.0),  # ÉBAUCHE (rien n'est décodé) : VDL2 aviation (136,975 MHz), canal 25 kHz
-    "LORA": (-62500.0, 62500.0, 0.0),  # ÉBAUCHE : LoRa 868/433 MHz, canal 125 kHz
+    "LORA": (-62500.0, 62500.0, 0.0),  # LoRa CSS : canal complexe de 125 kHz
     "ADSB978": (-500000.0, 500000.0, 0.0),  # ÉBAUCHE : ADS-B UAT 978 MHz, canal ~1 MHz
     "NFM": (-6000.0, 6000.0, 1500.0),
     "WFM": (-90000.0, 90000.0, 0.0),
@@ -190,6 +190,8 @@ class Receiver:
                 raise ValueError("la FM large demande au moins 200 kHz de bande")
             if mode in IQ_ANALYSIS_MODES and self.fs_in < 54e3:
                 raise ValueError("l'analyse %s demande au moins 54 kHz de bande" % mode)
+            if mode == "LORA" and self.fs_in < 125e3:
+                raise ValueError("LoRa 125 kHz demande au moins 125 kHz d'échantillons complexes")
             self.mode = mode
             if reset_filter:
                 self.lo, self.hi = MODES[mode][:2]
@@ -339,7 +341,7 @@ class Receiver:
         if ext is not None and ext.kind == self.digi_kind and self.mode not in IQ_ANALYSIS_MODES:
             self.digi = ext              # banc de canaux (AIS, ACARS) : il travaille sur le flux I/Q, quel que soit le mode
             return
-        wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS") else ("USB", "LSB", "CW")
+        wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS", "M17") else ("USB", "LSB", "CW")
         if self.digi_kind == "ACARS":                         # ACARS : en modulation d'amplitude
             wanted = ("AM",)
         if self.digi_kind == "HFDL":                          # HFDL : en bande latérale supérieure seulement
@@ -350,16 +352,22 @@ class Receiver:
             if self.mode == "TETRA":
                 self.digi = TetraDecoder(self.fs1, self.digi_text.append)
                 self.digi.voice_pipeline = self.tetra_voice_pipeline
-            else:                                             # VDL2, LoRa, ADS-B 978 : ébauches, rien n'est décodé
+            elif self.mode == "LORA":
+                from .lora import LoRaDecoder
+                self.digi = LoRaDecoder(self.fs1, bandwidth=125000, spreading_factor=7,
+                                        emit=self.digi_text.append)
+            else:                                             # VDL2 et ADS-B 978 : ébauches
                 self.digi = DraftDecoder(self.mode, self.digi_text.append)
         elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
             self.digi = DraftDecoder(self.digi_kind, self.digi_text.append)
         elif self.digi_kind and self.mode in wanted:
             # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse
             mark_high = (self.mode != "LSB") != self.digi_reverse
-            fs = self.fs1 if self.digi_kind == "AIS" else self.fs2     # AIS : avant réduction de débit
+            fs = self.fs1 if self.digi_kind in ("AIS", "M17") else self.fs2
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),
                                      self.digi_text.append, mark_high, shift=self.digi_shift)
+            if self.digi is not None and self.digi_kind == "M17":
+                self.digi.input_scale = 800.0
             if self.digi is not None and self.digi_kind == "CW":
                 self.digi.set_speed(self.cw_wpm)
                 self.digi.set_threshold_db(self.cw_threshold_db)
@@ -412,11 +420,19 @@ class Receiver:
     def _build(self):
         wide = self.mode == "WFM"
         tetra = self.mode in IQ_ANALYSIS_MODES      # tout mode d'analyse I/Q seule
-        target = 250e3 if wide else (90e3 if tetra else 50e3)
+        target = 250e3 if wide else (300e3 if self.mode == "LORA" else (90e3 if tetra else 50e3))
         self.M1 = max(int(self.fs_in // target), 1)
         self.fs1 = self.fs_in / self.M1
         if self.M1 >= 2:
-            self.ddc = PolyDDC(self.fs_in, self.M1, 100e3 if wide else (min(13e3, 0.3 * self.fs1) if tetra else min(8e3, 0.3 * self.fs1)))
+            if wide:
+                ddc_cutoff = 100e3
+            elif self.mode == "LORA":
+                ddc_cutoff = min(75e3, 0.48 * self.fs1)
+            elif tetra:
+                ddc_cutoff = min(13e3, 0.3 * self.fs1)
+            else:
+                ddc_cutoff = min(8e3, 0.3 * self.fs1)
+            self.ddc = PolyDDC(self.fs_in, self.M1, ddc_cutoff)
         else:
             self.ddc = Mixer(self.fs_in)
         raw = self.raw_output and self.mode == "NFM"
@@ -561,11 +577,15 @@ class Receiver:
                     z = self.chan.process(z)
                 self._measure(z)
                 zz = np.concatenate([self.prev, z])
-                self.prev = z[-1:]
+                if len(z):
+                    self.prev = z[-1:]
                 dev = 75e3 if m == "WFM" else 5e3
-                a = np.angle(zz[1:] * np.conj(zz[:-1])).astype(np.float32) * (self.fs1 / (2 * np.pi * dev))
+                discriminator = np.angle(zz[1:] * np.conj(zz[:-1])).astype(np.float32) * (self.fs1 / (2 * np.pi))
+                a = discriminator / dev
                 if m == "WFM":
                     return self._wfm_audio(a)
+                if self.digi is not None and self.digi_kind == "M17":
+                    self._feed_digi(discriminator, self.fs1)
                 if self.digi is not None and self.digi_kind == "AIS":       # trop rapide pour le débit audio
                     self._feed_digi(a, self.fs1)
                 a = self.post.process(a)
@@ -575,7 +595,7 @@ class Receiver:
                 self.dcs_label = self.dcs.label()
                 if self.pocsag_enabled:
                     self.pocsag.process(a)
-                if self.digi is not None and self.digi_kind != "AIS":       # APRS / packet 1200 bauds
+                if self.digi is not None and self.digi_kind not in ("AIS", "M17"):       # APRS / packet 1200 bauds
                     self._feed_digi(a, self.fs2)
                 if self.raw_output:
                     return self.resampler.process(np.clip(a * self.volume, -1.0, 1.0).astype(np.float32))

@@ -310,7 +310,7 @@ class MainWindow(QtWidgets.QMainWindow):
             b = QtWidgets.QPushButton(mode)
             b.setObjectName("modeButton")
             b.setCheckable(True)
-            if mode in DRAFTS:                                # VDL2, LORA, ADSB978 : rien n'est encore décodé
+            if mode in DRAFTS:                                # VDL2 et ADSB978 : rien n'est encore décodé
                 b.setToolTip("%s : ébauche, ce mode n'est pas encore décodé (pas de son, rien ne s'affichera)." % DRAFTS[mode])
             b.clicked.connect(lambda _=False, m=mode: self.on_mode(m))
             group.addButton(b)
@@ -1192,7 +1192,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            # Ébauches : ces modes ne sont pas encore décodés (voir radiolab/dsp/hfdigi.py, DRAFTS).
                            # Ils restent visibles pour mémoire, mais n'affichent rien d'inventé.
                            ("JT65 (signaux faibles)", "JT65"),
-                           ("M17 (ébauche : ne décode pas encore)", "M17"),
+                           ("M17 4-FSK (paquets et LSF, en NFM)", "M17"),
                            ("D-STAR (ébauche : ne décode pas encore)", "DSTAR"),
                            ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
                            ("DMR (ébauche : ne décode pas encore)", "DMR"),
@@ -1998,6 +1998,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_digi_kind_changed(self, *_):
         kind = self.digi_kind.currentData()
+        if kind == "M17" and self.current_mode() != "NFM":
+            self.on_mode("NFM")
         if kind in ("FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "WSPR", "OLIVIA", "CONTESTIA"):
             if self.digi_center.value() < 1200:
                 self.digi_center.setValue(1500)        # milieu de la bande FT8/FT4/JS8/WSPR

@@ -428,7 +428,7 @@ class CWDecoder:
             self.spaced = True
 
 
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
 JS8_SUBMODES = {"JS8": "Normal", "JS8FAST": "Fast", "JS8TURBO": "Turbo", "JS8SLOW": "Slow", "JS8ULTRA": "Ultra"}
 
 
@@ -436,9 +436,8 @@ JS8_SUBMODES = {"JS8": "Normal", "JS8FAST": "Fast", "JS8TURBO": "Turbo", "JS8SLO
 # trame (ils signalaient une « détection » dès qu'il y avait du niveau, même sur du bruit).  Tant qu'un vrai
 # décodeur, vérifié sur un signal de référence, n'existe pas, le menu les montre comme ébauches et rien
 # d'inventé n'est affiché.  Clé : le nom dans le menu ; valeur : le nom affiché.
-DRAFTS = {"M17": "M17",
-          "DSTAR": "D-STAR", "C4FM": "C4FM (Yaesu)", "DMR": "DMR", "GOLAY": "Golay (24,12)", "FLEX": "FLEX",
-          "SUBGHZ": "Sub-GHz OOK", "VDL2": "VDL2", "LORA": "LoRa", "ADSB978": "ADS-B 978 MHz (UAT)"}
+DRAFTS = {"DSTAR": "D-STAR", "C4FM": "C4FM (Yaesu)", "DMR": "DMR", "GOLAY": "Golay (24,12)", "FLEX": "FLEX",
+          "SUBGHZ": "Sub-GHz OOK", "VDL2": "VDL2", "ADSB978": "ADS-B 978 MHz (UAT)"}
 
 
 class DraftDecoder:
@@ -537,6 +536,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
         except ImportError:
             from .wspr import WSPRDecoder
         return WSPRDecoder(fs, emit)              # le décodeur WSPR émet directement via le callback
+    if kind == "M17":
+        from .m17 import M17Decoder
+        return M17Decoder(fs, center=center, emit=emit)
     if kind in ("OLIVIA", "CONTESTIA"):
         from .olivia import ContestiaDecoder, OliviaDecoder
         cls = ContestiaDecoder if kind == "CONTESTIA" else OliviaDecoder
