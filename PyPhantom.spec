@@ -18,10 +18,11 @@ for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll",
     if os.path.exists(dll):
         binaries.append((dll, "."))
 
-cpp_modules = glob.glob(os.path.join("cpp_dsp", "build", "Release", "*.pyd"))
-if not cpp_modules:
-    cpp_modules = glob.glob(os.path.join("cpp_dsp", "build", "*.pyd"))
-for pyd in cpp_modules:
+cpp_modules = {}
+for folder in (os.path.join("cpp_dsp", "build", "Release"), os.path.join("cpp_dsp", "build")):
+    for pyd in glob.glob(os.path.join(folder, "*.pyd")):
+        cpp_modules.setdefault(os.path.basename(pyd), pyd)
+for pyd in cpp_modules.values():
     binaries.append((pyd, "."))
 
 a = Analysis(

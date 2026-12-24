@@ -4,11 +4,19 @@ rem A lancer une fois, sur un PC ou PyPhantom fonctionne deja (Python et les bib
 cd /d "%~dp0"
 python -m pip install --upgrade pyinstaller
 if errorlevel 1 goto erreur
-if not exist "cpp_dsp\build\Release\*.pyd" (
-    if not exist "cpp_dsp\build\*.pyd" (
-        echo Aucun module C++ compile. Compilez cpp_dsp d'abord.
-        goto erreur
+if not exist "cpp_dsp\build\CMakeCache.txt" (
+    echo Configurez d'abord cpp_dsp\build avec CMake en mode Release.
+    goto erreur
+)
+cmake --build cpp_dsp\build --config Release -j 2
+if errorlevel 1 goto erreur
+for %%M in (sdr_dsp_poly sdr_dsp_cascade sdr_dsp_spectrum) do (
+  if not exist "cpp_dsp\build\Release\%%M*.pyd" (
+    if not exist "cpp_dsp\build\%%M*.pyd" (
+      echo Module C++ manquant apres la compilation : %%M
+      goto erreur
     )
+  )
 )
 python -m PyInstaller --noconfirm --clean PyPhantom.spec
 if errorlevel 1 goto erreur
