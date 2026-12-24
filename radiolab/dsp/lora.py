@@ -369,6 +369,7 @@ class LoRaDecoder:
         self._buffer_samples = max(int(self.fs * buffer_seconds), int(self.fs * 0.2))
         self._seen = collections.deque(maxlen=128)
         self._seen_set = set()
+        self._retry_after = {}
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
         self.q = 0.0
@@ -404,6 +405,10 @@ class LoRaDecoder:
             return []
         start, preamble_score = found
         duration = self.fs * (1 << self.sf) / self.bw
+        absolute_start = self._buf_start + start
+        buffer_end = self._buf_start + len(self.buf)
+        if buffer_end < self._retry_after.get(absolute_start, -1):
+            return []
         offsets = [0.0]
         for index in range(1, 65):
             offsets.extend((-index * duration / 64.0, index * duration / 64.0))
@@ -415,6 +420,9 @@ class LoRaDecoder:
             return None
 
         if len(self.buf) - start < (min(self._preamble_choices) + 2 + 8) * duration:
+            self._retry_after[absolute_start] = self._buf_start + start + (min(self._preamble_choices) + 2 + 8) * duration
+            if len(self._retry_after) > 128:
+                self._retry_after.pop(next(iter(self._retry_after)))
             return []
         decoded = try_start(start)
         refined = None
@@ -439,7 +447,11 @@ class LoRaDecoder:
                     start = candidate_start
                     break
         if decoded is None:
+            self._retry_after[absolute_start] = buffer_end + 4 * duration
+            if len(self._retry_after) > 128:
+                self._retry_after.pop(next(iter(self._retry_after)))
             return []
+        self._retry_after.pop(absolute_start, None)
         event, end_offset = decoded
         absolute_start = self._buf_start + start
         key = (absolute_start, event["payload"])
@@ -486,15 +498,21 @@ class LoRaDecoder:
             bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
             bins.append(bin_index)
             qualities.append(quality)
-        for index in range(preamble + 2, available):
-            position = start + index * duration
-            symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
-            bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
-            bins.append(bin_index)
-            qualities.append(quality)
+
+        def demodulate(index):
+            while len(bins) <= index:
+                position = start + len(bins) * duration
+                symbol = _resample_symbol(self.buf, position, self.fs, self.sf, self.bw, axis)
+                bin_index, quality = _demodulate_symbol(symbol, self.sf, self.bw)
+                bins.append(bin_index)
+                qualities.append(quality)
+
         center = preamble + 2
+        header_stop = min(available, center + 12)
+        for index in range(preamble + 2, header_stop):
+            demodulate(index)
         candidates = []
-        for header_index in range(max(0, center - 4), min(center + 4, len(bins) - 8) + 1):
+        for header_index in range(max(0, center - 4), min(center + 4, header_stop - 8) + 1):
             header_bins = bins[header_index:header_index + 8]
             reduced = [int(math.floor(value / 4.0 + 0.5)) % (1 << (self.sf - 2)) for value in header_bins]
             words = [value ^ (value >> 1) for value in reduced]
@@ -512,8 +530,10 @@ class LoRaDecoder:
             blocks = (2 * total + self.sf - 1) // self.sf
             payload_symbols = blocks * (4 + header["cr"])
             payload_start = header_index + 8
-            if payload_start + payload_symbols > len(bins):
+            if payload_start + payload_symbols > available:
                 continue
+            for index in range(len(bins), payload_start + payload_symbols):
+                demodulate(index)
             payload_words = [value ^ (value >> 1) for value in bins[payload_start:payload_start + payload_symbols]]
             payload_result = _decode_payload(payload_words, self.sf, header["cr"], total)
             if payload_result is None:

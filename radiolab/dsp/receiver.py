@@ -15,7 +15,7 @@ from .dsp_optimized import OptimizedDSP
 import collections
 import threading
 import time
-from .filters import (StreamFIR, PolyDDC, Mixer, LinearResampler, lowpass_taps,
+from .filters import (StreamFIR, Mixer, LinearResampler, lowpass_taps,
                       bandpass_taps, taps_for_transition, exp_taps)
 from .tetra_voice_pipeline import TetraVoicePipeline
 
@@ -24,9 +24,10 @@ from .noise import NoiseBlanker, AutoNotch, SpectralNR
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 try:
-    from cpp_dsp.python_wrapper import AudioFX, Contour, APF, DeepNotch
+    from cpp_dsp.python_wrapper import AudioFX, Contour, APF, DeepNotch, PolyDDC
 except ImportError:
     from .audiofx import AudioFX, Contour, APF, DeepNotch
+    from .filters import PolyDDC
 from .hfdigi import make_decoder, DraftDecoder, DRAFTS
 from .tetra import TetraDecoder
 from .tetra_control import TetraControlDecoder

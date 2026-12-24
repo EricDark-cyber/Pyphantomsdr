@@ -6,12 +6,15 @@ import numpy as np
 from .filters import (
     LinearResampler,
     Mixer,
-    PolyDDC,
     StreamFIR,
     exp_taps,
     lowpass_taps,
     taps_for_transition,
 )
+try:
+    from cpp_dsp.python_wrapper import PolyDDC
+except ImportError:
+    from .filters import PolyDDC
 
 MODES = ("AM", "NFM", "WFM", "USB", "LSB", "CW", "LORA", "LORA_MESH")
 MODE_BW = {

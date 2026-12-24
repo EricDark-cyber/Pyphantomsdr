@@ -11,7 +11,10 @@ import time
 import threading
 import numpy as np
 from .dsp.receiver import Receiver, MODES
-from .dsp.filters import PolyDDC
+try:
+    from cpp_dsp.python_wrapper import PolyDDC
+except ImportError:
+    from .dsp.filters import PolyDDC
 from .dsp.spectrum import (power_spectrum_db, zoom_spectrum, auto_nfft, zoom_fft, zoom_plan, zoom_raw_samples, ZOOM_T_SHARP,
                            DEFAULT_WINDOW)
 from .audio import Cf32Writer, NullAudio, WavWriter, recording_name, as_stereo
