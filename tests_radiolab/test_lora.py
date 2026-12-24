@@ -133,3 +133,19 @@ def test_failed_preamble_waits_for_more_samples(monkeypatch):
     decoder.buf = np.concatenate([decoder.buf, np.zeros(4 * duration, dtype=np.complex64)])
     assert decoder._scan() == []
     assert len(calls) > first
+
+
+def test_preamble_scan_is_reused_until_a_symbol_arrives(monkeypatch):
+    decoder = lora.LoRaDecoder(125000, spreading_factor=7, meshcore=True)
+    decoder.buf = np.zeros(100 * 128, dtype=np.complex64)
+    scans = []
+    monkeypatch.setattr(lora, "_find_preamble", lambda *args: scans.append(1) or (0, 1.0))
+    monkeypatch.setattr(lora, "_refine_symbol_start", lambda *args: 0)
+    monkeypatch.setattr(decoder, "_decode_from_start", lambda *args: None)
+    decoder._scan()
+    assert len(scans) == 1
+    decoder._scan()
+    assert len(scans) == 1
+    decoder.buf = np.concatenate([decoder.buf, np.zeros(128, dtype=np.complex64)])
+    decoder._scan()
+    assert len(scans) == 2

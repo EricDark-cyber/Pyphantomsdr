@@ -94,10 +94,12 @@ def _hamming8(value):
     return p0 | (bit(0) << 1) | (bit(1) << 2) | (bit(2) << 3) | (p2 << 4) | (bit(3) << 5) | (p3 << 6) | (p4 << 7)
 
 
+@lru_cache(maxsize=64)
 def _codeword(value, cr):
     return _hamming8(value) & _MASK[cr]
 
 
+@lru_cache(maxsize=1024)
 def _decode_codeword(value, cr):
     mask = _MASK[cr]
     distances = [((value ^ _codeword(candidate, cr)) & mask).bit_count()
@@ -370,6 +372,7 @@ class LoRaDecoder:
         self._seen = collections.deque(maxlen=128)
         self._seen_set = set()
         self._retry_after = {}
+        self._preamble_cache = None
         self.history = collections.deque(maxlen=1500)
         self.thr_db = None
         self.q = 0.0
@@ -400,13 +403,30 @@ class LoRaDecoder:
         return result
 
     def _scan(self):
-        found = _find_preamble(self.buf, self.fs, self.sf, self.bw)
-        if found is None:
-            return []
-        start, preamble_score = found
         duration = self.fs * (1 << self.sf) / self.bw
-        absolute_start = self._buf_start + start
         buffer_end = self._buf_start + len(self.buf)
+        found = None
+        cache = self._preamble_cache
+        if cache is not None:
+            scanned_end, absolute_start, score = cache
+            if buffer_end - scanned_end < duration and (
+                    absolute_start is None or self._buf_start <= absolute_start < buffer_end):
+                if absolute_start is None:
+                    return []
+                found = (absolute_start - self._buf_start, score)
+            else:
+                self._preamble_cache = None
+        if self._preamble_cache is None:
+            found = _find_preamble(self.buf, self.fs, self.sf, self.bw)
+            self._preamble_cache = (
+                buffer_end,
+                self._buf_start + found[0] if found is not None else None,
+                found[1] if found is not None else None,
+            )
+            if found is None:
+                return []
+        start, preamble_score = found
+        absolute_start = self._buf_start + start
         if buffer_end < self._retry_after.get(absolute_start, -1):
             return []
         offsets = [0.0]
@@ -452,6 +472,7 @@ class LoRaDecoder:
                 self._retry_after.pop(next(iter(self._retry_after)))
             return []
         self._retry_after.pop(absolute_start, None)
+        self._preamble_cache = None
         event, end_offset = decoded
         absolute_start = self._buf_start + start
         key = (absolute_start, event["payload"])
