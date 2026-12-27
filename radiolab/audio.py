@@ -26,7 +26,8 @@ class AudioOutput:
         self.queue = collections.deque()
         self.count = 0
         self.lock = threading.Lock()
-        self.underruns = 0
+        self.underruns = 0                            # trous : le son a manqué ALORS QU'IL Y EN AVAIT À JOUER
+        self.playing = False                          # du son a été fourni et n'est pas encore épuisé
         self.stream = sd.OutputStream(samplerate=rate, channels=2, dtype="float32",
                                       callback=self._callback, device=device, latency="high")
         self.stream.start()
@@ -38,6 +39,7 @@ class AudioOutput:
         with self.lock:
             self.queue.append(audio)
             self.count += len(audio)
+            self.playing = True
             while self.count > self.max_samples and len(self.queue) > 1:
                 self.count -= len(self.queue.popleft())
 
@@ -57,7 +59,11 @@ class AudioOutput:
                 self.count -= n
         if filled < frames:
             out[filled:] = 0.0
-            self.underruns += 1
+            # Un trou n'est compté qu'au moment où le son s'interrompt.  Un mode sans son (LoRa, VDL2...) ne fournit
+            # rien : ce silence-là n'est pas un défaut, et ne fait plus grimper le compteur.
+            if self.playing:
+                self.underruns += 1
+                self.playing = False
 
     def close(self):
         self.stream.stop()

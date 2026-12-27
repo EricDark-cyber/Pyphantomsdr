@@ -173,4 +173,108 @@ def test_displayed_level(snr):
 def test_level_after_digital_silence_stays_sensible():
     w = lora.encode_lora_packet(b"after zeros", 125000, has_crc=True)
     d, _ = listen(np.concatenate([np.zeros(60000, np.complex64), w, np.zeros(9000, np.complex64)]), 125e3)
-    assert 10 < d.events[0]["snr_db"] < 60
+    assert 10 < d.events[0]["snr_db"] < 100              # signal sans aucun bruit : grand, mais pas 289 dB
+
+
+def _mix(first, second, delay, gain_db, seed=0, fs=312500.0, bandwidth=62500):
+    """Deux trames sur le même canal : la seconde commence `delay` échantillons après la première."""
+    rng = np.random.default_rng(seed)
+    n = 6000 + max(len(first), delay + len(second)) + 20000
+    x = np.zeros(n, dtype=complex)
+    x[6000:6000 + len(first)] += first
+    k = np.arange(len(second))
+    x[6000 + delay:6000 + delay + len(second)] += 10 ** (gain_db / 20) * second * np.exp(2j * np.pi * (700.0 / fs * k + 0.3))
+    s = np.sqrt(fs / bandwidth / 10 ** (10 / 10) / 2)          # la première est à 10 dB au-dessus du bruit
+    return (0.01 * (x + s * (rng.standard_normal(n) + 1j * rng.standard_normal(n)))).astype(np.complex64)
+
+
+def test_a_stronger_frame_arriving_over_another_is_read():
+    """Deux relais qui émettent en même temps : la trame la plus forte est lue même si elle commence au milieu de
+    l'autre (avant, le décodeur ne cherchait plus rien tant qu'il lisait une trame), et rien de faux ne sort."""
+    fs = 312500.0
+    one = lora.encode_lora_packet(bytes(range(60)), fs, 62500, 8, 8, True, 32)
+    two = lora.encode_lora_packet(b"la seconde, plus forte", fs, 62500, 8, 8, True, 32)
+    d, _ = listen(_mix(one, two, len(one) // 3, 8.0), fs, bandwidth=62500, spreading_factor=8)
+    assert [e["payload"] for e in d.events] == [b"la seconde, plus forte"] and d.events[0]["overlap"] is True
+    states = sorted(f["state"] for f in d.frames)
+    assert states == ["abîmée", "lue"] and all(f["overlap"] for f in d.frames if f["state"] == "lue")
+    # l'inverse : une trame faible par-dessus n'empêche pas de lire la forte
+    d, _ = listen(_mix(one, two, len(one) // 3, -10.0), fs, bandwidth=62500, spreading_factor=8)
+    assert [e["payload"] for e in d.events] == [bytes(range(60))]
+    # et deux trames qui se suivent sans se toucher sont lues toutes les deux
+    d, _ = listen(_mix(one, two, len(one) + 4000, 0.0), fs, bandwidth=62500, spreading_factor=8)
+    assert [e["payload"] for e in d.events] == [bytes(range(60)), b"la seconde, plus forte"]
+    assert [f["state"] for f in d.frames] == ["lue", "lue"] and not any(f["overlap"] for f in d.frames)
+
+
+def test_strong_signal_is_aligned_on_its_own_line():
+    """Un signal très fort fait dépasser le seuil à toute une série de points voisins : c'est bien la raie du
+    préambule qui doit servir à l'alignement (SF12 : 16 symboles de préambule seulement pour se rattraper)."""
+    for sf, bw, snr in ((12, 125000, 10.0), (8, 62500, 45.0), (7, 62500, 45.0)):
+        w = lora.encode_lora_packet(b"signal fort", 312500.0, bw, sf, 8, True, 16)
+        d, _ = listen(received(w, 312500.0, bw, snr, offset_hz=900.0), 312500.0, bandwidth=bw, spreading_factor=sf)
+        assert [e["payload"] for e in d.events] == [b"signal fort"] and d.events[0]["corrected"] == 0, sf
+
+
+@pytest.mark.parametrize("size,drift", [(40, 1.5), (140, 4.0), (140, -4.0)])
+def test_frequency_gliding_during_the_frame(size, drift):
+    """Un quartz qui chauffe pendant l'émission : la fréquence glisse de plusieurs points de FFT (244 Hz chacun)
+    entre le début et la fin de la trame.  Le suivi doit la rattraper, et le dire (`drift_hz`)."""
+    fs, sf, bw = 312500.0, 8, 62500
+    payload = bytes(np.random.default_rng(size).integers(0, 256, size, dtype=np.uint8))
+    w = lora.encode_lora_packet(payload, fs, bw, sf, 8, True, 32)
+    hz = drift * bw / (1 << sf) * np.arange(len(w)) / len(w)
+    w = w * np.exp(2j * np.pi * np.cumsum(1300.0 + hz) / fs)
+    d, _ = listen(received(w, fs, bw, 0.0, lead=20000, tail=30000), fs, bandwidth=bw, spreading_factor=sf)
+    assert [e["payload"] for e in d.events] == [payload]
+    seen = d.events[0]["drift_hz"] / (bw / (1 << sf))            # du début de l'en-tête à la fin : une partie du glissement
+    assert 0.4 * abs(drift) < abs(seen) < abs(drift) and seen * drift > 0
+
+
+def test_crc_does_not_vouch_for_a_tail_full_of_corrections():
+    """Le CRC LoRa ne couvre pas vraiment les deux derniers octets (ils y sont seulement ajoutés) : une trame dont
+    la fin a dû être corrigée partout — une autre émission par-dessus — n'est pas donnée pour juste."""
+    d = lora.LoRaDecoder(312500.0, bandwidth=62500, spreading_factor=8)
+    payload = bytes(range(30))
+    symbols = lora.lora_symbols(payload, 8, 4, True)
+
+    def body(values):
+        m = np.full((len(values), 256), 0.1)
+        m[np.arange(len(values)), values] = 10.0
+        extra = d._nibbles(d._soft_block(m[:8], 6), 4)[0][5:]
+        return d._decode_body({"length": 30, "cr": 4, "has_crc": True, "wrong": 0, "extra": extra}, m)
+
+    assert body(symbols)[::3] == (payload, True)
+    def nudged(values, places):
+        """Un bit (le plus faible du code de Gray) changé dans chacun de ces symboles : chacun touche un mot différent."""
+        out = list(values)
+        for k in places:
+            gray = (out[k] - 1) % 256
+            gray = (gray ^ (gray >> 1)) ^ 1
+            value = 0
+            while gray:
+                value ^= gray
+                gray >>= 1
+            out[k] = (value + 1) % 256
+        return out
+
+    one = body(nudged(symbols, [-6]))                         # un bit faux, corrigé : la trame reste juste
+    assert one[::3] == (payload, True) and one[2] == 1
+    many = body(nudged(symbols, [-7, -6, -5, -4, -3]))        # cinq mots corrigés sur les huit derniers
+    assert many[0] == payload and many[2] == 5 and many[3] is False
+    early = body(nudged(symbols, [9, 10, 11, 12, 13]))        # autant de corrections, mais au début : le CRC fait foi
+    assert early[::3] == (payload, True) and early[2] == 5
+
+
+def test_frames_seen_and_channel_occupancy():
+    fs = 312500.0
+    w = lora.encode_lora_packet(bytes(range(50)), fs, 62500, 8, 8, True, 32)
+    x = received(w, fs, 62500, 5.0, lead=200000, tail=200000)
+    d, _ = listen(x, fs, bandwidth=62500, spreading_factor=8)
+    (frame,) = d.frames
+    assert frame["state"] == "lue" and frame["sf"] == 8 and abs(frame["snr"] - 5.0) < 1.5
+    air = len(w) / fs
+    assert abs(frame["start"] - 200000 / fs) < 0.03 and abs(frame["end"] - (200000 / fs + air)) < 0.01    # début : à quelques symboles près
+    assert abs(d.now_s - len(x) / fs) < 0.05
+    assert abs(d.occupancy(60.0) - air / d.now_s) < 0.02       # écoute plus courte que la minute : rapportée au temps écouté
+    assert d.occupancy(0.3) == 0.0                             # la trame est finie depuis plus de 0,3 s

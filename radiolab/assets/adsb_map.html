@@ -57,6 +57,19 @@ function updateAircraft(list) {
   });
 }
 window.updateAircraft = updateAircraft;
+// Centre la carte sur un point (clic sur un noeud MeshCore dans le tableau) et ouvre l'etiquette du repere le plus proche.
+function focusOn(lat, lon) {
+  if (!map || typeof L === 'undefined' || typeof lat !== 'number' || typeof lon !== 'number') return;
+  map.setView([lat, lon], Math.max(map.getZoom(), 12));
+  var best = null, gap = 1e-4;
+  Object.keys(markers).forEach(function(id) {
+    var p = markers[id].getLatLng();
+    var d = Math.abs(p.lat - lat) + Math.abs(p.lng - lon);
+    if (d < gap) { gap = d; best = markers[id]; }
+  });
+  if (best) best.openPopup();
+}
+window.focusOn = focusOn;
 </script>
 </body>
 </html>

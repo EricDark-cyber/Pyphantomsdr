@@ -3,6 +3,7 @@ import datetime
 import os
 import sys
 import time
+import zlib
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
@@ -16,6 +17,7 @@ from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
+from .dsp.meshcore import RADIO_PRESETS, radio_preset
 from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
@@ -82,18 +84,117 @@ from . import wmbus as meters
 from .widgets import *        # noqa: F401,F403  (constantes, thème et petits éléments d'interface)
 
 
-MESH_COLUMNS = ("Nœud", "Type", "Niveau", "Distance", "Reçu", "Dernière fois", "Position", "Identifiant")
+MESH_COLUMNS = ("Nœud", "Type", "Niveau", "Distance", "Reçu", "Dernière fois", "Position", "Identifiant", "Signature")
+# tri d'une colonne : (valeur à comparer, sens du premier clic : True = du plus grand au plus petit)
+MESH_SORT = {0: (lambda e: e["name"].casefold(), False), 1: (lambda e: e["type"], False), 2: (lambda e: e["snr"], True),
+             3: (lambda e: e["hops"], False), 4: (lambda e: e["count"], True), 5: (lambda e: e["last"], True),
+             6: (lambda e: None if e["lat"] is None else e["lat"], True), 7: (lambda e: e["id"], False),
+             8: (lambda e: e.get("signed") or None, True)}
 
 
-def mesh_rows(entries):
-    """Lignes du tableau des nœuds MeshCore (cent au plus), le plus récent en premier."""
+def ago(seconds):
+    """« il y a 5 min » : l'âge d'une réception, en clair."""
+    s = max(float(seconds), 0.0)
+    if s < 10:
+        return "à l'instant"
+    if s < 90:
+        return "il y a %d s" % (10 * int(s // 10))
+    if s < 5400:
+        return "il y a %d min" % round(s / 60.0)
+    if s < 129600:
+        return "il y a %d h" % round(s / 3600.0)
+    return "il y a %d j" % round(s / 86400.0)
+
+
+def mesh_nodes(entries, sort=None, reverse=False):
+    """Les nœuds MeshCore dans l'ordre du tableau (cent au plus) : le plus récent en premier, ou triés sur une colonne
+    (`reverse` inverse le sens du premier clic).  Les cases vides vont toujours à la fin."""
+    nodes = list(entries.values())[::-1]
+    if sort in MESH_SORT:
+        key, down = MESH_SORT[sort]
+        known = sorted((e for e in nodes if key(e) is not None), key=key, reverse=down != bool(reverse))
+        nodes = known + [e for e in nodes if key(e) is None]
+    return nodes[:100]
+
+
+def mesh_rows(entries, sort=None, reverse=False, now=None):
+    """Lignes du tableau des nœuds MeshCore."""
+    now = time.time() if now is None else now
     rows = []
-    for e in list(entries.values())[::-1][:100]:
+    for e in mesh_nodes(entries, sort, reverse):
+        signed = e.get("signed")
         rows.append((e["name"], e["type"], "" if e["snr"] is None else "%+.0f dB" % e["snr"],
                      "" if e["hops"] is None else ("en direct" if e["hops"] == 0 else "%d relais" % e["hops"]),
-                     str(e["count"]), time.strftime("%H:%M:%S", time.localtime(e["last"])),
-                     "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"]))
+                     str(e["count"]), ago(now - e["last"]),
+                     "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"],
+                     "" if signed is None else ("vérifiée" if signed else "fausse")))
     return rows
+
+
+CHAT_COLUMNS = ("Heure", "Canal", "De", "Message", "Reçu", "Région")
+CHAT_COLORS = ("#7fd4ff", "#f6ad55", "#68d391", "#f687b3", "#b794f4", "#faf089", "#4fd1c5", "#fc8181")
+
+
+def chat_color(channel):
+    """Couleur d'un canal : toujours la même pour le même nom."""
+    return CHAT_COLORS[zlib.crc32(channel.encode("utf-8")) % len(CHAT_COLORS)]
+
+
+def chat_received(entry):
+    """Comment un message a été reçu : la première réception, puis le nombre de répétitions par les relais."""
+    first = entry["receptions"][0]
+    how = "en direct" if not first["hops"] else "via " + " > ".join(first["hops"][-3:])
+    if first["snr"] is not None:
+        how += ", %+.0f dB" % first["snr"]
+    more = len(entry["receptions"]) - 1
+    return how + (" · %d répétition%s" % (more, "s" if more > 1 else "") if more else "")
+
+
+def chat_rows(entries, channel=None):
+    """Lignes de la liste des messages MeshCore (les 200 derniers, le plus récent en bas) ; `channel` : un seul canal."""
+    rows = []
+    for e in list(entries.values()):
+        if channel and e["channel"] != channel:
+            continue
+        rows.append((time.strftime("%H:%M:%S", time.localtime(e["heard"])), e["channel"], e["author"], e["text"],
+                     chat_received(e), e["region"]))
+    return rows[-200:]
+
+
+def chat_details(entry):
+    """Infobulle d'un message : l'heure notée par l'émetteur et chacune des réceptions."""
+    lines = ["Émis à %s (horloge de l'émetteur)" % time.strftime("%H:%M:%S le %d/%m/%Y", time.localtime(entry["sent"]))]
+    for r in entry["receptions"]:
+        how = "en direct" if not r["hops"] else "relayé par " + " > ".join(r["hops"])
+        lines.append("%s  %s%s" % (time.strftime("%H:%M:%S", time.localtime(r["time"])), how,
+                                  "" if r["snr"] is None else ", %+.0f dB" % r["snr"]))
+    return "\n".join(lines)
+
+
+def alert_names(text):
+    """Canaux qui déclenchent l'alerte sonore : noms séparés par des virgules, « # » et majuscules indifférents."""
+    return {name.strip().lstrip("#").casefold() for name in str(text).replace(";", ",").split(",") if name.strip().lstrip("#")}
+
+
+def is_alert(channel, names):
+    return channel.lstrip("#").casefold() in names
+
+
+FRAME_STATES = (("lue", "#68d391"), ("abîmée", "#fc8181"), ("sans CRC", "#f6ad55"), ("en-tête illisible", "#a0aec0"))
+
+
+def frame_segments(frames, now, span=60.0, floor=-20.0):
+    """Frise des trames LoRa : pour chaque état, les traits à dessiner (x : secondes avant maintenant ; y : niveau en dB).
+    Une trame dont le niveau n'a pas pu être mesuré (en-tête illisible) est tracée tout en bas."""
+    out = {state: ([], []) for state, _ in FRAME_STATES}
+    for f in frames:
+        if f["end"] < now - span or f["state"] not in out:
+            continue
+        x, y = out[f["state"]]
+        level = floor if f["snr"] is None else max(float(f["snr"]), floor)
+        x += [max(f["start"] - now, -span), min(f["end"] - now, 0.0)]
+        y += [level, level]
+    return {state: (np.array(x, dtype=np.float32), np.array(y, dtype=np.float32)) for state, (x, y) in out.items()}
 
 
 METER_COLUMNS = ("Heure", "Mode", "Niveau", "S/B", "Compteur", "Index", "État")
@@ -222,6 +323,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bank = None                                       # AIS / ACARS : banc de canaux en service, ou None
         self._map_points = {}                                  # carte : identifiant -> (heure, point, source)
         self._map_dirty = False                                # carte : des points ont changé depuis le dernier envoi
+        self._note = ("", 0.0)                                # annonce passagère de la barre d'état : texte, heure de fin
         self._bank_key = None                                  # réglages (genre, débit, centre) du banc en service
         self._finder_end = 0.0                                 # instant où la recherche s'arrête d'elle-même
         self._finder_key = None                                # (débit, fréquence centrale) au lancement de la recherche
@@ -328,7 +430,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if mode in DRAFTS:                                # VDL2 et ADSB978 : rien n'est encore décodé
                 b.setToolTip("%s : ébauche, ce mode n'est pas encore décodé (pas de son, rien ne s'affichera)." % DRAFTS[mode])
             if mode == "LORA_MESH":
-                b.setToolTip("MeshCore LilyGo : 869,618 MHz, BW 62,5 kHz, SF8, CR8, préambule 32")
+                b.setToolTip("MeshCore : en France 869,618 MHz, 62,5 kHz, SF8 (et SF7 en même temps).\n"
+                             "Les autres réseaux se choisissent dans Décodage > MeshCore > Réseau.")
             b.clicked.connect(lambda _=False, m=mode: self.on_mode(m))
             group.addButton(b)
             self.mode_buttons[mode] = b
@@ -366,6 +469,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.level_curve = self.level_plot.plot(pen=None, symbol="o", symbolSize=2, symbolPen=None, symbolBrush="w")
         self.level_thr = pg.InfiniteLine(pos=-60, angle=0, movable=False, pen=pg.mkPen("g"))
         self.level_plot.addItem(self.level_thr)
+        # LoRa : frise des trames de la dernière minute (un trait par trame, à la hauteur de son niveau)
+        self.frame_curves = {state: self.level_plot.plot(pen=pg.mkPen(color, width=5), connect="pairs") for state, color in FRAME_STATES}
+        for curve in self.frame_curves.values():
+            curve.setVisible(False)
+        self._timeline = False
         self.digi_out = QtWidgets.QPlainTextEdit(); self.digi_out.setReadOnly(True)
         # retour à la ligne automatique à la largeur de la fenêtre, même au milieu d'un long mot
         self.digi_out.setLineWrapMode(QtWidgets.QPlainTextEdit.LineWrapMode.WidgetWidth)
@@ -436,20 +544,59 @@ class MainWindow(QtWidgets.QMainWindow):
         dlay.addWidget(self.sigmet_label)
         dlay.addWidget(self.sigmet_list)
         dlay.addWidget(self.sigmet_clear)
-        # MeshCore : nœuds entendus (ceux qui s'annoncent, et les relais)
+        # MeshCore : messages des canaux lus, et nœuds entendus (ceux qui s'annoncent, et les relais)
+        self.mesh_chat = QtWidgets.QTableWidget(0, len(CHAT_COLUMNS))
+        self.mesh_chat.setHorizontalHeaderLabels(list(CHAT_COLUMNS))
+        self.mesh_chat.verticalHeader().setVisible(False)
+        self.mesh_chat.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.mesh_chat.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.mesh_chat.setWordWrap(True)
+        self.mesh_chat.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.mesh_chat.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Stretch)
+        self.mesh_chat.setToolTip("Messages des canaux dont tu as la clé, le plus récent en bas.\n"
+                                  "Un message répété par des relais tient en une ligne : la colonne « Reçu » compte les répétitions,\n"
+                                  "et l'infobulle de la ligne les détaille.  La liste n'est pas enregistrée.")
+        self.mesh_chat_filter = QtWidgets.QComboBox()
+        self.mesh_chat_filter.addItem("Tous les canaux", "")
+        self.mesh_chat_filter.setToolTip("N'afficher que les messages d'un canal")
+        self.mesh_chat_filter.currentIndexChanged.connect(lambda *_: self._refill_mesh_chat())
+        self.mesh_chat_clear = QtWidgets.QPushButton("Vider la liste")
+        self.mesh_chat_clear.clicked.connect(lambda *_: self.on_mesh_chat_clear())
+        chat_page = QtWidgets.QWidget()
+        chat_lay = QtWidgets.QVBoxLayout(chat_page)
+        chat_lay.setContentsMargins(0, 2, 0, 0)
+        chat_head = QtWidgets.QHBoxLayout()
+        chat_head.addWidget(QtWidgets.QLabel("Canal")); chat_head.addWidget(self.mesh_chat_filter); chat_head.addStretch(1)
+        chat_head.addWidget(self.mesh_chat_clear)
+        chat_lay.addLayout(chat_head); chat_lay.addWidget(self.mesh_chat)
         self.mesh_table = QtWidgets.QTableWidget(0, len(MESH_COLUMNS))
         self.mesh_table.setHorizontalHeaderLabels(list(MESH_COLUMNS))
         self.mesh_table.verticalHeader().setVisible(False)
         self.mesh_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.mesh_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
         self.mesh_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.mesh_table.horizontalHeader().setStretchLastSection(True)
-        self.mesh_table.setMaximumHeight(170)
-        self.mesh_table.setToolTip("Nœuds qui s'annoncent et relais qui répètent les paquets, le plus récent en haut.\n"
+        self.mesh_table.horizontalHeader().setSectionsClickable(True)
+        self.mesh_table.horizontalHeader().sectionClicked.connect(self.on_mesh_sort)
+        self.mesh_table.cellClicked.connect(self.on_mesh_node_click)
+        self.mesh_table.setToolTip("Nœuds qui s'annoncent et relais qui répètent les paquets.\n"
+                                   "Clic sur un titre de colonne : tri (un second clic l'inverse).  Clic sur un nœud : la carte se centre sur lui.\n"
                                    "Niveau : seulement quand le nœud est entendu directement (en dB par rapport au bruit du canal).\n"
-                                   "Un relais n'a de nom qu'après son annonce.  La liste n'est pas enregistrée.")
-        self.mesh_table.setVisible(False)
-        self._mesh_seen = None                                 # (décodeur, compteur) du dernier remplissage
-        dlay.addWidget(self.mesh_table)
+                                   "Signature : l'annonce est bien signée par la clé du nœud.  Un relais n'a de nom qu'après son annonce.\n"
+                                   "La liste n'est pas enregistrée.")
+        self.mesh_tabs = QtWidgets.QTabWidget()
+        self.mesh_tabs.addTab(chat_page, "Messages")
+        self.mesh_tabs.addTab(self.mesh_table, "Nœuds")
+        self.mesh_tabs.setMaximumHeight(250)
+        self.mesh_tabs.setVisible(False)
+        self._mesh_seen = None                                 # (décodeur, compteur, tri, dizaine de secondes) du dernier remplissage
+        self._mesh_sort = (None, False)                        # colonne de tri du tableau des nœuds, sens inversé
+        self._mesh_nodes = []                                  # nœuds affichés, dans l'ordre des lignes
+        self._mesh_chat_seen = None                            # (journal, compteur, canal) du dernier remplissage
+        self._mesh_chat_busy = False                           # la liste des canaux est en train d'être refaite
+        self._mesh_chat_serial = (None, 0)                     # (journal, numéro du dernier message déjà annoncé)
+        self._mesh_logged = (None, 0)                          # (décodeur, nombre de trames déjà écrites au journal)
+        dlay.addWidget(self.mesh_tabs)
         left.addWidget(self.digi_panel)
         self.digi_panel.setVisible(False)
 
@@ -844,7 +991,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.volume.setToolTip("Volume")
         self.vol_box.addWidget(self.volume)
         self.squelch = self.slider(-150, 0, -150, self.on_audio)
-        self.bw = QtWidgets.QSpinBox(); self.bw.setRange(100, 200000); self.bw.setSuffix(" Hz")
+        self.bw = QtWidgets.QSpinBox(); self.bw.setRange(100, 500000); self.bw.setSuffix(" Hz")
         self.bw.setSingleStep(100); self.bw.setKeyboardTracking(False); self.bw.valueChanged.connect(self.on_bw)
         self.agc = QtWidgets.QCheckBox("AGC (gain automatique)"); self.agc.setChecked(True)
         self.agc.toggled.connect(self.on_audio)
@@ -868,7 +1015,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow("Largeur du filtre", self.bw); form.addRow(self.agc); form.addRow("Vitesse de l'AGC", self.agc_speed); form.addRow(self.stereo)
         self.edge_lo = QtWidgets.QSpinBox(); self.edge_hi = QtWidgets.QSpinBox()
         for w in (self.edge_lo, self.edge_hi):
-            w.setRange(-100000, 100000); w.setSuffix(" Hz"); w.setSingleStep(50); w.setKeyboardTracking(False)
+            w.setRange(-250000, 250000); w.setSuffix(" Hz"); w.setSingleStep(50); w.setKeyboardTracking(False)
             w.valueChanged.connect(self.on_edges)
         self.edge_lo.setToolTip("Filtre asymétrique : bords du filtre par rapport à la fréquence affichée.")
         self.anti_fading = QtWidgets.QCheckBox("Anti-fading (meilleure bande latérale)")
@@ -1226,9 +1373,32 @@ class MainWindow(QtWidgets.QMainWindow):
                                      "Celles du guide Var / Toulon et les régions françaises le sont d'office ; ajoute ici les tiennes.")
         self.mesh_regions.editingFinished.connect(self.on_mesh_channels)
         self.mesh_info = QtWidgets.QLabel(""); self.mesh_info.setWordWrap(True)
+        self.mesh_preset = QtWidgets.QComboBox()
+        for name, hz, bandwidth, sf, cr, also in RADIO_PRESETS:
+            self.mesh_preset.addItem("%s — %s MHz, %s kHz, SF%d" % (name, ("%.3f" % (hz / 1e6)).replace(".", ","),
+                                                                    ("%g" % (bandwidth / 1e3)).replace(".", ","), sf), name)
+        self.mesh_preset.setCurrentIndex(max(self.mesh_preset.findData(str(cfg.get("mesh_preset", RADIO_PRESETS[0][0]))), 0))
+        self.mesh_preset.setToolTip("Réglage radio du réseau à écouter.  En le choisissant, le récepteur s'accorde sur sa fréquence.\n"
+                                    "Seul le réglage français a été vérifié sur l'air ; les autres se vérifient dans l'application\n"
+                                    "MeshCore (Réglages radio).  Un réglage hors liste : mode LORA, à régler à la main.")
+        self.mesh_preset.activated.connect(self.on_mesh_preset)
+        self.mesh_alert = QtWidgets.QLineEdit(str(cfg.get("mesh_alert", "#emergency")))
+        self.mesh_alert.setPlaceholderText("#emergency, #meteo — vide : pas d'alerte")
+        self.mesh_alert.setToolTip("Un bip, et la ligne en rouge, quand un NOUVEAU message arrive sur l'un de ces canaux\n"
+                                   "(il faut bien sûr que le canal soit lu : coché ou listé ci-dessus).")
+        self.mesh_alert.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_log = QtWidgets.QCheckBox("Tenir un journal (fichier MeshCore_AAAAMMJJ.log)")
+        self.mesh_log.setChecked(bool(cfg.get("mesh_log", False)))
+        self.mesh_log.setToolTip("Écrit chaque paquet reçu dans un fichier texte, sur le Bureau (à défaut : dossier personnel).\n"
+                                 "Les messages de tes canaux y figurent en clair : à toi de voir où tu gardes ce fichier.")
+        self.mesh_log.toggled.connect(self.on_mesh_channels)
+        form.addRow("Réseau", self.mesh_preset)
         form.addRow(self.mesh_public); form.addRow("Canaux #", self.mesh_hashtags); form.addRow(self.mesh_guide)
-        form.addRow("Canaux privés", self.mesh_private); form.addRow("Régions", self.mesh_regions); form.addRow(self.mesh_info)
+        form.addRow("Canaux privés", self.mesh_private); form.addRow("Régions", self.mesh_regions)
+        form.addRow("Alerte sonore", self.mesh_alert); form.addRow(self.mesh_log); form.addRow(self.mesh_info)
         self._mesh_channels = []
+        self.mesh_alarms = 0                                   # alertes sonores déclenchées
+        self.mesh_log_path = None                              # dernier fichier journal écrit
         self.on_mesh_channels()
 
         box = Section("Décodage numérique (RTTY, PSK, CW, packet)"); form = QtWidgets.QFormLayout(box)
@@ -2096,7 +2266,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.ft8_title.setText(f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
         self.digi_out.setVisible(not is_image and not tetra)   # TETRA a son propre dock ; VDL2/LORA/ADSB978 passent par la fenêtre texte
-        self.mesh_table.setVisible(self.current_mode() == "LORA_MESH")
+        mesh = self.current_mode() == "LORA_MESH"
+        self.mesh_tabs.setVisible(mesh)
+        self.digi_out.setFixedHeight(110 if mesh else 180)     # MeshCore : les messages ont leur liste, le texte garde le reste
         # METAR / SIGMET : seulement si mode aviation ou aucun mode
         if hasattr(self, "metar_label"):
             self.metar_label.setVisible(show_aviation)
@@ -2728,10 +2900,12 @@ class MainWindow(QtWidgets.QMainWindow):
             msg += "  |  blocs perdus : %d (ordinateur trop lent)" % r.lost_blocks
         if getattr(r.source, "dropped", 0):
             msg += "  |  échantillons perdus (USB) : %d" % r.source.dropped
-        if r.audio is not None and r.audio.underruns:
-            msg += "  |  trous audio : %d" % r.audio.underruns
+        if r.audio is not None and r.audio.underruns and r.rx.mode not in ("LORA", "LORA_MESH", "VDL2", "ADSB978"):
+            msg += "  |  trous audio : %d" % r.audio.underruns       # (modes sans son : rien à signaler)
         if r.error:
             msg += "  |  ERREUR : %s" % r.error
+        if time.monotonic() < self._note[1]:                   # annonce passagère (alerte MeshCore, carte...) : en tête
+            msg = self._note[0] + "  |  " + msg
         if not (self.rec_audio.isChecked() or self.rec_iq.isChecked()):
             self.status.showMessage(msg)
 
@@ -2789,11 +2963,16 @@ class MainWindow(QtWidgets.QMainWindow):
         tone = rx.ctcss_hz if rx.mode == "NFM" else None
         self.ctcss_label.setText("%.1f Hz" % tone if tone else "—")
         self.dcs_label.setText((rx.dcs_label if rx.mode == "NFM" else None) or "—")
-        if rx.mode == "LORA_MESH" and rx.digi is not None and getattr(rx.digi, "channels", None) is not self._mesh_channels:
-            rx.digi.channels = self._mesh_channels
-            rx.digi.regions = self._mesh_regions
         if rx.mode == "LORA_MESH":
+            self._mesh_apply_preset(rx)                        # peut reconstruire le décodeur : avant tout le reste
+            if rx.digi is not None and getattr(rx.digi, "channels", None) is not self._mesh_channels:
+                rx.digi.channels = self._mesh_channels
+                rx.digi.regions = self._mesh_regions
+            if rx.digi is not None:
+                rx.digi.chat_as_text = False                   # les messages vont dans la liste, pas dans le texte
             self._fill_mesh_table(rx.digi)
+            self._fill_mesh_chat(rx.digi)
+            self._mesh_journal(rx.digi)
         new = ""
         while rx.digi_text:
             new += rx.digi_text.popleft()
@@ -2859,13 +3038,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.audio_marker.setValue(rx.digi_audio_center())
             history = getattr(d, "history", None)
             levels = np.array(history if history is not None else [], dtype=np.float32)
-            if len(levels) > 10:
+            timeline = hasattr(d, "frames") and hasattr(d, "now_s")      # LoRa : la frise des trames remplace le tracé du niveau
+            self._show_timeline(d if timeline else None)
+            if not timeline and len(levels) > 10:
                 self.level_curve.setData(np.arange(len(levels)), levels)
                 top = float(np.percentile(levels, 99)) + 6
                 self.level_plot.setYRange(top - 50, top, padding=0)
                 self.level_plot.setXRange(0, getattr(history, "maxlen", 1500), padding=0)
             thr_db = getattr(d, "thr_db", None)
-            self.level_thr.setVisible(thr_db is not None)
+            self.level_thr.setVisible(thr_db is not None and not timeline)
             if thr_db is not None:
                 self.level_thr.setValue(thr_db)
             if hasattr(d, "take_rows"):
@@ -3436,21 +3617,212 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg["mesh_hashtags"] = str(self.mesh_hashtags.text()).strip()
         self.cfg["mesh_regions"] = str(self.mesh_regions.text()).strip()
         self._mesh_regions = parse_regions(self.cfg["mesh_regions"])
+        self.cfg["mesh_alert"] = str(self.mesh_alert.text()).strip()
+        self.cfg["mesh_log"] = self.mesh_log.isChecked()
+        self._mesh_alerts = alert_names(self.cfg["mesh_alert"])
         self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
         names = ", ".join(c.name for c in self._mesh_channels)
         self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
 
+    def note(self, text, seconds=5.0):
+        """Annonce passagère dans la barre d'état (elle est réécrite plusieurs fois par seconde)."""
+        self._note = (str(text), time.monotonic() + float(seconds))
+
     def _fill_mesh_table(self, digi):
-        """Tableau des nœuds MeshCore, refait seulement quand un paquet est arrivé."""
+        """Tableau des nœuds MeshCore : refait quand un paquet est arrivé, quand le tri change, et toutes les dix
+        secondes (pour que « il y a 5 min » reste vrai)."""
         book = getattr(digi, "book", None)
-        if book is None or self._mesh_seen == (id(book), book.changes):
+        seen = (id(book), getattr(book, "changes", 0), self._mesh_sort, int(time.time() // 10))
+        if book is None or self._mesh_seen == seen:
             return
-        self._mesh_seen = (id(book), book.changes)
-        self.mesh_table.setRowCount(0)
-        for n, row in enumerate(mesh_rows(book.entries)):
-            self.mesh_table.insertRow(n)
+        self._mesh_seen = seen
+        self._mesh_nodes = mesh_nodes(book.entries, *self._mesh_sort)
+        rows = mesh_rows(book.entries, *self._mesh_sort)
+        bar = self.mesh_table.verticalScrollBar()
+        where = bar.value()
+        self.mesh_table.setRowCount(len(rows))
+        for n, row in enumerate(rows):
             for col, text in enumerate(row):
-                self.mesh_table.setItem(n, col, QtWidgets.QTableWidgetItem(text))
+                item = QtWidgets.QTableWidgetItem(text)
+                if col == 8 and text == "vérifiée":
+                    item.setForeground(QtGui.QColor("#68d391"))
+                self.mesh_table.setItem(n, col, item)
+        bar.setValue(where)
+        self.mesh_tabs.setTabText(1, "Nœuds (%d)" % len(book.entries) if book.entries else "Nœuds")
+
+    def on_mesh_sort(self, column):
+        """Clic sur un titre de colonne : tri sur cette colonne ; un second clic inverse le sens."""
+        column = int(column)
+        self._mesh_sort = (column, not self._mesh_sort[1]) if self._mesh_sort[0] == column else (column, False)
+        if self.ready():
+            self._fill_mesh_table(self.radio.rx.digi)
+
+    def on_mesh_node_click(self, row, column=0):
+        """Clic sur un nœud : la carte se centre sur lui (ou le navigateur s'ouvre sur sa position, sans carte)."""
+        if not 0 <= int(row) < len(self._mesh_nodes):
+            return
+        node = self._mesh_nodes[int(row)]
+        if node["lat"] is None:
+            self.note("%s n'a pas annoncé de position" % node["name"], 5.0)
+            return
+        if self.adsb_map:
+            self._map_put("meshcore", node["id"], "%s (MeshCore, %s)" % (node["name"], node["type"]), node["lat"], node["lon"])
+            self._map_flush()
+            self.adsb_map.page().runJavaScript("focusOn(%.6f, %.6f);" % (node["lat"], node["lon"]))
+            self.note("Carte centrée sur %s (section ADS-B de l'onglet Décodage)" % node["name"], 5.0)
+        else:
+            url = "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=14/%.6f/%.6f" % (node["lat"], node["lon"], node["lat"], node["lon"])
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
+            self.note("Position de %s ouverte dans le navigateur (pas de carte intégrée sur ce poste)" % node["name"], 5.0)
+
+    def _fill_mesh_chat(self, digi):
+        """Liste des messages MeshCore ; un NOUVEAU message sur un canal d'alerte fait sonner."""
+        chat = getattr(digi, "chat", None)
+        if chat is None:
+            return
+        last = self._mesh_chat_serial[1] if self._mesh_chat_serial[0] == id(chat) else 0
+        fresh = [e for e in chat.entries.values() if e["serial"] > last]
+        if fresh:
+            self._mesh_chat_serial = (id(chat), max(e["serial"] for e in fresh))
+            alerts = [e for e in fresh if is_alert(e["channel"], self._mesh_alerts)]
+            if alerts:
+                QtWidgets.QApplication.beep()
+                self.note("ALERTE MeshCore %s — %s : %s" % (alerts[-1]["channel"], alerts[-1]["author"], alerts[-1]["text"][:120]), 30.0)
+            self.mesh_alarms += len(alerts)
+        names = chat.channels()
+        if [self.mesh_chat_filter.itemData(i) for i in range(1, self.mesh_chat_filter.count())] != names:
+            wanted = self.mesh_chat_filter.currentData() or ""
+            self._mesh_chat_busy = True                        # la liste se refait : ses signaux ne doivent pas nous rappeler
+            self.mesh_chat_filter.clear()
+            self.mesh_chat_filter.addItem("Tous les canaux", "")
+            for name in names:
+                self.mesh_chat_filter.addItem(name, name)
+            self.mesh_chat_filter.setCurrentIndex(max(self.mesh_chat_filter.findData(wanted), 0))
+            self._mesh_chat_busy = False
+        seen = (id(chat), chat.changes, self.mesh_chat_filter.currentData() or "", frozenset(self._mesh_alerts))
+        if self._mesh_chat_seen == seen:
+            return
+        self._mesh_chat_seen = seen
+        only = self.mesh_chat_filter.currentData() or None
+        shown = [e for e in chat.entries.values() if not only or e["channel"] == only][-200:]
+        bar = self.mesh_chat.verticalScrollBar()
+        at_bottom = int(bar.value()) >= int(bar.maximum()) - 5
+        self.mesh_chat.setRowCount(len(shown))
+        for n, (entry, row) in enumerate(zip(shown, chat_rows(chat.entries, only))):
+            alert = is_alert(entry["channel"], self._mesh_alerts)
+            details = chat_details(entry)
+            for col, text in enumerate(row):
+                item = QtWidgets.QTableWidgetItem(text)
+                item.setToolTip(details)
+                if alert:
+                    item.setBackground(QtGui.QColor("#742a2a"))
+                elif col == 1:
+                    item.setForeground(QtGui.QColor(chat_color(entry["channel"])))
+                self.mesh_chat.setItem(n, col, item)
+        self.mesh_chat.resizeRowsToContents()
+        if at_bottom:
+            self.mesh_chat.scrollToBottom()
+        self.mesh_tabs.setTabText(0, "Messages (%d)" % len(chat.entries) if chat.entries else "Messages")
+
+    def _refill_mesh_chat(self):
+        if not self._mesh_chat_busy and self.ready() and self.radio.rx.mode == "LORA_MESH":
+            self._fill_mesh_chat(self.radio.rx.digi)
+
+    def on_mesh_chat_clear(self, *_):
+        """Vide la liste des messages (les nœuds et le journal sur disque ne sont pas touchés)."""
+        chat = getattr(self.radio.rx.digi, "chat", None) if self.ready() else None
+        if chat is not None:
+            chat.entries.clear()
+            chat.changes += 1
+            self._fill_mesh_chat(self.radio.rx.digi)
+
+    def _mesh_journal(self, digi):
+        """Journal MeshCore sur disque, si on l'a demandé : une ligne par paquet reçu."""
+        total = getattr(digi, "received", None)
+        if total is None:
+            return
+        done = self._mesh_logged[1] if self._mesh_logged[0] == id(digi) else 0
+        self._mesh_logged = (id(digi), total)
+        if total <= done or not self.mesh_log.isChecked():
+            return
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        mhz = ("%.3f MHz" % (self.radio.vfo_hz / 1e6)) if self.ready() else ""
+        lines = "".join("%s  %s  %s\n" % (stamp, mhz, e["message"].strip()) for e in digi.events[-(total - done):])
+        self.mesh_log_path = self._append_log("MeshCore_%s.log" % datetime.datetime.now().strftime("%Y%m%d"), lines) or self.mesh_log_path
+
+    def _append_log(self, name, text):
+        """Ajoute du texte à un journal : sur le Bureau, à défaut dans le dossier personnel, à défaut ici.  Rend le
+        chemin du fichier écrit, ou None."""
+        for folder in (os.path.join(os.path.expanduser("~"), "Desktop"), os.path.expanduser("~"), os.getcwd()):
+            if not os.path.isdir(folder):
+                continue
+            try:
+                path = os.path.join(folder, name)
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(text)
+                return path
+            except OSError:
+                continue
+        return None
+
+    def on_mesh_preset(self, *_):
+        """Réseau MeshCore choisi dans la liste : le décodeur prend son réglage et le récepteur va sur sa fréquence."""
+        preset = radio_preset(self.mesh_preset.currentData())
+        if preset is None:
+            return
+        self.cfg["mesh_preset"] = preset["name"]
+        if not self.ready():
+            return
+        if self._mesh_apply_preset(self.radio.rx) and self.radio.rx.mode == "LORA_MESH":
+            self.tune(float(preset["frequency_hz"]))
+
+    def _mesh_apply_preset(self, rx):
+        """Met le décodeur MeshCore au réglage choisi s'il n'y est pas.  Vrai si le réglage est en place."""
+        preset = radio_preset(self.cfg.get("mesh_preset", RADIO_PRESETS[0][0])) or radio_preset(RADIO_PRESETS[0][0])
+        config = rx.lora_config["LORA_MESH"]
+        same = (config["bandwidth"], config["spreading_factor"], tuple(config.get("also", ()))) == (
+            preset["bandwidth"], preset["spreading_factor"], preset["also"])
+        if same:
+            return True
+        try:
+            rx.set_lora_config("LORA_MESH", preset["bandwidth"], preset["spreading_factor"], preset["cr"], preset["preamble"], True,
+                               also=preset["also"])
+        except ValueError as e:                                # débit trop faible pour cette largeur : retour au réglage français
+            self.cfg["mesh_preset"] = RADIO_PRESETS[0][0]
+            self.mesh_preset.setCurrentIndex(0)
+            self.fail("MeshCore", e)
+            return False
+        if rx.mode == "LORA_MESH":
+            self.show_filter()
+        return True
+
+    def _show_timeline(self, digi):
+        """LoRa : le tracé du niveau laisse la place à la frise des trames de la dernière minute."""
+        on = digi is not None
+        if on != self._timeline:
+            self._timeline = on
+            self.level_curve.setVisible(not on)
+            for curve in self.frame_curves.values():
+                curve.setVisible(on)
+            self.level_plot.setFixedHeight(150 if on else 110)      # l'axe du temps prend de la place
+            if on:
+                self.level_plot.showAxis("bottom")
+                self.level_plot.setLabel("bottom", "secondes — vert : lue, rouge : abîmée, orange : sans CRC, gris : en-tête illisible")
+                self.level_plot.setLabel("left", "Signal / bruit", units="dB")
+                self.level_plot.setXRange(-60, 0, padding=0)
+                self.level_thr.setVisible(False)
+            else:
+                self.level_plot.hideAxis("bottom")
+                self.level_plot.setLabel("left", "Niveau", units="dB")
+        if not on:
+            return
+        segments = frame_segments(digi.frames, digi.now_s)
+        top = 30.0
+        for state, (x, y) in segments.items():
+            self.frame_curves[state].setData(x, y)
+            if len(y):
+                top = max(top, float(y.max()) + 5.0)
+        self.level_plot.setYRange(-22, top, padding=0)
 
     def on_mesh_guide(self, *_):
         """Ajoute les canaux publics du guide à ceux déjà indiqués."""
