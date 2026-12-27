@@ -1,7 +1,7 @@
 """Décodeur LoRa (couche physique) sur le signal I/Q.
 
 En-tête explicite, SF7 à SF12, toutes les largeurs de bande, codages 4/5 à 4/8.  LoRaWAN, SF5/SF6 et
-l'en-tête implicite ne sont pas traités ; rien n'est déchiffré.
+l'en-tête implicite ne sont pas traités.  MeshCore : voir meshcore.py et meshcore_channels.py.
 
 Forme d'une trame :
 
@@ -302,6 +302,7 @@ class LoRaDecoder:
         self.recent = np.zeros((0, 2 * self.n), dtype=np.float32)    # spectres des dernières fenêtres
         self.track = None                                      # préambule en cours : dictionnaire
         self.packet = None                                     # trame alignée en cours de réception
+        self.channels = []                                     # MeshCore : canaux de groupe dont on possède la clé
         self.heard = {}                                        # MeshCore : paquets déjà vus -> nombre de réceptions
         self.nodes = {}                                        # MeshCore : nœuds annoncés -> nom, type, position
         self.detected = self.damaged = 0                       # préambules reconnus ; trames au CRC faux
@@ -632,4 +633,10 @@ class LoRaDecoder:
             self.nodes[node["id"]] = node
             while len(self.nodes) > 500:
                 self.nodes.pop(next(iter(self.nodes)))
+        if self.channels:
+            from .meshcore_channels import format_group_text, open_group_text
+            text = open_group_text(packet, self.channels)
+            if text is not None:
+                event["text"] = text
+                return format_group_text(text, packet, snr_db=snr, copies=copies)
         return format_packet(packet, snr_db=snr, copies=copies)

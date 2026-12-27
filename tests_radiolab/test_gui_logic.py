@@ -1431,3 +1431,34 @@ def test_meshcore_nodes_on_the_map(window):
     win.update_info()
     assert [p["icao"] for p in win._map_list()] == ["meshcore:00010203"]
     assert win._map_list()[0]["callsign"] == "Relais (MeshCore, répéteur)"
+
+
+def test_meshcore_channels_settings(window):
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 869_500_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.rx = Receiver(2_500_000.0)
+    r.rx.set_mode("LORA_MESH")
+    win.update_info()
+    assert [c.name for c in r.rx.digi.channels] == ["Public"] and win.mesh_info.text_ == "Canaux lus : Public"
+    win.mesh_hashtags.setText("#rouen"); win.mesh_private.setText("Club=" + "ab" * 16); win.on_mesh_channels()
+    win.update_info()
+    assert [c.name for c in r.rx.digi.channels] == ["Public", "#rouen", "Club"]
+    assert win.cfg["mesh_hashtags"] == "#rouen" and "abab" not in repr(win.cfg)          # la clé privée n'est pas enregistrée
+    assert "abab" not in win.mesh_info.text_
+    win.mesh_private.setText(""); win.on_mesh_guide(); win.on_mesh_guide()               # deux clics : pas de doublon
+    assert win.cfg["mesh_hashtags"] == "#rouen, #emergency, #info, #meteo, #test, #paca, #var, #toulon"
+    assert len(win._mesh_channels) == 9
+    win.mesh_public.setChecked(False); win.mesh_hashtags.setText(""); win.mesh_private.setText(""); win.on_mesh_channels()
+    win.update_info()
+    assert r.rx.digi.channels == [] and win.mesh_info.text_.startswith("Aucun canal")
