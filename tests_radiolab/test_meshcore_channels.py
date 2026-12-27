@@ -121,3 +121,8 @@ def test_decoder_shows_the_message_then_its_relayed_copy():
             assert "F4ABC: essai" in out[0] and "reçu en direct" in out[0] and "même message, 2e réception, relayé par 5066" in out[1]
         else:
             assert "canal=11 message chiffré" in out[0] and "essai" not in "".join(out)
+
+
+def test_channel_written_twice_is_kept_once():
+    channels, errors = mc.parse_channels(True, "#test, #toulon,#bot,#toulon, #test", "Club=" + "ab" * 16 + " ; Club=" + "ab" * 16)
+    assert [c.name for c in channels] == ["Public", "#test", "#toulon", "#bot", "Club"] and errors == []

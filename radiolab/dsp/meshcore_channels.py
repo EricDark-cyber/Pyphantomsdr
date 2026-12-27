@@ -170,7 +170,11 @@ def parse_channels(public=True, hashtags="", private=""):
             channels.append(Channel(name.strip() or "privé", parse_key(key)))
         except ValueError as e:
             errors.append("%s : %s" % (name.strip()[:20] if sep else "canal privé", e))
-    return channels, errors
+    # un canal écrit deux fois (bouton du guide puis saisie à la main) n'est gardé qu'une fois
+    kept = {}
+    for c in channels:
+        kept.setdefault((c.name, c.key), c)
+    return list(kept.values()), errors
 
 
 def region_code(name, packet):

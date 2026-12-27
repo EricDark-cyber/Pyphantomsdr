@@ -1573,13 +1573,16 @@ def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypat
     lines = journal.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2 and "MHz  [#emergency]" in lines[0] and "exercice d'alerte" in lines[0] and "même message" in lines[1]
     assert str(journal) == win.mesh_log_path and "essai un" not in journal.read_text(encoding="utf-8")   # rien d'avant la case cochée
+    send(bytes([(3 << 2) | 1, 0x40]) + bytes.fromhex("deadbeef"))          # un accusé : dans l'onglet « Paquets », pas dans les messages
+    assert "code deadbeef" in win.mesh_out.text_ and "exercice" not in win.mesh_out.text_ and len(d.chat.entries) == 2
+    win.on_digi_clear(); assert win.mesh_out.text_ == ""
     win.mesh_alert.setText(""); win.on_mesh_channels()
     send(group_packet(mc.hashtag_channel("#emergency"), "F4XYZ: fin d'exercice"))
     assert beeps == [1] and win.cfg["mesh_alert"] == "" and win.cfg["mesh_log"] is True
     win.mesh_chat_filter.setCurrentIndex(win.mesh_chat_filter.findData("#emergency"))
     assert win._mesh_chat_seen[2] == "#emergency"
     win.on_mesh_chat_clear()
-    assert d.chat.entries == {} and len(d.events) == 5
+    assert d.chat.entries == {} and len(d.events) == 6
     # tableau des nœuds : tri et clic
     entry = {"snr": None, "hops": 2, "count": 3, "last": time.time(), "signed": True}
     d.book.entries.update({"00010203": dict(entry, id="00010203", name="Relais", type="répéteur", lat=43.12, lon=5.93),
