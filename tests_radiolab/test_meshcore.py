@@ -3,7 +3,7 @@ import struct
 import numpy as np
 
 from radiolab.dsp import lora
-from radiolab.dsp.meshcore import MESH_CORE_RADIO_PRESET, format_packet, parse_packet
+from radiolab.dsp.meshcore import MESH_CORE_RADIO_PRESET, NodeBook, format_packet, parse_packet
 from radiolab.dsp.receiver import Receiver
 
 
@@ -120,4 +120,51 @@ def test_relayed_copies_and_nodes():
         out += decoder.process(np.zeros(20000, dtype=np.complex64))
     assert [e["copies"] for e in decoder.events] == [1, 2, 3] and len(out) == 3
     assert "réception du même paquet" not in out[0] and "(3e réception du même paquet)" in out[2] and "aa>bb" in out[2]
-    assert list(decoder.nodes) == ["00010203"] and decoder.nodes["00010203"]["name"] == "Relais d'essai"
+    nodes = decoder.nodes
+    assert set(nodes) == {"00010203", "aa", "bb"} and nodes["00010203"]["name"] == "Relais d'essai"
+    assert nodes["00010203"]["count"] == 3 and nodes["00010203"]["hops"] == 2 and nodes["aa"]["type"] == nodes["bb"]["type"] == "relais"
+
+
+def test_node_book():
+    """Le niveau appartient à celui qu'on entend ; un relais prend son nom quand il s'annonce."""
+    book = NodeBook()
+    text = lambda path, route=1: parse_packet(_packet(route=route, payload_type=5, path=path, hash_size=2, payload=b"\x11" + bytes(34)))
+    book.hear(text(b""), 17.0, 100.0)                            # message reçu en direct : son auteur n'est pas relevé
+    assert book.entries == {}
+    book.hear(text(b"\x50\x66"), -4.0, 101.0)
+    book.hear(text(b"\x12\x34\x50\x66"), -6.0, 102.0)           # seul le DERNIER relais est celui qu'on entend
+    assert list(book.entries) == ["5066"] and book.entries["5066"]["snr"] == -6.0 and book.entries["5066"]["count"] == 2
+    book.hear(text(b"\x77\x88", route=2), 3.0, 103.0)            # route imposée : le chemin reste à faire
+    assert list(book.entries) == ["5066"]
+    key = b"\x50\x66" + bytes(30)
+    data = key + advert(name="Relais du Faron")[32:]
+    book.hear(parse_packet(_packet(payload_type=4, path=b"\x12\x34", hash_size=2, payload=data)), 5.0, 104.0)
+    assert set(book.entries) == {"50660000", "1234"}
+    node = book.entries["50660000"]
+    assert (node["name"], node["type"], node["hops"], node["snr"], node["count"]) == ("Relais du Faron", "répéteur", 1, -6.0, 3)
+    book.hear(text(b"\x50\x66"), -3.0, 105.0)                    # désormais reconnu par son nom
+    assert set(book.entries) == {"50660000", "1234"} and book.entries["50660000"]["snr"] == -3.0 and book.entries["50660000"]["hops"] == 0
+    for i in range(NodeBook.LIMIT + 50):
+        book.hear(text(struct.pack(">H", i)), 0.0, 200.0 + i)
+    assert len(book.entries) == NodeBook.LIMIT
+
+
+def test_sf7_and_sf8_at_the_same_time():
+    raw = _packet(payload_type=5, path=b"\xaa\xbb", hash_size=2, payload=b"\x11" + bytes(34))
+    receiver = Receiver(2_500_000)
+    receiver.set_mode("LORA_MESH")
+    assert receiver.digi.status().startswith("LoRa : SF7 et SF8, 62.5 kHz, MeshCore")
+    decoder = lora.LoRaDecoder(125000, bandwidth=62500, spreading_factor=8, meshcore=True, also=(7, 8))
+    rng = np.random.default_rng(5)
+    parts = [np.zeros(30000, dtype=np.complex64)]
+    for sf, cr in ((8, 8), (7, 5), (8, 8), (7, 5)):
+        parts += [lora.encode_lora_packet(raw, 125000, 62500, sf, cr, True, 32), np.zeros(9000, dtype=np.complex64)]
+    x = np.concatenate(parts)
+    x = x + 0.7 * (rng.standard_normal(len(x)) + 1j * rng.standard_normal(len(x)))
+    out = []
+    for i in range(0, len(x), 5000):
+        out += decoder.process(x[i:i + 5000].astype(np.complex64))
+    out += decoder.flush()
+    assert sorted(e["sf"] for e in decoder.events) == [7, 7, 8, 8] and len(out) == 4 and decoder.damaged == 0
+    assert sorted(e["copies"] for e in decoder.events) == [1, 2, 3, 4]       # une seule mémoire pour les deux
+    assert sum("SF7" in m for m in out) == 2 and not any("SF8" in m for m in out)

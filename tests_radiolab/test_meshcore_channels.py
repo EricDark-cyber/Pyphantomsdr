@@ -73,6 +73,28 @@ def test_odd_messages():
     assert mc.open_group_text(direct, [public]) is None
 
 
+def with_region(raw, code):
+    return bytes([raw[0] & ~3]) + struct.pack("<HH", code, 0) + raw[1:]
+
+
+def test_region():
+    """Le code d'un paquet dépend de son contenu : la même région donne un code différent à chaque message."""
+    codes = set()
+    for text in ("un", "deux"):
+        plain = parse_packet(group_packet(mc.public_channel(), text))
+        assert mc.packet_region(plain) == ""
+        for name in ("fr-pac", "fr-83", "tln"):
+            code = mc.region_code(name, plain)
+            codes.add(code)
+            packet = parse_packet(with_region(group_packet(mc.public_channel(), text), code))
+            assert mc.packet_region(packet) == name
+            assert mc.packet_region(packet, ("eu",)) == "inconnue (%04X)" % code
+            got = mc.open_group_text(packet, [mc.public_channel()])
+            assert "région " + name in mc.format_group_text(got, packet, region=mc.packet_region(packet))
+    assert len(codes) == 6
+    assert mc.parse_regions("#FR-76, ma-ville")[:2] == ("fr-76", "ma-ville") and "fr-pac" in mc.parse_regions("")
+
+
 def test_settings():
     channels, errors = mc.parse_channels(True, "#test, rouen;#test2 ", "Club=" + "00" * 16 + " ; Cave = izOH6cXN6mrJ5e26oRXNcg==")
     assert [c.name for c in channels] == ["Public", "#test", "#rouen", "#test2", "Club", "Cave"] and errors == []

@@ -156,7 +156,8 @@ class SdrWorker(QThread):
                     config = {"bandwidth": MESH_CORE_RADIO_PRESET["bandwidth"],
                               "spreading_factor": MESH_CORE_RADIO_PRESET["spreading_factor"],
                               "cr": MESH_CORE_RADIO_PRESET["cr"],
-                              "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True}
+                              "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True,
+                              "also": MESH_CORE_RADIO_PRESET["also"]}
                 else:
                     config = {"bandwidth": self.demod.bw, "spreading_factor": self.lora_spreading_factor,
                               "cr": self.lora_cr, "preamble": self.lora_preamble, "meshcore": self.lora_meshcore}

@@ -404,6 +404,13 @@ durée du symbole, le débit, le cycle, le type Costas, le centre audio et l’�
 Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,618 MHz, SF8,
 62,5 kHz : le réglage du réseau français). SF7 à SF12, en-tête explicite, codages 4/5 à 4/8.
 
+- **Deux réglages à la fois** : MeshCore est écouté en SF8 (réseau français) et en SF7 (d'autres réseaux) ; une
+  trame SF7 est signalée comme telle. Les deux partagent le filtre du canal.
+- **Nœuds entendus** (tableau) : ceux qui s'annoncent et les relais qui répètent les paquets, avec leur niveau
+  quand on les entend directement. Un relais n'a de nom qu'après son annonce. Les auteurs des messages n'y
+  figurent pas, et la liste n'est pas enregistrée.
+- **Région** : un paquet ne porte qu'un code calculé à partir du nom de la région ; RadioLab le compare aux noms
+  qu'il connaît (guide Var / Toulon, régions françaises, et ceux ajoutés dans les réglages).
 - **Affiché** : type de paquet, route, chemin (relais traversés), niveau, nombre de réceptions du même
   paquet (chaque relais le répète). Les **annonces** des nœuds, émises en clair, donnent leur nom, leur
   type et leur position éventuelle, placée sur la carte pendant 24 h. Leur signature n'est pas vérifiée.
