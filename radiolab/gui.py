@@ -16,6 +16,7 @@ from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
+from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
 from .dsp.metar import MetarCollector, format_metar
@@ -1172,6 +1173,31 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.meter_status); form.addRow(hint)
 
         # ---- onglet Décodage
+        box = Section("MeshCore (mes canaux)"); form = QtWidgets.QFormLayout(box); dec_tab.addWidget(box)
+        self.mesh_public = QtWidgets.QCheckBox("Lire le canal Public")
+        self.mesh_public.setChecked(bool(cfg.get("mesh_public", True)))
+        self.mesh_public.setToolTip("Le canal ouvert à tous : sa clé est publiée par MeshCore et installée dans tous les appareils.")
+        self.mesh_public.toggled.connect(self.on_mesh_channels)
+        self.mesh_hashtags = QtWidgets.QLineEdit(str(cfg.get("mesh_hashtags", "")))
+        self.mesh_hashtags.setPlaceholderText("#test, #rouen")
+        self.mesh_hashtags.setToolTip("Les canaux « # » que tu suis, séparés par des virgules, écrits exactement comme sur ton appareil.")
+        self.mesh_hashtags.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_guide = QtWidgets.QPushButton("Ajouter les canaux du guide Var / Toulon")
+        self.mesh_guide.setToolTip("Canaux publics du guide de démarrage : " + ", ".join(GUIDE_HASHTAGS))
+        self.mesh_guide.clicked.connect(self.on_mesh_guide)
+        self.mesh_private = QtWidgets.QLineEdit("")
+        self.mesh_private.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.mesh_private.setPlaceholderText("nom=clé ; nom=clé — non enregistré")
+        self.mesh_private.setToolTip("Tes canaux privés : la clé (hexadécimal ou base64) se lit dans l'application MeshCore, en partageant le canal.\n"
+                                     "Le lien de partage « meshcore://channel/add?... » convient aussi.\n"
+                                     "Elle n'est jamais enregistrée : à ressaisir à chaque lancement.")
+        self.mesh_private.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_info = QtWidgets.QLabel(""); self.mesh_info.setWordWrap(True)
+        form.addRow(self.mesh_public); form.addRow("Canaux #", self.mesh_hashtags); form.addRow(self.mesh_guide)
+        form.addRow("Canaux privés", self.mesh_private); form.addRow(self.mesh_info)
+        self._mesh_channels = []
+        self.on_mesh_channels()
+
         box = Section("Décodage numérique (RTTY, PSK, CW, packet)"); form = QtWidgets.QFormLayout(box)
         dec_tab.addWidget(box)
         self.digi_kind = QtWidgets.QComboBox()
@@ -2028,7 +2054,7 @@ class MainWindow(QtWidgets.QMainWindow):
         is_psk = kind in ("PSK31", "PSK63")
         is_image = kind in ("FAX", "SSTV", "HELL")
         is_tetra = tetra
-        show_aviation = kind in ("METAR", "SIGMET") or (kind is None and not tetra)
+        show_aviation = kind in ("METAR", "SIGMET") or (kind is None and not iq_analysis)      # LoRa, TETRA... : place au texte
 
         # FT8/FT4 : liste de messages uniquement
         if hasattr(self, "ft8_frame"):
@@ -2729,6 +2755,8 @@ class MainWindow(QtWidgets.QMainWindow):
         tone = rx.ctcss_hz if rx.mode == "NFM" else None
         self.ctcss_label.setText("%.1f Hz" % tone if tone else "—")
         self.dcs_label.setText((rx.dcs_label if rx.mode == "NFM" else None) or "—")
+        if rx.mode == "LORA_MESH" and rx.digi is not None and getattr(rx.digi, "channels", None) is not self._mesh_channels:
+            rx.digi.channels = self._mesh_channels
         new = ""
         while rx.digi_text:
             new += rx.digi_text.popleft()
@@ -3364,6 +3392,21 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._map_put("hfdl", ac["id"], "%s (HFDL %s)" % (ac.get("flight") or ac["id"], ac.get("utc", "")), ac["lat"], ac["lon"])
             for gs in list(getattr(d, "ground", {}).values()):
                 self._map_put("hfdl-sol", gs["id"], gs["name"], gs["lat"], gs["lon"])
+
+    def on_mesh_channels(self, *_):
+        """Canaux MeshCore à lire.  Les clés privées ne sont ni enregistrées ni affichées."""
+        self.cfg["mesh_public"] = self.mesh_public.isChecked()
+        self.cfg["mesh_hashtags"] = str(self.mesh_hashtags.text()).strip()
+        self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
+        names = ", ".join(c.name for c in self._mesh_channels)
+        self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
+
+    def on_mesh_guide(self, *_):
+        """Ajoute les canaux publics du guide à ceux déjà indiqués."""
+        have = [c for c in str(self.mesh_hashtags.text()).replace(";", ",").replace(" ", ",").split(",") if c]
+        known = {"#" + c.lstrip("#") for c in have}
+        self.mesh_hashtags.setText(", ".join(have + [c for c in GUIDE_HASHTAGS if c not in known]))
+        self.on_mesh_channels()
 
     def on_metar_clear(self):
         self.metar.clear()

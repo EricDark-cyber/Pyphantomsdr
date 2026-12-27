@@ -407,7 +407,11 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 - **Affiché** : type de paquet, route, chemin (relais traversés), niveau, nombre de réceptions du même
   paquet (chaque relais le répète). Les **annonces** des nœuds, émises en clair, donnent leur nom, leur
   type et leur position éventuelle, placée sur la carte pendant 24 h. Leur signature n'est pas vérifiée.
-- **Non affiché** : le contenu des messages. Il est chiffré, et RadioLab ne le déchiffre pas.
+- **Messages de groupe** (section *MeshCore (mes canaux)*) : lus en clair pour les canaux dont on possède la
+  clé. Le canal **Public** l'est d'office : sa clé est publiée par MeshCore et présente dans tous les
+  appareils. On peut ajouter des canaux `#nom` (la clé vient du nom ; un bouton ajoute ceux du guide Var /
+  Toulon) et des canaux privés (`nom=clé` ou lien `meshcore://` ; la clé n'est jamais enregistrée). Aucune clé n'est cherchée ni devinée.
+- **Non lus** : les canaux non indiqués et les messages directs d'une personne à une autre.
 - **Méthode** (`dsp/lora.py`) : chaque symbole est multiplié par la rampe inverse, une FFT donne sa valeur.
   L'écoute permanente ne coûte que deux FFT par symbole, et chaque échantillon n'est regardé qu'une fois.
 
