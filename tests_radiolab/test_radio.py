@@ -228,3 +228,25 @@ def test_reset_tetra_preserves_voice_and_manual_timeslot():
     assert rx.tetra_voice_pipeline.timeslot == 2
     assert rx.digi.timeslot_filter == 2
     rx.tetra_voice_pipeline.close()
+
+
+def test_audio_gaps_are_counted_only_when_sound_stops():
+    """Un mode sans son (LoRa, VDL2...) ne fournit rien à la carte son : ce silence n'est pas un « trou audio »."""
+    from radiolab.audio import AudioOutput
+    import collections, threading
+    out = AudioOutput.__new__(AudioOutput)                     # sans carte son : seuls la file et le compteur sont essayés
+    out.rate, out.max_samples, out.queue, out.count, out.lock, out.underruns, out.playing = 48000, 28800, collections.deque(), 0, threading.Lock(), 0, False
+    buffer = np.zeros((480, 2), dtype=np.float32)
+    for _ in range(50):                                        # rien à jouer depuis le début : pas un défaut
+        out._callback(buffer, 480, None, None)
+    assert out.underruns == 0
+    out.write(np.ones(1000, dtype=np.float32))
+    out._callback(buffer, 480, None, None); out._callback(buffer, 480, None, None)
+    assert out.underruns == 0 and buffer[0, 0] == 1.0
+    out._callback(buffer, 480, None, None)                     # il restait 40 échantillons : le son s'interrompt, un trou
+    assert out.underruns == 1 and buffer[39, 1] == 1.0 and buffer[40, 0] == 0.0
+    for _ in range(50):                                        # le silence qui suit n'en ajoute pas
+        out._callback(buffer, 480, None, None)
+    assert out.underruns == 1
+    out.write(np.ones(100, dtype=np.float32)); out._callback(buffer, 480, None, None)
+    assert out.underruns == 2

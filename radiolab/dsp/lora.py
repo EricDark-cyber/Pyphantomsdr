@@ -27,7 +27,8 @@ quart de rampe, qui n'existe pas : elle ne lisait aucune trame réelle.)
   3. Alignement : une rampe montante se décale de (temps + fréquence), une descendante de
      (fréquence - temps) ; les deux ensemble donnent l'instant exact et l'écart de fréquence.
   4. Lecture : le paquet est recalé (temps et fréquence, fractions comprises), puis lu par groupes de
-     16 symboles en suivant la dérive de l'horloge ET de la fréquence de l'émetteur.
+     16 symboles en suivant la dérive de l'horloge ET de la fréquence de l'émetteur.  La recherche (2)
+     continue pendant ce temps : une trame plus forte qui arrive par-dessus est lue elle aussi.
   5. Décodage « souple » : chaque bit garde sa vraisemblance jusqu'au code de Hamming.
 
 Faits tirés de la littérature : Tapparel et al., « An Open-Source LoRa Physical Layer Prototype on GNU
@@ -43,7 +44,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from .meshcore import NodeBook, format_packet, packet_key, parse_packet, path_hops
+from .meshcore import ChatLog, NodeBook, advert_signed, format_packet, packet_key, parse_packet, path_hops
 from .meshcore_channels import REGIONS, format_group_text, open_group_text, packet_region
 
 OS = 2                                  # échantillons par chip après le rééchantillonnage
@@ -332,6 +333,10 @@ class LoRaDecoder:
         self.heard = {}                                        # MeshCore : paquets déjà vus -> nombre de réceptions
         self.regions = REGIONS                                 # MeshCore : noms de régions à reconnaître
         self.book = NodeBook()                                 # MeshCore : nœuds et relais entendus
+        self.chat = ChatLog()                                  # MeshCore : messages de canal lus, répétitions regroupées
+        self.chat_as_text = True                               # faux : l'interface les montre dans sa liste, pas dans le texte
+        self.signatures = {}                                   # MeshCore : annonce déjà vérifiée -> signature juste ou non
+        self.received = 0                                      # trames lues depuis le début (`events` est borné)
         self.detected = self.damaged = 0                       # préambules reconnus ; trames au CRC faux
         self.last_snr = None
         self.history = collections.deque(maxlen=1500)
@@ -349,6 +354,10 @@ class LoRaDecoder:
             text += ", %d abîmée%s" % (self.damaged, "s" if self.damaged > 1 else "")
         if self.last_snr is not None:
             text += ", dernière à %+.0f dB" % self.last_snr
+        if self.frames:
+            text += " ; canal occupé %.0f %% du temps" % (100.0 * self.occupancy(60.0))
+        if self.book.forged:
+            text += " ; %d annonce%s à la signature fausse" % (self.book.forged, "s" if self.book.forged > 1 else "")
         return text
 
     # ---------------------------------------------------------------- flux
@@ -771,7 +780,8 @@ class LoRaDecoder:
         events.append(event)
         messages.append(message)
         del events[:-2000], messages[:-2000]
-        return message
+        self.owner.received += 1
+        return "" if event.get("silent") else message
 
     def _second_chance(self, p, header, mags):
         """CRC faux : le message est relu une fois avec le suivi nerveux, en repartant de la fin de l'en-tête.
@@ -813,6 +823,13 @@ class LoRaDecoder:
         o.heard[key] = copies
         while len(o.heard) > 500:
             o.heard.pop(next(iter(o.heard)))
+        advert = packet.get("advert")
+        if advert:                                             # signature : 3 ms de calcul, une seule fois par annonce
+            if key not in o.signatures:
+                o.signatures[key] = advert_signed(advert)
+                while len(o.signatures) > 500:
+                    o.signatures.pop(next(iter(o.signatures)))
+            advert["signed"] = o.signatures[key]
         o.book.hear(packet, snr, time.time())
         region = packet_region(packet, o.regions)
         event.update(copies=copies, region=region, hops=path_hops(packet))
@@ -820,5 +837,7 @@ class LoRaDecoder:
         text = open_group_text(packet, o.channels) if o.channels else None
         if text is not None:
             event["text"] = text
+            event["chat"], event["first"] = o.chat.add(key, text, packet, snr, region)
+            event["silent"] = not o.chat_as_text
             return format_group_text(text, packet, snr_db=snr, copies=copies, region=region, note=note)
         return format_packet(packet, snr_db=snr, copies=copies, region=region, note=note)

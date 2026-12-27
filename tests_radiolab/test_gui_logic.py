@@ -1437,7 +1437,7 @@ def test_meshcore_nodes_on_the_map(window):
     rows = gui.mesh_rows(r.rx.digi.book.entries)                 # le plus récent en haut
     assert [rows[0][c] for c in (0, 1, 2, 3, 4, 6)] == ["5066", "relais", "-4 dB", "en direct", "3", ""]
     assert [rows[1][c] for c in (0, 1, 2, 3, 6)] == ["Relais", "répéteur", "", "2 relais", "49.4400, 1.1000"]
-    assert len(rows[0]) == len(gui.MESH_COLUMNS) and win._mesh_seen == (id(r.rx.digi.book), r.rx.digi.book.changes)
+    assert len(rows[0]) == len(gui.MESH_COLUMNS) and win._mesh_seen[:2] == (id(r.rx.digi.book), r.rx.digi.book.changes)
     win.mesh_regions.setText("fr-76"); win.on_mesh_channels(); win.update_info()
     assert r.rx.digi.regions[0] == "fr-76" and "fr-pac" in r.rx.digi.regions and win.cfg["mesh_regions"] == "fr-76"
 
@@ -1471,3 +1471,151 @@ def test_meshcore_channels_settings(window):
     win.mesh_public.setChecked(False); win.mesh_hashtags.setText(""); win.mesh_private.setText(""); win.on_mesh_channels()
     win.update_info()
     assert r.rx.digi.channels == [] and win.mesh_info.text_.startswith("Aucun canal")
+
+
+def test_meshcore_table_functions():
+    """Ce que montrent les tableaux MeshCore : tri, âge, messages regroupés, alerte, frise des trames."""
+    assert [gui.ago(v) for v in (0, 9, 47, 89, 300, 5399, 7300, 200_000)] == [
+        "à l'instant", "à l'instant", "il y a 40 s", "il y a 80 s", "il y a 5 min", "il y a 90 min", "il y a 2 h", "il y a 2 j"]
+    node = lambda ident, **k: dict({"id": ident, "name": ident, "type": "relais", "lat": None, "lon": None, "snr": None, "hops": None,
+                                    "count": 1, "last": 1000.0, "signed": None}, **k)
+    entries = {"aa": node("aa", name="Zoé", snr=-3.0, count=5, last=1000.0),
+               "bb": node("bb", name="alpha", type="répéteur", lat=43.1, lon=5.9, hops=2, last=1100.0, signed=True),
+               "cc": node("cc", name="Mike", snr=12.0, hops=0, count=2, last=1200.0)}
+    order = lambda *a: [e["id"] for e in gui.mesh_nodes(entries, *a)]
+    assert order() == ["cc", "bb", "aa"]                         # sans tri : le plus récent en premier
+    assert order(0) == ["bb", "cc", "aa"] and order(0, True) == ["aa", "cc", "bb"]          # nom, sans tenir compte des majuscules
+    assert order(2) == ["cc", "aa", "bb"] and order(2, True) == ["aa", "cc", "bb"]          # niveau : les cases vides restent à la fin
+    assert order(4) == ["aa", "cc", "bb"] and order(5) == ["cc", "bb", "aa"] and order(6) == ["bb", "cc", "aa"]
+    assert order(8) == ["bb", "cc", "aa"] and order(99) == ["cc", "bb", "aa"]
+    rows = gui.mesh_rows(entries, 0, False, now=1400.0)
+    assert rows[0] == ("alpha", "répéteur", "", "2 relais", "1", "il y a 5 min", "43.1000, 5.9000", "bb", "vérifiée")
+    assert rows[1][5] == "il y a 3 min" and rows[1][8] == "" and len(rows[0]) == len(gui.MESH_COLUMNS)
+    assert len(gui.mesh_rows({str(i): node(str(i)) for i in range(150)})) == 100
+    # messages
+    from radiolab.dsp.meshcore import ChatLog, parse_packet
+    log = ChatLog()
+    packet = lambda path: parse_packet(bytes([(5 << 2) | 1, 0x40 | len(path) // 2]) + path + b"\x11" + bytes(34))
+    first = {"channel": "#test", "timestamp": 1_798_392_432, "text": "FR83-Eric-T-Deck: essai"}
+    log.add(b"a", first, packet(b""), 17.2, "fr-pac", now=1_798_392_440.0)
+    log.add(b"a", first, packet(b"\x50\x66"), -4.0, "fr-pac", now=1_798_392_441.0)
+    log.add(b"a", first, packet(b"\x12\x34\x50\x66"), -6.0, "fr-pac", now=1_798_392_443.0)
+    log.add(b"b", {"channel": "#emergency", "timestamp": 1_798_392_500, "text": "F4XYZ: exercice"}, packet(b"\x50\x66"), -5.0, "", now=1_798_392_502.0)
+    rows = gui.chat_rows(log.entries)
+    assert [r[1:] for r in rows] == [("#test", "FR83-Eric-T-Deck", "essai", "en direct, +17 dB · 2 répétitions", "fr-pac"),
+                                     ("#emergency", "F4XYZ", "exercice", "via 5066, -5 dB", "")]
+    assert len(rows[0]) == len(gui.CHAT_COLUMNS) and [r[2] for r in gui.chat_rows(log.entries, "#emergency")] == ["F4XYZ"]
+    details = gui.chat_details(log.entries[b"a"]).splitlines()
+    assert len(details) == 4 and details[0].startswith("Émis à") and "en direct, +17 dB" in details[1] and "relayé par 1234 > 5066, -6 dB" in details[3]
+    assert gui.chat_color("#test") == gui.chat_color("#test") and gui.chat_color("#test") in gui.CHAT_COLORS
+    names = gui.alert_names("#Emergency; meteo ,")
+    assert names == {"emergency", "meteo"} and gui.is_alert("#emergency", names) and gui.is_alert("#METEO", names)
+    assert not gui.is_alert("#test", names) and gui.alert_names("") == set() and not gui.is_alert("#emergency", set())
+    # frise
+    frames = [{"start": 100.0, "end": 100.5, "snr": 12.0, "sf": 8, "state": "lue", "overlap": False},
+              {"start": 130.0, "end": 130.4, "snr": -30.0, "sf": 8, "state": "abîmée", "overlap": True},
+              {"start": 139.8, "end": 140.2, "snr": None, "sf": 7, "state": "en-tête illisible", "overlap": False},
+              {"start": 20.0, "end": 20.5, "snr": 5.0, "sf": 8, "state": "lue", "overlap": False}]
+    seg = gui.frame_segments(frames, now=140.0)
+    assert seg["lue"][0].tolist() == [-40.0, -39.5] and seg["lue"][1].tolist() == [12.0, 12.0]      # celle d'il y a 2 minutes est sortie
+    assert seg["abîmée"][1].tolist() == [-20.0, -20.0] and len(seg["sans CRC"][0]) == 0
+    assert np.allclose(seg["en-tête illisible"][0], [-0.2, 0.0]) and seg["en-tête illisible"][1].tolist() == [-20.0, -20.0]
+    assert set(seg) == {state for state, _ in gui.FRAME_STATES}
+
+
+def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypatch):
+    from test_meshcore_channels import group_packet
+    from radiolab.dsp import lora, meshcore
+    from radiolab.dsp import meshcore_channels as mc
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 869_500_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.rx = Receiver(2_500_000.0)
+    r.rx.set_mode("LORA_MESH")
+    monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
+    beeps = []
+    monkeypatch.setattr(gui.QtWidgets, "QApplication", type("App", (), {"beep": staticmethod(lambda *a: beeps.append(1))}), raising=False)
+    assert win.mesh_alert.text_ == "#emergency" and win.mesh_log.isChecked() is False
+    win.mesh_hashtags.setText("#test, #emergency"); win.on_mesh_channels()
+
+    def send(raw):
+        wave = lora.encode_lora_packet(raw, fs=r.rx.fs_in, bandwidth=62_500, spreading_factor=8, cr=8, has_crc=True, preamble=32)
+        wave = np.concatenate([wave, np.zeros(int(r.rx.fs_in * 0.05), dtype=np.complex64)])
+        for position in range(0, len(wave), 50_000):
+            r.rx.process(wave[position:position + 50_000])
+        win.update_info()
+
+    win.update_info()
+    d = r.rx.digi
+    assert d.chat_as_text is False and win._timeline is True
+    send(group_packet(mc.hashtag_channel("#test"), "FR83-Eric-T-Deck: essai un"))
+    send(group_packet(mc.hashtag_channel("#test"), "FR83-Eric-T-Deck: essai un", b"\x50\x66"))       # répété par un relais
+    assert len(d.events) == 2 and len(d.chat.entries) == 1 and "essai un" not in win.digi_out.text_   # dans la liste, pas dans le texte
+    assert d.events[0]["message"].startswith("[#test] ") and d.events[1]["message"].startswith("    ↳ même message, 2e réception")
+    assert [win.mesh_chat_filter.itemData(i) for i in range(win.mesh_chat_filter.count())] == ["", "#test"]
+    assert beeps == [] and win.mesh_alarms == 0 and win.mesh_log_path is None and list(tmp_path.glob("MeshCore_*.log")) == []
+    win.mesh_log.setChecked(True)
+    send(group_packet(mc.hashtag_channel("#emergency"), "F4XYZ: exercice d'alerte"))
+    assert beeps == [1] and win.mesh_alarms == 1 and win._note[0].startswith("ALERTE MeshCore #emergency — F4XYZ : exercice d'alerte")
+    send(group_packet(mc.hashtag_channel("#emergency"), "F4XYZ: exercice d'alerte", b"\x50\x66"))    # sa répétition ne resonne pas
+    assert beeps == [1] and win.mesh_alarms == 1 and len(d.chat.entries) == 2
+    (journal,) = list(tmp_path.glob("MeshCore_*.log"))
+    lines = journal.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and "MHz  [#emergency]" in lines[0] and "exercice d'alerte" in lines[0] and "même message" in lines[1]
+    assert str(journal) == win.mesh_log_path and "essai un" not in journal.read_text(encoding="utf-8")   # rien d'avant la case cochée
+    win.mesh_alert.setText(""); win.on_mesh_channels()
+    send(group_packet(mc.hashtag_channel("#emergency"), "F4XYZ: fin d'exercice"))
+    assert beeps == [1] and win.cfg["mesh_alert"] == "" and win.cfg["mesh_log"] is True
+    win.mesh_chat_filter.setCurrentIndex(win.mesh_chat_filter.findData("#emergency"))
+    assert win._mesh_chat_seen[2] == "#emergency"
+    win.on_mesh_chat_clear()
+    assert d.chat.entries == {} and len(d.events) == 5
+    # tableau des nœuds : tri et clic
+    entry = {"snr": None, "hops": 2, "count": 3, "last": time.time(), "signed": True}
+    d.book.entries.update({"00010203": dict(entry, id="00010203", name="Relais", type="répéteur", lat=43.12, lon=5.93),
+                           "5066": dict(entry, id="5066", name="5066", type="relais", lat=None, lon=None, snr=-4.2, hops=0, signed=None)})
+    d.book.changes += 1
+    win.update_info()
+    assert [n["id"] for n in win._mesh_nodes] == ["00010203", "5066"]         # le relais 5066 était déjà là : le nouveau passe devant
+    win.on_mesh_sort(0); assert win._mesh_sort == (0, False) and [n["id"] for n in win._mesh_nodes] == ["5066", "00010203"]
+    win.on_mesh_sort(0); assert win._mesh_sort == (0, True) and [n["id"] for n in win._mesh_nodes] == ["00010203", "5066"]
+    win.on_mesh_sort(2); assert win._mesh_sort == (2, False) and [n["id"] for n in win._mesh_nodes] == ["5066", "00010203"]
+    opened = []
+    monkeypatch.setattr(gui.QtGui, "QDesktopServices", type("Services", (), {"openUrl": staticmethod(opened.append)}), raising=False)
+    win.adsb_map = None                                          # poste sans carte intégrée : la position s'ouvre dans le navigateur
+    win.on_mesh_node_click(1); assert "Position de Relais" in win._note[0] and len(opened) == 1
+    scripts = []
+    win.adsb_map = fakeqt.Any()
+    win.adsb_map.page = lambda: type("Page", (), {"runJavaScript": staticmethod(scripts.append)})
+    win.on_mesh_node_click(1)
+    assert "Carte centrée sur Relais" in win._note[0] and scripts[-1] == "focusOn(43.120000, 5.930000);" and len(opened) == 1
+    assert "meshcore:00010203" in win._map_points
+    win.on_mesh_node_click(0); assert win._note[0] == "5066 n'a pas annoncé de position"
+    win.on_mesh_node_click(7)                                    # ligne qui n'existe plus : sans effet
+    # réseau : un autre réglage radio
+    tuned = []
+    win.tune = lambda hz: tuned.append(hz)
+    names = [win.mesh_preset.itemData(i) for i in range(win.mesh_preset.count())]
+    assert names == [p[0] for p in meshcore.RADIO_PRESETS] and win.mesh_preset.currentData() == names[0]
+    assert "869,618 MHz, 62,5 kHz, SF8" in win.mesh_preset.itemText(0)
+    win.mesh_preset.setCurrentIndex(1); win.on_mesh_preset()
+    assert win.cfg["mesh_preset"] == names[1] and tuned == [869_525_000.0]
+    assert (r.rx.digi.bw, r.rx.digi.sf, r.rx.digi.others) == (250_000, 11, []) and r.rx.hi - r.rx.lo == 250_000.0
+    assert win.bw.value() == 250_000
+    win.update_info()
+    assert r.rx.digi.chat_as_text is False and [c.name for c in r.rx.digi.channels] == ["Public", "#test", "#emergency"]
+    r.rx = Receiver(2_500_000.0); r.rx.set_mode("LORA_MESH")     # récepteur recréé (nouvelle source) : le réglage choisi revient
+    win.update_info()
+    assert (r.rx.digi.bw, r.rx.digi.sf) == (250_000, 11) and tuned == [869_525_000.0]
+    win.mesh_preset.setCurrentIndex(0); win.on_mesh_preset()
+    assert (r.rx.digi.bw, r.rx.digi.sf, [o.sf for o in r.rx.digi.others]) == (62_500, 8, [7]) and tuned[-1] == 869_618_000.0

@@ -208,22 +208,29 @@ class Receiver:
                 self.lo, self.hi = MODES[mode][:2]
                 if mode == "CW":
                     self.lo, self.hi = self.cw_pitch - 250.0, self.cw_pitch + 250.0
+                if mode in ("LORA", "LORA_MESH"):             # la largeur du réglage choisi, pas celle par défaut
+                    half = 0.5 * float(self.lora_config[mode]["bandwidth"])
+                    self.lo, self.hi = -half, half
             self._build()
 
     def set_lora_config(self, mode="LORA", bandwidth=None, spreading_factor=None, cr=None,
-                        preamble=None, meshcore=None):
-        """Modifie un preset LoRa ; le recalcul a lieu si ce preset est actif."""
+                        preamble=None, meshcore=None, also=None):
+        """Modifie un preset LoRa ; le recalcul a lieu si ce preset est actif.  `also` : autres SF écoutés en même temps."""
         if mode not in self.lora_config:
             raise ValueError("preset LoRa inconnu : %s" % mode)
         config = dict(self.lora_config[mode])
         values = {"bandwidth": bandwidth, "spreading_factor": spreading_factor,
-                  "cr": cr, "preamble": preamble, "meshcore": meshcore}
+                  "cr": cr, "preamble": preamble, "meshcore": meshcore, "also": None if also is None else tuple(also)}
         config.update({key: value for key, value in values.items() if value is not None})
         from .lora import LoRaDecoder
         LoRaDecoder(max(float(self.fs_in), float(config["bandwidth"])), **config)
-        self.lora_config[mode] = config
-        if self.mode == mode:
-            self._build()
+        with self.lock:
+            if self.mode == mode and self.fs_in < config["bandwidth"]:
+                raise ValueError("La bande LoRa demandée dépasse le débit des échantillons complexes")
+            self.lora_config[mode] = config
+            if self.mode == mode:
+                self.lo, self.hi = -0.5 * float(config["bandwidth"]), 0.5 * float(config["bandwidth"])
+                self._build()
 
     def set_offset(self, offset_hz):
         """Écart entre la fréquence écoutée et la fréquence centrale du récepteur."""

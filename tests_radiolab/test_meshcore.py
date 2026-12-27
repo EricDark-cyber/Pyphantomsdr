@@ -1,8 +1,10 @@
+import hashlib
 import struct
 
 import numpy as np
 
-from radiolab.dsp import lora
+from radiolab.dsp import ed25519, lora
+from radiolab.dsp import meshcore
 from radiolab.dsp.meshcore import MESH_CORE_RADIO_PRESET, NodeBook, format_packet, parse_packet
 from radiolab.dsp.receiver import Receiver
 
@@ -84,13 +86,32 @@ def test_pyphantom_meshcore_mode_exposes_iq():
     assert np.all(demod.analysis_iq == 0)
 
 
-def advert(name="Relais d'essai", kind=2, lat=49.44, lon=1.1, flags=0x90):
+def sign(seed, message):
+    """Clé publique et signature Ed25519 (RFC 8032) : pour fabriquer les annonces d'essai.  Le logiciel, lui, ne sait
+    que vérifier."""
+    h = hashlib.sha512(seed).digest()
+    a = (int.from_bytes(h[:32], "little") & ((1 << 254) - 8)) | (1 << 254)
+    public = ed25519._bytes(ed25519._mul(a, ed25519.BASE))
+    r = int.from_bytes(hashlib.sha512(h[32:] + message).digest(), "little") % ed25519.ORDER
+    point = ed25519._bytes(ed25519._mul(r, ed25519.BASE))
+    k = int.from_bytes(hashlib.sha512(point + public + message).digest(), "little") % ed25519.ORDER
+    return public, point + ((r + k * a) % ed25519.ORDER).to_bytes(32, "little")
+
+
+SEED = bytes(range(32))
+NODE = sign(SEED, b"")[0][:4].hex()                           # identifiant du nœud d'essai : début de sa clé publique
+
+
+def advert(name="Relais d'essai", kind=2, lat=49.44, lon=1.1, flags=0x90, seed=SEED):
+    """Annonce signée, comme en émet un vrai nœud."""
     data = bytes([flags | kind])
     if flags & 0x10:
         data += struct.pack("<ii", round(lat * 1e6), round(lon * 1e6))
     if flags & 0x80:
         data += name.encode()
-    return bytes(range(32)) + struct.pack("<I", 1_798_000_000) + bytes(64) + data
+    stamp = struct.pack("<I", 1_798_000_000)
+    public = sign(seed, b"")[0]
+    return public + stamp + sign(seed, public + stamp + data[:32])[1] + data
 
 
 def test_advert_group_and_anonymous_request():
@@ -108,6 +129,7 @@ def test_advert_group_and_anonymous_request():
     assert group["channel_hash"] == 0x11 and "canal=11 message chiffré (32 octets)" in format_packet(group)
     anon = parse_packet(_packet(payload_type=7, payload=b"\x42" + bytes(range(32)) + b"\x01\x02" + bytes(16)))
     assert anon["destination_hash"] == 0x42 and "de=00010203 dst=42" in format_packet(anon)
+    assert packet["advert"]["signed"] is None and "signature" not in format_packet(packet)      # pas encore vérifiée : rien n'est dit
 
 
 def test_relayed_copies_and_nodes():
@@ -121,8 +143,9 @@ def test_relayed_copies_and_nodes():
     assert [e["copies"] for e in decoder.events] == [1, 2, 3] and len(out) == 3
     assert "réception du même paquet" not in out[0] and "(3e réception du même paquet)" in out[2] and "aa>bb" in out[2]
     nodes = decoder.nodes
-    assert set(nodes) == {"00010203", "aa", "bb"} and nodes["00010203"]["name"] == "Relais d'essai"
-    assert nodes["00010203"]["count"] == 3 and nodes["00010203"]["hops"] == 2 and nodes["aa"]["type"] == nodes["bb"]["type"] == "relais"
+    assert set(nodes) == {NODE, "aa", "bb"} and nodes[NODE]["name"] == "Relais d'essai" and nodes[NODE]["signed"] is True
+    assert nodes[NODE]["count"] == 3 and nodes[NODE]["hops"] == 2 and nodes["aa"]["type"] == nodes["bb"]["type"] == "relais"
+    assert "signature vérifiée" in out[0] and len(decoder.signatures) == 1      # vérifiée une fois, pas à chaque copie
 
 
 def test_node_book():
@@ -168,3 +191,109 @@ def test_sf7_and_sf8_at_the_same_time():
     assert sorted(e["sf"] for e in decoder.events) == [7, 7, 8, 8] and len(out) == 4 and decoder.damaged == 0
     assert sorted(e["copies"] for e in decoder.events) == [1, 2, 3, 4]       # une seule mémoire pour les deux
     assert sum("SF7" in m for m in out) == 2 and not any("SF8" in m for m in out)
+
+
+def test_ed25519_official_vectors():
+    """RFC 8032, section 7.1 : clé secrète, clé publique, message, signature."""
+    vectors = (
+        ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+         "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+        ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+         "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+        ("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+         "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"))
+    for secret, public, message, signature in vectors:
+        public, message, signature = (bytes.fromhex(v) for v in (public, message, signature))
+        assert sign(bytes.fromhex(secret), message) == (public, signature)
+        assert ed25519.verify(public, message, signature)
+        assert not ed25519.verify(public, message + b"x", signature)
+        assert not ed25519.verify(public, message, signature[:32] + bytes([signature[32] ^ 1]) + signature[33:])
+        assert not ed25519.verify(public, message, bytes([signature[0] ^ 4]) + signature[1:])
+        assert not ed25519.verify(bytes([public[0] ^ 1]) + public[1:], message, signature)
+    assert not ed25519.verify(bytes(32), b"", bytes(64)) and not ed25519.verify(b"court", b"", bytes(64))
+    assert not ed25519.verify(vectors and bytes.fromhex(vectors[0][1]), b"", b"\xff" * 64)      # nombre hors limites
+
+
+def test_forged_advert_is_set_aside():
+    """Une annonce qui porte la clé d'un nœud mais un autre nom (ou une autre position) : la signature ne colle
+    plus.  Elle est signalée, et n'entre ni dans la liste des nœuds ni sur la carte."""
+    good = advert(name="Relais du Faron")
+    forged = good[:100] + advert(name="Relais du Baou")[100:]              # la signature de l'un, le contenu de l'autre
+    assert meshcore.advert_signed(parse_packet(_packet(payload_type=4, payload=good))["advert"]) is True
+    assert meshcore.advert_signed(parse_packet(_packet(payload_type=4, payload=forged))["advert"]) is False
+    long = advert(name="Un nom de relais vraiment très long, plus de trente-deux octets")      # signé sur ses 32 premiers octets
+    assert meshcore.advert_signed(parse_packet(_packet(payload_type=4, payload=long))["advert"]) is True
+    decoder = lora.LoRaDecoder(125000, bandwidth=62500, spreading_factor=8, meshcore=True)
+    out = []
+    for payload in (forged, good, forged):
+        raw = _packet(payload_type=4, payload=payload)
+        out += decoder.process(lora.encode_lora_packet(raw, fs=125000, bandwidth=62500, spreading_factor=8, cr=8, has_crc=True, preamble=32))
+        out += decoder.process(np.zeros(20000, dtype=np.complex64))
+    assert "SIGNATURE FAUSSE" in out[0] and "Relais du Baou" in out[0] and "signature vérifiée" in out[1] and "SIGNATURE FAUSSE" in out[2]
+    assert list(decoder.nodes) == [NODE] and decoder.nodes[NODE]["name"] == "Relais du Faron" and decoder.nodes[NODE]["signed"] is True
+    assert decoder.book.forged == 2 and "2 annonces à la signature fausse" in decoder.status()
+
+
+def test_trace_control_and_ack_are_shown_in_clear():
+    # trace : le demandeur veut passer par a1, b2 puis c3 ; deux relais l'ont déjà fait suivre et ont noté leur niveau
+    payload = struct.pack("<II", 0x1A2B3C4D, 0) + b"\x00" + bytes.fromhex("a1b2c3")
+    packet = parse_packet(_packet(route=2, payload_type=9, path=struct.pack("bb", 22, -13), payload=payload))
+    assert packet["trace"] == {"tag": 0x1A2B3C4D, "auth": 0, "flags": 0, "route": ["a1", "b2", "c3"], "snr": [5.5, -3.25]}
+    line = format_packet(packet, snr_db=4.0)
+    assert "TRACE DIRECT +4 dB" in line and "trace n° 1a2b3c4d : a1 (+6 dB) > b2 (-3 dB) > c3 — 2 relais passés sur 3" in line
+    done = parse_packet(_packet(route=2, payload_type=9, path=struct.pack("bbb", 22, -13, 8), payload=payload))
+    assert "c3 (+2 dB) — arrivée au bout" in format_packet(done)
+    wide = struct.pack("<II", 7, 0) + b"\x01" + bytes.fromhex("a1b2c3d4")                   # identifiants de 2 octets
+    assert parse_packet(_packet(route=2, payload_type=9, payload=wide))["trace"]["route"] == ["a1b2", "c3d4"]
+    assert parse_packet(_packet(route=2, payload_type=9, payload=b"\x01\x02\x03"))["error"] == "trace incomplète"
+    book = NodeBook()
+    book.hear(packet, 4.0, 1.0)                                  # les niveaux d'une trace ne sont pas des relais
+    assert book.entries == {}
+    # contrôle : recherche des répéteurs voisins, puis la réponse de l'un d'eux
+    ask = parse_packet(_packet(route=2, payload_type=11, payload=bytes([0x81, 1 << 2]) + bytes.fromhex("0badcafe") + bytes(4)))
+    assert ask["control"] == {"kind": "discover_req", "types": ["répéteur"], "tag": "0badcafe"}
+    assert "recherche des voisins (répéteur) n° 0badcafe" in format_packet(ask)
+    answer = parse_packet(_packet(route=2, payload_type=11, payload=bytes([0x92, 0xF4]) + bytes.fromhex("0badcafe") + bytes(range(0x50, 0x58))))
+    assert answer["control"]["snr"] == -3.0 and answer["control"]["key"][:4].hex() == "50515253"
+    assert "réponse de répéteur 50515253 à la recherche n° 0badcafe : il a reçu la demande à -3 dB" in format_packet(answer)
+    other = parse_packet(_packet(route=2, payload_type=11, payload=b"\x10\x00\x01"))
+    assert other["control"] is None and "3 octets de payload" in format_packet(other)
+    # accusé de réception : un code, rien d'autre (il renvoie à un message privé, que l'on ne lit pas)
+    ack = parse_packet(_packet(payload_type=3, payload=bytes.fromhex("deadbeef")))
+    assert "accusé de réception, code deadbeef" in format_packet(ack)
+
+
+def test_radio_presets():
+    names = [p[0] for p in meshcore.RADIO_PRESETS]
+    assert len(set(names)) == len(names) and names[0].endswith("(France)")
+    france = meshcore.radio_preset(names[0])
+    assert {k: france[k] for k in ("frequency_hz", "bandwidth", "spreading_factor", "cr", "preamble", "also")} == {
+        k: MESH_CORE_RADIO_PRESET[k] for k in ("frequency_hz", "bandwidth", "spreading_factor", "cr", "preamble", "also")}
+    wide = meshcore.radio_preset("Europe / Royaume-Uni, longue portée")
+    assert (wide["frequency_hz"], wide["bandwidth"], wide["spreading_factor"], wide["preamble"]) == (869_525_000, 250_000, 11, 16)
+    assert meshcore.radio_preset("inconnu") is None
+    for name in names:                                           # chaque réglage se règle vraiment sur le récepteur
+        preset = meshcore.radio_preset(name)
+        receiver = Receiver(2_500_000)
+        receiver.set_mode("LORA_MESH")
+        receiver.set_lora_config("LORA_MESH", preset["bandwidth"], preset["spreading_factor"], preset["cr"], preset["preamble"], True, also=preset["also"])
+        d = receiver.digi
+        assert (d.bw, d.sf, sorted(o.sf for o in d.others)) == (preset["bandwidth"], preset["spreading_factor"], sorted(preset["also"])), name
+        assert receiver.hi - receiver.lo >= preset["bandwidth"]
+
+
+def test_chat_log_folds_the_relayed_copies():
+    from radiolab.dsp.meshcore import ChatLog
+    log = ChatLog()
+    packet = lambda path: parse_packet(_packet(payload_type=5, path=path, hash_size=2, payload=b"\x11" + bytes(34)))
+    message = {"channel": "#test", "timestamp": 1_798_392_432, "text": "FR83-Eric-T-Deck: essai : un, deux"}
+    entry, first = log.add(b"k1", message, packet(b""), 17.0, "fr-pac", now=100.0)
+    assert first and (entry["channel"], entry["author"], entry["text"], entry["region"]) == ("#test", "FR83-Eric-T-Deck", "essai : un, deux", "fr-pac")
+    again, first = log.add(b"k1", message, packet(b"\x50\x66"), -4.0, "fr-pac", now=101.0)
+    assert not first and again is entry and [r["hops"] for r in entry["receptions"]] == [[], ["5066"]]
+    other, first = log.add(b"k2", {"channel": "Public", "timestamp": 5, "text": "sans auteur"}, packet(b""), 3.0, now=102.0)
+    assert first and other["author"] == "" and other["text"] == "sans auteur" and other["serial"] == entry["serial"] + 1
+    assert log.channels() == ["#test", "Public"] and log.changes == 3
+    for i in range(ChatLog.LIMIT + 20):
+        log.add(b"n%d" % i, message, packet(b""), 0.0, now=200.0 + i)
+    assert len(log.entries) == ChatLog.LIMIT and b"k1" not in log.entries

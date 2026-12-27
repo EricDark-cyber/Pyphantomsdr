@@ -404,16 +404,39 @@ durée du symbole, le débit, le cycle, le type Costas, le centre audio et l’�
 Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,618 MHz, SF8,
 62,5 kHz : le réglage du réseau français). SF7 à SF12, en-tête explicite, codages 4/5 à 4/8.
 
+- **Réseau** (section *MeshCore*) : liste des réglages radio publiés (France et Royaume-Uni en bande étroite,
+  Europe longue portée, Portugal, États-Unis / Canada, Australie, Nouvelle-Zélande). En choisir un règle le
+  décodeur et accorde le récepteur. Seul le réglage français a été vérifié sur l'air.
+- **Messages** (onglet) : un message par ligne — heure, canal, auteur, texte, région — avec un filtre par
+  canal et une couleur par canal. Les répétitions par les relais sont comptées dans la ligne du message
+  (détail dans son infobulle) au lieu d'ajouter des lignes.
+- **Alerte sonore** : un bip et la ligne en rouge pour un nouveau message sur les canaux indiqués
+  (`#emergency` par défaut). **Journal** (case à cocher, décochée par défaut) : chaque paquet reçu est
+  ajouté au fichier `MeshCore_AAAAMMJJ.log` du Bureau ; les messages de vos canaux y sont en clair.
+- **Frise des trames** : à la place du tracé de niveau, un trait par trame de la dernière minute, à la hauteur
+  de son niveau (vert : lue, rouge : abîmée, orange : sans CRC, gris : en-tête illisible) ; la ligne d'état
+  donne la part du temps où le canal est occupé.
+- **Trames qui se chevauchent** : la recherche continue pendant la lecture d'une trame. Si une trame plus
+  forte arrive par-dessus, c'est elle qui est lue (l'autre est comptée « abîmée ») ; à niveaux proches, on
+  en lit une, parfois les deux ; la plus faible des deux est en général perdue.
+- **Annonces vérifiées** : la signature Ed25519 de chaque annonce est contrôlée avec la clé qu'elle annonce
+  (`dsp/ed25519.py`, vérification seule). Une annonce à la signature fausse est signalée et n'entre ni dans
+  la liste des nœuds ni sur la carte. (Une annonce authentique *réémise* telle quelle reste valide.)
+- **Traces, recherches de voisins, accusés** : une trace de route montre les relais demandés et le niveau
+  noté par chacun ; les recherches de répéteurs voisins et leurs réponses sont lues ; un accusé de réception
+  n'affiche que son code (il renvoie à un message privé, qui n'est pas lu).
+
 - **Deux réglages à la fois** : MeshCore est écouté en SF8 (réseau français) et en SF7 (d'autres réseaux) ; une
   trame SF7 est signalée comme telle. Les deux partagent le filtre du canal.
-- **Nœuds entendus** (tableau) : ceux qui s'annoncent et les relais qui répètent les paquets, avec leur niveau
+- **Nœuds entendus** (onglet) : ceux qui s'annoncent et les relais qui répètent les paquets, avec leur niveau
   quand on les entend directement. Un relais n'a de nom qu'après son annonce. Les auteurs des messages n'y
-  figurent pas, et la liste n'est pas enregistrée.
+  figurent pas, et la liste n'est pas enregistrée. Un clic sur un titre de colonne trie, un clic sur un nœud
+  centre la carte sur lui ; « Dernière fois » s'écrit « il y a 5 min ».
 - **Région** : un paquet ne porte qu'un code calculé à partir du nom de la région ; RadioLab le compare aux noms
   qu'il connaît (guide Var / Toulon, régions françaises, et ceux ajoutés dans les réglages).
 - **Affiché** : type de paquet, route, chemin (relais traversés), niveau, nombre de réceptions du même
   paquet (chaque relais le répète). Les **annonces** des nœuds, émises en clair, donnent leur nom, leur
-  type et leur position éventuelle, placée sur la carte pendant 24 h. Leur signature n'est pas vérifiée.
+  type et leur position éventuelle, placée sur la carte pendant 24 h.
 - **Messages de groupe** (section *MeshCore (mes canaux)*) : lus en clair pour les canaux dont on possède la
   clé. Le canal **Public** l'est d'office : sa clé est publiée par MeshCore et présente dans tous les
   appareils. On peut ajouter des canaux `#nom` (la clé vient du nom ; un bouton ajoute ceux du guide Var /
@@ -430,8 +453,18 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 | Charge sur une réception réelle à 869,618 MHz (Airspy R2) | 57 % | 1,4 % |
 
 Sensibilité en SF8 / 62,5 kHz (synthèse) : 18 trames sur 20 lues à -10 dB, 12 sur 20 à -12 dB. Dix minutes de bruit :
-aucun message. La trame non lue vient d'un récepteur dont la fréquence tremble de plusieurs centaines de
-hertz pendant la trame. L'écart de fréquence accepté va jusqu'à ±15 kHz en 62,5 kHz de bande.
+aucun message. L'écart de fréquence accepté va jusqu'à ±15 kHz en 62,5 kHz de bande.
+
+**Fréquence qui glisse pendant la trame** (quartz qui chauffe) : le temps et la fréquence sont suivis
+séparément, groupe de symboles par groupe de symboles, et une trame au CRC faux est relue une fois avec un
+suivi plus nerveux. En synthèse (SF8 / 62,5 kHz, 1 point = 244 Hz) : une trame de 140 octets est lue avec un
+glissement de 8 points, une trame de 40 octets avec 2 points ; au-delà, elle est perdue. La trame réelle non
+lue des captures publiques vient d'un récepteur dont la fréquence saute de plusieurs points d'un symbole à
+l'autre : aucun suivi régulier ne la rattrape, elle reste non lue.
+
+**Fin de trame.** Le CRC de LoRa couvre mal les deux derniers octets. Une trame dont la fin a dû être
+corrigée presque partout (cas d'une autre émission par-dessus) est donc comptée « abîmée » même si son CRC
+tombe juste : c'est ce qui évitait une fausse lecture dans les essais de chevauchement.
 
 L'ancienne version ne pouvait lire aucune trame réelle : elle ignorait le mot de synchronisation, le quart
 de rampe et le vrai codage ; ses tests passaient parce que son émetteur d'essai avait les mêmes erreurs.
