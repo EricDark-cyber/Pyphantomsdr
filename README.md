@@ -410,6 +410,7 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 - **Messages** (onglet) : un message par ligne — heure, canal, auteur, texte, région — avec un filtre par
   canal et une couleur par canal. Les répétitions par les relais sont comptées dans la ligne du message
   (détail dans son infobulle) au lieu d'ajouter des lignes.
+- **Paquets** (onglet) : tout le reste en texte — annonces, traces, accusés, messages des canaux sans clé.
 - **Alerte sonore** : un bip et la ligne en rouge pour un nouveau message sur les canaux indiqués
   (`#emergency` par défaut). **Journal** (case à cocher, décochée par défaut) : chaque paquet reçu est
   ajouté au fichier `MeshCore_AAAAMMJJ.log` du Bureau ; les messages de vos canaux y sont en clair.

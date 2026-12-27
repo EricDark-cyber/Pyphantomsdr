@@ -587,6 +587,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_tabs = QtWidgets.QTabWidget()
         self.mesh_tabs.addTab(chat_page, "Messages")
         self.mesh_tabs.addTab(self.mesh_table, "Nœuds")
+        self.mesh_out = QtWidgets.QPlainTextEdit(); self.mesh_out.setReadOnly(True)
+        self.mesh_out.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
+        self.mesh_out.setPlaceholderText("Les autres paquets : annonces, traces, accusés, messages des canaux dont tu n'as pas la clé.")
+        self.mesh_tabs.addTab(self.mesh_out, "Paquets")
         self.mesh_tabs.setMaximumHeight(250)
         self.mesh_tabs.setVisible(False)
         self._mesh_seen = None                                 # (décodeur, compteur, tri, dizaine de secondes) du dernier remplissage
@@ -900,7 +904,7 @@ class MainWindow(QtWidgets.QMainWindow):
         col = QtWidgets.QVBoxLayout()
         self.right_panel = QtWidgets.QWidget()
         self.right_panel.setLayout(col)
-        self.right_panel.setMinimumWidth(50)
+        self.right_panel.setMinimumWidth(86)                   # de quoi lire « Contraste » et « Décalage » en entier
         self.right_panel.setMaximumWidth(180)
         self.splitter.addWidget(self.right_panel)
 
@@ -1382,6 +1386,12 @@ class MainWindow(QtWidgets.QMainWindow):
                                     "Seul le réglage français a été vérifié sur l'air ; les autres se vérifient dans l'application\n"
                                     "MeshCore (Réglages radio).  Un réglage hors liste : mode LORA, à régler à la main.")
         self.mesh_preset.activated.connect(self.on_mesh_preset)
+        # Sans cela, la liste réclame la largeur de son texte le plus long : le panneau de gauche, qui ne défile pas
+        # en largeur, voyait tous ses réglages coupés à droite.  Le texte entier se lit dans la liste dépliée.
+        self.mesh_preset.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.mesh_preset.setMinimumContentsLength(12)
+        self.mesh_preset.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        self.mesh_preset.view().setMinimumWidth(520)
         self.mesh_alert = QtWidgets.QLineEdit(str(cfg.get("mesh_alert", "#emergency")))
         self.mesh_alert.setPlaceholderText("#emergency, #meteo — vide : pas d'alerte")
         self.mesh_alert.setToolTip("Un bip, et la ligne en rouge, quand un NOUVEAU message arrive sur l'un de ces canaux\n"
@@ -2265,10 +2275,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if is_ft:
                 self.ft8_title.setText(f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
-        self.digi_out.setVisible(not is_image and not tetra)   # TETRA a son propre dock ; VDL2/LORA/ADSB978 passent par la fenêtre texte
         mesh = self.current_mode() == "LORA_MESH"
+        self.digi_out.setVisible(not is_image and not tetra and not mesh)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
         self.mesh_tabs.setVisible(mesh)
-        self.digi_out.setFixedHeight(110 if mesh else 180)     # MeshCore : les messages ont leur liste, le texte garde le reste
         # METAR / SIGMET : seulement si mode aviation ou aucun mode
         if hasattr(self, "metar_label"):
             self.metar_label.setVisible(show_aviation)
@@ -2369,6 +2378,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.radio.rx.digi_text.clear()
         self.digi_out.clear()
         self.digi_out.setPlainText("")
+        self.mesh_out.setPlainText("")
         if hasattr(self, "ft8_list"):
             self.ft8_list.clear()
 
@@ -3029,9 +3039,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 if at_bottom:
                     self.ft8_list.scrollToBottom()
             self._digi_buf = (self._digi_buf + new)[-6000:]
-            self.digi_out.setPlainText(self._digi_buf)
-            bar = self.digi_out.verticalScrollBar()
-            bar.setValue(bar.maximum())
+            for out in (self.digi_out, self.mesh_out) if rx.mode == "LORA_MESH" else (self.digi_out,):
+                out.setPlainText(self._digi_buf)
+                bar = out.verticalScrollBar()
+                bar.setValue(bar.maximum())
         d = rx.digi
         self.audio_marker.setVisible(d is not None)
         if d is not None:
