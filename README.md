@@ -399,8 +399,35 @@ Pour RTTY, le **shift est configurable** (170 Hz par défaut) ; il peut être r�
 pour les émissions qui utilisent ces valeurs. Pour JS8Call, le panneau affiche le sous-mode, la
 durée du symbole, le débit, le cycle, le type Costas, le centre audio et l’état actif/inactif.
 
+### LoRa et MeshCore
+
+Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,618 MHz, SF8,
+62,5 kHz : le réglage du réseau français). SF7 à SF12, en-tête explicite, codages 4/5 à 4/8.
+
+- **Affiché** : type de paquet, route, chemin (relais traversés), niveau, nombre de réceptions du même
+  paquet (chaque relais le répète). Les **annonces** des nœuds, émises en clair, donnent leur nom, leur
+  type et leur position éventuelle, placée sur la carte pendant 24 h. Leur signature n'est pas vérifiée.
+- **Non affiché** : le contenu des messages. Il est chiffré, et RadioLab ne le déchiffre pas.
+- **Méthode** (`dsp/lora.py`) : chaque symbole est multiplié par la rampe inverse, une FFT donne sa valeur.
+  L'écoute permanente ne coûte que deux FFT par symbole, et chaque échantillon n'est regardé qu'une fois.
+
+| Mesure | Ancienne version (sans le module C++) | Actuelle |
+|---|---|---|
+| Vraies trames lues (11 captures publiques, 13 trames) | 0 | 12 |
+| Charge sur du bruit, tampon plein | 83 % d'un cœur | 2 % |
+| Charge avec une porteuse parasite | 123 % | 2 % |
+| Charge sur une réception réelle à 869,618 MHz (Airspy R2) | 57 % | 1,4 % |
+
+Sensibilité en SF8 / 62,5 kHz (synthèse) : 18 trames sur 20 lues à -10 dB, 12 sur 20 à -12 dB. Dix minutes de bruit :
+aucun message. La trame non lue vient d'un récepteur dont la fréquence tremble de plusieurs centaines de
+hertz pendant la trame. L'écart de fréquence accepté va jusqu'à ±15 kHz en 62,5 kHz de bande.
+
+L'ancienne version ne pouvait lire aucune trame réelle : elle ignorait le mot de synchronisation, le quart
+de rampe et le vrai codage ; ses tests passaient parce que son émetteur d'essai avait les mêmes erreurs.
+Les tests comparent maintenant les symboles à ceux relevés sur de vrais émetteurs.
+
 **Ébauches — rien n'est décodé.** Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
-Sub-GHz OOK, Golay, et les boutons de mode VDL2, LoRa et ADS-B 978 MHz sont des modes *prévus* :
+Sub-GHz OOK, Golay, et les boutons de mode VDL2 et ADS-B 978 MHz sont des modes *prévus* :
 aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
 une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient
 « préambule détecté » dès qu'il y avait du niveau, même sur du bruit.) Liste : `hfdigi.DRAFTS`.

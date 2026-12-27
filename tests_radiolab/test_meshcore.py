@@ -46,6 +46,7 @@ def test_radiolib_coding_rate_and_automatic_preamble():
     wave = lora.encode_lora_packet(b"hello", spreading_factor=7, cr=8, has_crc=True, preamble=32)
     decoder = lora.LoRaDecoder(125000, spreading_factor=7, cr=8, preamble="auto")
     decoder.process(wave)
+    decoder.flush()
     assert len(decoder.events) == 1
     assert decoder.events[0]["payload"] == b"hello"
     assert decoder.events[0]["cr"] == 4 and decoder.events[0]["crc_ok"] is True
@@ -62,7 +63,7 @@ def test_meshcore_receiver_preset_decodes_packet():
     assert decoder.cr == 4 and decoder.preamble == 32 and decoder.meshcore
     wave = lora.encode_lora_packet(raw, fs=receiver.fs_in, bandwidth=62_500,
                                    spreading_factor=8, cr=8, has_crc=True, preamble=32)
-    wave = np.concatenate([wave, np.zeros(int(receiver.fs_in * 0.02), dtype=np.complex64)])
+    wave = np.concatenate([wave, np.zeros(int(receiver.fs_in * 0.05), dtype=np.complex64)])
     for position in range(0, len(wave), 5000):
         receiver.process(wave[position:position + 5000])
     assert len(decoder.events) == 1
@@ -81,3 +82,42 @@ def test_pyphantom_meshcore_mode_exposes_iq():
     assert demod.analysis_iq is not None
     assert demod.analysis_rate == demod.fs_demod
     assert np.all(demod.analysis_iq == 0)
+
+
+def advert(name="Relais d'essai", kind=2, lat=49.44, lon=1.1, flags=0x90):
+    data = bytes([flags | kind])
+    if flags & 0x10:
+        data += struct.pack("<ii", round(lat * 1e6), round(lon * 1e6))
+    if flags & 0x80:
+        data += name.encode()
+    return bytes(range(32)) + struct.pack("<I", 1_798_000_000) + bytes(64) + data
+
+
+def test_advert_group_and_anonymous_request():
+    packet = parse_packet(_packet(payload_type=4, payload=advert()))
+    assert packet["advert"]["name"] == "Relais d'essai" and packet["advert"]["type_name"] == "répéteur"
+    assert abs(packet["advert"]["lat"] - 49.44) < 1e-6 and abs(packet["advert"]["lon"] - 1.1) < 1e-6
+    assert "répéteur « Relais d'essai » 49.44000, 1.10000" in format_packet(packet, snr_db=-3.2) and "-3 dB" in format_packet(packet, snr_db=-3.2)
+    bare = parse_packet(_packet(payload_type=4, payload=advert(flags=0x80, kind=1)))["advert"]
+    assert bare["lat"] is None and bare["type_name"] == "appareil"
+    assert parse_packet(_packet(payload_type=4, payload=advert(lat=0.0, lon=0.0)))["advert"]["lat"] is None      # position vide
+    assert parse_packet(_packet(payload_type=4, payload=advert(lat=120.0)))["advert"]["lat"] is None             # impossible
+    assert parse_packet(_packet(payload_type=4, payload=advert()[:80]))["error"] == "annonce incomplète"
+    assert "\n" not in parse_packet(_packet(payload_type=4, payload=advert(name="a\nb\x1b[31m")))["advert"]["name"]
+    group = parse_packet(_packet(payload_type=5, payload=b"\x11\xaa\xbb" + bytes(32)))
+    assert group["channel_hash"] == 0x11 and "canal=11 message chiffré (32 octets)" in format_packet(group)
+    anon = parse_packet(_packet(payload_type=7, payload=b"\x42" + bytes(range(32)) + b"\x01\x02" + bytes(16)))
+    assert anon["destination_hash"] == 0x42 and "de=00010203 dst=42" in format_packet(anon)
+
+
+def test_relayed_copies_and_nodes():
+    """Le même paquet répété par deux relais : reconnu comme une copie, bien que son chemin s'allonge."""
+    decoder = lora.LoRaDecoder(125000, bandwidth=62500, spreading_factor=8, meshcore=True)
+    out = []
+    for path in (b"", b"\xaa", b"\xaa\xbb"):
+        raw = _packet(payload_type=4, path=path, payload=advert())
+        out += decoder.process(lora.encode_lora_packet(raw, fs=125000, bandwidth=62500, spreading_factor=8, cr=8, has_crc=True, preamble=32))
+        out += decoder.process(np.zeros(20000, dtype=np.complex64))
+    assert [e["copies"] for e in decoder.events] == [1, 2, 3] and len(out) == 3
+    assert "réception du même paquet" not in out[0] and "(3e réception du même paquet)" in out[2] and "aa>bb" in out[2]
+    assert list(decoder.nodes) == ["00010203"] and decoder.nodes["00010203"]["name"] == "Relais d'essai"

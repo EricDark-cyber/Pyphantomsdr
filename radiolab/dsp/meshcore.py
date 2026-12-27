@@ -37,7 +37,7 @@ MESH_CORE_RADIO_PRESET = {
     "bandwidth": 62_500,
     "spreading_factor": 8,
     "cr": 8,
-    "preamble": 32,
+    "preamble": 32,                     # 32 jusqu'à SF8, 16 au-delà (code source de MeshCore)
     "path_hash_size": 2,
     "max_path_hops": 32,
 }
@@ -104,26 +104,104 @@ def parse_packet(raw):
                 "ciphertext": payload[4:],
                 "encrypted": True,
             })
+    elif payload_type in (0x05, 0x06):                       # groupe : 1 octet de canal, 2 de MAC, puis le message chiffré
+        if len(payload) < 4:
+            packet["error"] = "message de groupe incomplet"
+        else:
+            packet.update({"channel_hash": payload[0], "cipher_mac": payload[1:3], "ciphertext": payload[3:], "encrypted": True})
+    elif payload_type == 0x07:                               # requête anonyme : destinataire, clé publique de l'émetteur, MAC
+        if len(payload) < 36:
+            packet["error"] = "requête anonyme incomplète"
+        else:
+            packet.update({"destination_hash": payload[0], "sender_key": payload[1:33], "cipher_mac": payload[33:35],
+                           "ciphertext": payload[35:], "encrypted": True})
+    elif payload_type == 0x04:
+        packet["advert"] = parse_advert(payload)
+        if packet["advert"] is None:
+            packet["error"] = "annonce incomplète"
     elif payload_type == 0x03 and len(payload) < 4:
         packet["error"] = "ACK incomplet"
     return packet
 
 
-def format_packet(packet):
-    """Formate les métadonnées sans prétendre déchiffrer le contenu."""
+NODE_TYPES = {0: "nœud", 1: "appareil", 2: "répéteur", 3: "serveur de salon", 4: "capteur"}
+
+
+def parse_advert(payload):
+    """Annonce d'un nœud, émise en clair : clé publique (32 octets), date, signature (64), puis type, position et nom.
+
+    La signature (Ed25519) n'est pas vérifiée : une annonce peut donc être contrefaite."""
+    if len(payload) < 100:
+        return None
+    advert = {"key": payload[:32], "timestamp": struct.unpack_from("<I", payload, 32)[0], "type": 0, "type_name": NODE_TYPES[0],
+              "name": "", "lat": None, "lon": None}
+    data = payload[100:]
+    if not data:
+        return advert
+    flags, at = data[0], 1
+    advert["type"] = flags & 0x0F
+    advert["type_name"] = NODE_TYPES.get(flags & 0x0F, "type %d" % (flags & 0x0F))
+    if flags & 0x10:
+        if len(data) < at + 8:
+            return None
+        lat, lon = struct.unpack_from("<ii", data, at)
+        at += 8
+        if (lat or lon) and abs(lat) <= 90_000_000 and abs(lon) <= 180_000_000:
+            advert["lat"], advert["lon"] = lat / 1e6, lon / 1e6
+    at += 2 * bool(flags & 0x20) + 2 * bool(flags & 0x40)
+    if len(data) < at:
+        return None
+    if flags & 0x80:
+        name = data[at:].split(b"\0")[0].decode("utf-8", "replace")
+        advert["name"] = "".join(ch for ch in name if ch.isprintable())
+    return advert
+
+
+def packet_key(packet):
+    """Ce qui identifie un paquet quel que soit le chemin suivi : chaque relais le réémet en allongeant le chemin."""
+    trace = bytes([packet["path_length"]]) if packet["payload_type"] == 0x09 else b""
+    return bytes([packet["payload_type"]]) + trace + packet["payload"]
+
+
+def node_from_advert(packet):
+    """Nœud annoncé (identifiant, nom, type, position éventuelle), ou None si le paquet n'est pas une annonce."""
+    advert = packet.get("advert")
+    if not advert:
+        return None
+    ident = advert["key"][:4].hex()
+    return {"id": ident, "name": advert["name"] or ident, "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"]}
+
+
+def format_packet(packet, snr_db=None, copies=1):
+    """Une ligne par paquet : ce qui est en clair (en-tête, chemin, annonces), jamais le contenu chiffré."""
     if not packet:
         return ""
     parts = ["[MeshCore]", packet["payload_type_name"], packet["route_name"]]
+    if snr_db is not None:
+        parts.append("%+.0f dB" % snr_db)
+    if copies > 1:
+        parts.append("(%de réception du même paquet)" % copies)
     if packet["route"] in (0, 3):
         parts.append("transport=%04X/%04X" % packet["transport_codes"])
     if packet["path_hash_count"]:
-        parts.append("path=%d x %d octet(s)" % (packet["path_hash_count"], packet["path_hash_size"]))
-    if packet.get("encrypted"):
-        parts.append("src=%02X dst=%02X" % (packet["source_hash"], packet["destination_hash"]))
+        size = packet["path_hash_size"]
+        hops = [packet["path"][i:i + size].hex() for i in range(0, len(packet["path"]), size)]
+        shown = ">".join(hops[:8]) + (">…" if len(hops) > 8 else "")
+        parts.append("path=%d x %d octet(s) %s" % (packet["path_hash_count"], size, shown))
     if packet["error"]:
         parts.append(packet["error"])
-    elif packet["payload_type"] == 0x02:
-        parts.append("message chiffré" if packet.get("encrypted") else "message")
+    elif packet.get("advert"):
+        advert = packet["advert"]
+        parts.append("%s « %s »" % (advert["type_name"], advert["name"] or advert["key"][:4].hex()))
+        if advert["lat"] is not None:
+            parts.append("%.5f, %.5f" % (advert["lat"], advert["lon"]))
+    elif packet["payload_type"] in (0x05, 0x06):
+        parts.append("canal=%02X message chiffré (%d octets)" % (packet["channel_hash"], len(packet["ciphertext"])))
+    elif packet["payload_type"] == 0x07:
+        parts.append("de=%s dst=%02X chiffré" % (packet["sender_key"][:4].hex(), packet["destination_hash"]))
+    elif packet.get("encrypted"):
+        parts.append("src=%02X dst=%02X" % (packet["source_hash"], packet["destination_hash"]))
+        parts.append("message chiffré" if packet["payload_type"] == 0x02 else "chiffré (%d octets)" % len(packet["ciphertext"]))
     elif packet["payload_type"] == 0x03:
         parts.append("checksum=%s" % packet["payload"][:4].hex())
     else:
