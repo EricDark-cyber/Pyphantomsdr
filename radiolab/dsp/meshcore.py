@@ -36,6 +36,7 @@ MESH_CORE_RADIO_PRESET = {
     "frequency_hz": 869_618_000,
     "bandwidth": 62_500,
     "spreading_factor": 8,
+    "also": (7,),                       # écouté en même temps : réglage de plusieurs réseaux voisins (Portugal, par exemple)
     "cr": 8,
     "preamble": 32,                     # 32 jusqu'à SF8, 16 au-delà (code source de MeshCore)
     "path_hash_size": 2,
@@ -163,16 +164,59 @@ def packet_key(packet):
     return bytes([packet["payload_type"]]) + trace + packet["payload"]
 
 
-def node_from_advert(packet):
-    """Nœud annoncé (identifiant, nom, type, position éventuelle), ou None si le paquet n'est pas une annonce."""
-    advert = packet.get("advert")
-    if not advert:
-        return None
-    ident = advert["key"][:4].hex()
-    return {"id": ident, "name": advert["name"] or ident, "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"]}
+def path_hops(packet):
+    """Relais traversés, du premier au dernier : début (1 à 3 octets) de la clé publique de chacun, en hexadécimal."""
+    size = packet["path_hash_size"]
+    return [packet["path"][i:i + size].hex() for i in range(0, len(packet["path"]), size)]
 
 
-def format_packet(packet, snr_db=None, copies=1):
+class NodeBook:
+    """Les nœuds entendus, en mémoire seulement : ceux qui s'ANNONCENT, et les relais qui répètent les paquets.
+
+    Dans un paquet diffusé (« flood »), chaque relais ajoute son identifiant à la fin du chemin : le dernier est
+    donc celui que l'on vient d'entendre.  Sans relais, c'est l'émetteur lui-même.  Le niveau reçu appartient à
+    celui qu'on entend, jamais au nœud annoncé à travers un relais.  Les auteurs des messages ne sont pas relevés."""
+
+    LIMIT = 500
+
+    def __init__(self):
+        self.entries = {}                                    # identifiant -> dictionnaire
+        self.changes = 0                                     # augmente à chaque réception (pour rafraîchir l'affichage)
+
+    def _touch(self, ident, now, **values):
+        entry = self.entries.pop(ident, None) or {"id": ident, "name": ident, "type": "relais", "lat": None, "lon": None,
+                                                  "snr": None, "hops": None, "count": 0, "last": now}
+        entry.update(values, last=now, count=entry["count"] + 1)
+        self.entries[ident] = entry                          # remis à la fin : le plus récent est le dernier
+        while len(self.entries) > self.LIMIT:
+            self.entries.pop(next(iter(self.entries)))
+        self.changes += 1
+
+    def _relay(self, short):
+        """Identifiant complet d'un relais, si un seul nœud annoncé commence ainsi ; sinon son identifiant court."""
+        full = [i for i, e in self.entries.items() if e["type"] != "relais" and i.startswith(short)]
+        return full[0] if len(full) == 1 else short
+
+    def hear(self, packet, snr_db, now):
+        if packet["route"] not in (0, 1) or packet["payload_type"] == 0x09 or packet["error"]:
+            return                                           # route imposée ou trace : le chemin a un autre sens
+        hops = path_hops(packet)
+        advert = packet.get("advert")
+        if advert:
+            ident = advert["key"][:4].hex()
+            values = {"name": advert["name"] or ident, "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"], "hops": len(hops)}
+            if not hops:
+                values["snr"] = snr_db
+            for short in [i for i, e in self.entries.items() if e["type"] == "relais" and len(i) >= 4 and ident.startswith(i)]:
+                old = self.entries.pop(short)                # relais déjà entendu : on connaît maintenant son nom
+                values.setdefault("snr", old["snr"])
+                self.entries.setdefault(ident, dict(old, id=ident))
+            self._touch(ident, now, **values)
+        if hops:
+            self._touch(self._relay(hops[-1]), now, snr=snr_db, hops=0)
+
+
+def format_packet(packet, snr_db=None, copies=1, region="", note=""):
     """Une ligne par paquet : ce qui est en clair (en-tête, chemin, annonces), jamais le contenu chiffré."""
     if not packet:
         return ""
@@ -181,11 +225,14 @@ def format_packet(packet, snr_db=None, copies=1):
         parts.append("%+.0f dB" % snr_db)
     if copies > 1:
         parts.append("(%de réception du même paquet)" % copies)
-    if packet["route"] in (0, 3):
+    if note:
+        parts.append(note)
+    if region:
+        parts.append("région=" + region)
+    elif packet["route"] in (0, 3):
         parts.append("transport=%04X/%04X" % packet["transport_codes"])
     if packet["path_hash_count"]:
-        size = packet["path_hash_size"]
-        hops = [packet["path"][i:i + size].hex() for i in range(0, len(packet["path"]), size)]
+        size, hops = packet["path_hash_size"], path_hops(packet)
         shown = ">".join(hops[:8]) + (">…" if len(hops) > 8 else "")
         parts.append("path=%d x %d octet(s) %s" % (packet["path_hash_count"], size, shown))
     if packet["error"]:

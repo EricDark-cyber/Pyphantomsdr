@@ -37,10 +37,14 @@ from __future__ import annotations
 
 import collections
 import math
+import time
 from fractions import Fraction
 from functools import lru_cache
 
 import numpy as np
+
+from .meshcore import NodeBook, format_packet, packet_key, parse_packet, path_hops
+from .meshcore_channels import REGIONS, format_group_text, open_group_text, packet_region
 
 OS = 2                                  # échantillons par chip après le rééchantillonnage
 
@@ -210,6 +214,7 @@ class ChannelResampler:
 
     def __init__(self, fs, rate, half_hz, edge_hz):
         ratio = Fraction(float(rate) / float(fs)).limit_denominator(4000)
+        self.fs = float(fs)
         self.rate = float(fs) * ratio.numerator / ratio.denominator
         up, down = ratio.numerator, ratio.denominator
         need = 12.0 * fs / edge_hz                                       # recouvrement : durée de la réponse du filtre
@@ -223,6 +228,7 @@ class ChannelResampler:
         self.half = min(self.n_in, self.n_out) // 2
         gain = np.clip((half_hz + edge_hz - np.abs(k)) / edge_hz, 0.0, 1.0)
         gain = (0.5 - 0.5 * np.cos(np.pi * gain)) * (self.n_out / self.n_in)
+        self.noise_hz = float((gain ** 2).sum() / (self.n_out / self.n_in) ** 2 * fs / self.n_in)      # largeur de bruit du filtre
         self.g_pos, self.g_neg = gain[:self.half].astype(np.float32), gain[-self.half:].astype(np.float32)
         self.buf = np.zeros(self.trim * down, dtype=np.complex64)
 
@@ -263,7 +269,7 @@ class LoRaDecoder:
     MAX_PREAMBLE = 80              # au-delà, ce n'est pas une trame
 
     def __init__(self, fs, bandwidth=125000, spreading_factor=7, cr=4, emit=None,
-                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False, meshcore=False):
+                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False, meshcore=False, also=(), owner=None):
         if sf is not None:
             spreading_factor = sf
         if bw is not None:
@@ -289,7 +295,12 @@ class LoRaDecoder:
         self.n = 1 << self.sf
         self.low_rate = _low_rate(self.sf, self.bw)
         half = min(0.60 * self.bw, 0.5 * self.fs)              # la bande, plus la marge pour un émetteur décalé
-        self.front = ChannelResampler(self.fs, OS * self.bw, half, 0.12 * self.bw)
+        self.front = owner.front if owner is not None else ChannelResampler(self.fs, OS * self.bw, half, 0.12 * self.bw)
+        # `also` : autres SF écoutés en même temps sur le même canal.  Ils partagent le filtre (donc le plus gros du
+        # calcul) et versent leurs résultats dans le décodeur principal (`owner`), le seul que l'interface connaisse.
+        self.owner = self if owner is None else owner
+        self.others = [LoRaDecoder(fs, self.bw, s, cr, meshcore=meshcore, owner=self) for s in dict.fromkeys(int(v) for v in also) if s != self.sf]
+        self.idle = collections.deque(maxlen=64)               # puissance du canal dans les fenêtres sans signal
         self.step = self.n * OS                                # échantillons par symbole
         more = 1.2 * math.log(self.n / 256.0)                  # plus de points de FFT : plus de chances d'une pointe de bruit
         self.detect, self.delimiter = self.DETECT + more, self.DELIMITER + more
@@ -304,15 +315,20 @@ class LoRaDecoder:
         self.packet = None                                     # trame alignée en cours de réception
         self.channels = []                                     # MeshCore : canaux de groupe dont on possède la clé
         self.heard = {}                                        # MeshCore : paquets déjà vus -> nombre de réceptions
-        self.nodes = {}                                        # MeshCore : nœuds annoncés -> nom, type, position
+        self.regions = REGIONS                                 # MeshCore : noms de régions à reconnaître
+        self.book = NodeBook()                                 # MeshCore : nœuds et relais entendus
         self.detected = self.damaged = 0                       # préambules reconnus ; trames au CRC faux
         self.last_snr = None
         self.history = collections.deque(maxlen=1500)
         self.thr_db, self.q, self.draft = None, 0.0, False
 
+    @property
+    def nodes(self):
+        return self.book.entries
+
     def status(self):
-        text = "LoRa : SF%d, %g kHz%s ; %d trame%s lue%s" % (
-            self.sf, self.bw / 1000.0, ", MeshCore" if self.meshcore else "", len(self.events),
+        text = "LoRa : SF%s, %g kHz%s ; %d trame%s lue%s" % (
+            " et SF".join(str(s) for s in sorted([self.sf] + [d.sf for d in self.others])), self.bw / 1000.0, ", MeshCore" if self.meshcore else "", len(self.events),
             "s" if len(self.events) > 1 else "", "s" if len(self.events) > 1 else "")
         if self.damaged:
             text += ", %d abîmée%s" % (self.damaged, "s" if self.damaged > 1 else "")
@@ -329,11 +345,19 @@ class LoRaDecoder:
             return []
         self.history.extend((10 * np.log10(np.abs(values[::256]) ** 2 + 1e-24)).tolist())
         y = self.front.process(values)
-        return self._advance(y) if len(y) else []
+        out = []
+        if len(y):
+            for d in [self] + self.others:
+                out += d._advance(y)
+            if self.emit is not None:
+                for message in out:
+                    self.emit(message)
+        return out
 
     def flush(self):
         """Termine l'analyse de ce qui est déjà reçu (rejeu d'un fichier : dernière trame)."""
-        return self.process(np.zeros(self.front.n_in + int(4 * self.step * self.fs / self.front.rate), dtype=np.complex64))
+        step = max(d.step for d in [self] + self.others)
+        return self.process(np.zeros(self.front.n_in + int(4 * step * self.fs / self.front.rate), dtype=np.complex64))
 
     def _advance(self, y):
         self.buf = np.concatenate([self.buf, y])
@@ -356,9 +380,6 @@ class LoRaDecoder:
         if keep - self.start > 32 * self.step:
             self.buf = self.buf[keep - self.start:].copy()
             self.start = keep
-        if self.emit is not None:
-            for message in out:
-                self.emit(message)
         return out
 
     def _spectra(self, first, count, chirp):
@@ -367,13 +388,16 @@ class LoRaDecoder:
         x = self.buf[i:i + count * self.step:OS].reshape(count, self.n)
         f = np.fft.fft(x * chirp, 2 * self.n, axis=1)
         p = f.real ** 2 + f.imag ** 2
-        return (p / (p.mean(axis=1, keepdims=True) + 1e-30)).astype(np.float32)
+        mean = p.mean(axis=1, keepdims=True)
+        self._level = mean[:, 0] / self.n                      # puissance de chaque fenêtre (échantillons au carré, en moyenne)
+        return (p / (mean + 1e-30)).astype(np.float32)
 
     # ---------------------------------------------------------------- recherche
     def _search(self, end):
         count = min((end - self.pos) // self.step, 64)
         first = self.pos
         up = self._spectra(first, count, self._down)
+        level = self._level
         w = self.WINDOWS
         if self.track is None:
             joined = np.concatenate([self.recent, up])
@@ -383,12 +407,17 @@ class LoRaDecoder:
                 if len(hits):
                     h = int(hits[0])                           # fenêtre h + w - 1 de `joined`
                     last = h + w - 1 - len(self.recent)        # ... soit celle-ci dans le bloc
-                    self.detected += 1
+                    quiet = list(self.idle) + level[:last + 1].tolist()
+                    quiet = quiet[:-(w + 2)]                   # le préambule a commencé il y a 6 à 8 fenêtres
+                    self.idle.clear()
+                    self.idle.extend(quiet)
+                    self.owner.detected += 1
                     self.track = {"bin": _peak(sums[h]), "sum": sums[h], "begin": first + (last + 1) * self.step, "down": []}
                     self.pos = self.track["begin"]
                     self.recent = self.recent[:0]
                     return
             self.recent = joined[-(w - 1):]
+            self.idle.extend(level.tolist())
             self.pos += count * self.step
             return
         # préambule en cours : on attend deux rampes descendantes
@@ -586,7 +615,7 @@ class LoRaDecoder:
         coded = max((p["symbols"] - 8) * ppm, 1)
         if header["has_crc"]:
             if int.from_bytes(raw[length:], "little") != payload_crc(payload):
-                self.damaged += 1
+                self.owner.damaged += 1
                 return None
         elif self.meshcore or wrong + header["wrong"] > 0.02 * coded:
             return None                                        # sans CRC, on n'affiche que ce qui est reçu presque sans faute
@@ -595,7 +624,9 @@ class LoRaDecoder:
         peak = power.max(axis=1).mean()
         noise = (power.sum(axis=1).mean() - peak) / (self.n - 1)
         snr = 10 * math.log10(max(peak - noise, 1e-30) / (noise * self.n + 1e-30))
-        self.last_snr = snr
+        if snr > 3.0 and len(self.idle) >= 6:
+            snr = max(snr, self._strong_snr(p))
+        self.owner.last_snr = snr
         self.q = float(min(max((snr + 15.0) / 25.0, 0.0), 1.0))
         printable = all(32 <= v < 127 or v in (9, 10, 13) for v in payload)
         content = payload.decode("ascii") if printable else payload.hex(" ")
@@ -611,32 +642,43 @@ class LoRaDecoder:
             message = "[LoRa] SF%d BW%d CR4/%d %+.0f dB%s : %s\n" % (
                 self.sf, self.bw, 4 + cr, snr, "" if header["has_crc"] else " (sans CRC)", content)
         event["message"] = message
-        self.events.append(event)
-        self.messages.append(message)
-        del self.events[:-2000], self.messages[:-2000]
+        events, messages = self.owner.events, self.owner.messages
+        events.append(event)
+        messages.append(message)
+        del events[:-2000], messages[:-2000]
         return message
 
+    def _strong_snr(self, p):
+        """Rapport signal/bruit d'un signal fort.  Entre les raies d'une trame forte, ce n'est plus le bruit qu'on
+        mesure mais les restes de la trame elle-même : le calcul plafonnait vers 20 dB.  On compare donc la
+        puissance du canal pendant la trame à celle des instants calmes qui la précèdent."""
+        a = max(int(p["data"]) - self.start, 0)
+        x = self.buf[a:a + (p["symbols"]) * self.step]
+        if len(x) < self.step:
+            return -99.0
+        during = float(np.mean(x.real ** 2 + x.imag ** 2))
+        quiet = float(np.median(np.asarray(self.idle)))        # bruit dans la largeur du filtre, un peu plus large que la bande
+        if quiet < 1e-7 * during:                              # silence numérique (début d'un fichier) : pas une mesure de bruit
+            return -99.0
+        return 10 * math.log10(max(during - quiet, 1e-30) / (quiet * self.bw / self.front.noise_hz))
+
     def _meshcore_message(self, event, payload, snr):
-        from .meshcore import format_packet, node_from_advert, packet_key, parse_packet
+        o = self.owner
         packet = parse_packet(payload)
         event["meshcore"] = packet
         if packet is None:
             return None
         key = packet_key(packet)
-        copies = self.heard.pop(key, 0) + 1                    # le même paquet revient à chaque relais qui le répète
-        self.heard[key] = copies
-        while len(self.heard) > 500:
-            self.heard.pop(next(iter(self.heard)))
-        event["copies"] = copies
-        node = node_from_advert(packet)
-        if node is not None:
-            self.nodes[node["id"]] = node
-            while len(self.nodes) > 500:
-                self.nodes.pop(next(iter(self.nodes)))
-        if self.channels:
-            from .meshcore_channels import format_group_text, open_group_text
-            text = open_group_text(packet, self.channels)
-            if text is not None:
-                event["text"] = text
-                return format_group_text(text, packet, snr_db=snr, copies=copies)
-        return format_packet(packet, snr_db=snr, copies=copies)
+        copies = o.heard.pop(key, 0) + 1                       # le même paquet revient à chaque relais qui le répète
+        o.heard[key] = copies
+        while len(o.heard) > 500:
+            o.heard.pop(next(iter(o.heard)))
+        o.book.hear(packet, snr, time.time())
+        region = packet_region(packet, o.regions)
+        event.update(copies=copies, region=region, hops=path_hops(packet))
+        note = "" if self is o else "SF%d" % self.sf           # SF autre que le réglage principal : on le signale
+        text = open_group_text(packet, o.channels) if o.channels else None
+        if text is not None:
+            event["text"] = text
+            return format_group_text(text, packet, snr_db=snr, copies=copies, region=region, note=note)
+        return format_packet(packet, snr_db=snr, copies=copies, region=region, note=note)

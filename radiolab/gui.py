@@ -16,7 +16,7 @@ from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
-from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels
+from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
 from .dsp.metar import MetarCollector, format_metar
@@ -80,6 +80,20 @@ from . import planner
 from . import wmbus as meters
 
 from .widgets import *        # noqa: F401,F403  (constantes, thème et petits éléments d'interface)
+
+
+MESH_COLUMNS = ("Nœud", "Type", "Niveau", "Distance", "Reçu", "Dernière fois", "Position", "Identifiant")
+
+
+def mesh_rows(entries):
+    """Lignes du tableau des nœuds MeshCore (cent au plus), le plus récent en premier."""
+    rows = []
+    for e in list(entries.values())[::-1][:100]:
+        rows.append((e["name"], e["type"], "" if e["snr"] is None else "%+.0f dB" % e["snr"],
+                     "" if e["hops"] is None else ("en direct" if e["hops"] == 0 else "%d relais" % e["hops"]),
+                     str(e["count"]), time.strftime("%H:%M:%S", time.localtime(e["last"])),
+                     "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"]))
+    return rows
 
 
 METER_COLUMNS = ("Heure", "Mode", "Niveau", "S/B", "Compteur", "Index", "État")
@@ -422,6 +436,20 @@ class MainWindow(QtWidgets.QMainWindow):
         dlay.addWidget(self.sigmet_label)
         dlay.addWidget(self.sigmet_list)
         dlay.addWidget(self.sigmet_clear)
+        # MeshCore : nœuds entendus (ceux qui s'annoncent, et les relais)
+        self.mesh_table = QtWidgets.QTableWidget(0, len(MESH_COLUMNS))
+        self.mesh_table.setHorizontalHeaderLabels(list(MESH_COLUMNS))
+        self.mesh_table.verticalHeader().setVisible(False)
+        self.mesh_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.mesh_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.mesh_table.horizontalHeader().setStretchLastSection(True)
+        self.mesh_table.setMaximumHeight(170)
+        self.mesh_table.setToolTip("Nœuds qui s'annoncent et relais qui répètent les paquets, le plus récent en haut.\n"
+                                   "Niveau : seulement quand le nœud est entendu directement (en dB par rapport au bruit du canal).\n"
+                                   "Un relais n'a de nom qu'après son annonce.  La liste n'est pas enregistrée.")
+        self.mesh_table.setVisible(False)
+        self._mesh_seen = None                                 # (décodeur, compteur) du dernier remplissage
+        dlay.addWidget(self.mesh_table)
         left.addWidget(self.digi_panel)
         self.digi_panel.setVisible(False)
 
@@ -1192,9 +1220,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                      "Le lien de partage « meshcore://channel/add?... » convient aussi.\n"
                                      "Elle n'est jamais enregistrée : à ressaisir à chaque lancement.")
         self.mesh_private.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_regions = QtWidgets.QLineEdit(str(cfg.get("mesh_regions", "")))
+        self.mesh_regions.setPlaceholderText("autres régions à reconnaître : fr-76, ma-ville")
+        self.mesh_regions.setToolTip("Un paquet ne porte qu'un code de région, pas son nom : on ne reconnaît que les noms déjà connus.\n"
+                                     "Celles du guide Var / Toulon et les régions françaises le sont d'office ; ajoute ici les tiennes.")
+        self.mesh_regions.editingFinished.connect(self.on_mesh_channels)
         self.mesh_info = QtWidgets.QLabel(""); self.mesh_info.setWordWrap(True)
         form.addRow(self.mesh_public); form.addRow("Canaux #", self.mesh_hashtags); form.addRow(self.mesh_guide)
-        form.addRow("Canaux privés", self.mesh_private); form.addRow(self.mesh_info)
+        form.addRow("Canaux privés", self.mesh_private); form.addRow("Régions", self.mesh_regions); form.addRow(self.mesh_info)
         self._mesh_channels = []
         self.on_mesh_channels()
 
@@ -2063,6 +2096,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.ft8_title.setText(f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
         self.digi_out.setVisible(not is_image and not tetra)   # TETRA a son propre dock ; VDL2/LORA/ADSB978 passent par la fenêtre texte
+        self.mesh_table.setVisible(self.current_mode() == "LORA_MESH")
         # METAR / SIGMET : seulement si mode aviation ou aucun mode
         if hasattr(self, "metar_label"):
             self.metar_label.setVisible(show_aviation)
@@ -2757,6 +2791,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dcs_label.setText((rx.dcs_label if rx.mode == "NFM" else None) or "—")
         if rx.mode == "LORA_MESH" and rx.digi is not None and getattr(rx.digi, "channels", None) is not self._mesh_channels:
             rx.digi.channels = self._mesh_channels
+            rx.digi.regions = self._mesh_regions
+        if rx.mode == "LORA_MESH":
+            self._fill_mesh_table(rx.digi)
         new = ""
         while rx.digi_text:
             new += rx.digi_text.popleft()
@@ -3397,9 +3434,23 @@ class MainWindow(QtWidgets.QMainWindow):
         """Canaux MeshCore à lire.  Les clés privées ne sont ni enregistrées ni affichées."""
         self.cfg["mesh_public"] = self.mesh_public.isChecked()
         self.cfg["mesh_hashtags"] = str(self.mesh_hashtags.text()).strip()
+        self.cfg["mesh_regions"] = str(self.mesh_regions.text()).strip()
+        self._mesh_regions = parse_regions(self.cfg["mesh_regions"])
         self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
         names = ", ".join(c.name for c in self._mesh_channels)
         self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
+
+    def _fill_mesh_table(self, digi):
+        """Tableau des nœuds MeshCore, refait seulement quand un paquet est arrivé."""
+        book = getattr(digi, "book", None)
+        if book is None or self._mesh_seen == (id(book), book.changes):
+            return
+        self._mesh_seen = (id(book), book.changes)
+        self.mesh_table.setRowCount(0)
+        for n, row in enumerate(mesh_rows(book.entries)):
+            self.mesh_table.insertRow(n)
+            for col, text in enumerate(row):
+                self.mesh_table.setItem(n, col, QtWidgets.QTableWidgetItem(text))
 
     def on_mesh_guide(self, *_):
         """Ajoute les canaux publics du guide à ceux déjà indiqués."""

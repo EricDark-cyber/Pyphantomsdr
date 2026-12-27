@@ -160,3 +160,17 @@ def test_pyphantom_exposes_complex_analysis_channel():
     assert np.all(audio == 0)
     d, _ = listen(demod.analysis_iq, demod.analysis_rate)
     assert [e["payload"] for e in d.events] == [b"pyphantom"]
+
+
+@pytest.mark.parametrize("snr", (-5, 5, 20, 40))
+def test_displayed_level(snr):
+    """Le niveau affiché est le vrai, signal faible ou fort (il plafonnait vers 20 dB)."""
+    w = lora.encode_lora_packet(bytes(range(41)), 312500.0, 62500, 8, 8, True, 32)
+    d, _ = listen(received(w, 312500.0, 62500, snr, 3, 1200.0, lead=60000), 312500.0, bandwidth=62500, spreading_factor=8)
+    assert len(d.events) == 1 and abs(d.events[0]["snr_db"] - snr) < 1.0
+
+
+def test_level_after_digital_silence_stays_sensible():
+    w = lora.encode_lora_packet(b"after zeros", 125000, has_crc=True)
+    d, _ = listen(np.concatenate([np.zeros(60000, np.complex64), w, np.zeros(9000, np.complex64)]), 125e3)
+    assert 10 < d.events[0]["snr_db"] < 60

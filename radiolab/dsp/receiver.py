@@ -173,7 +173,8 @@ class Receiver:
             "LORA_MESH": {"bandwidth": float(MESH_CORE_RADIO_PRESET["bandwidth"]),
                           "spreading_factor": MESH_CORE_RADIO_PRESET["spreading_factor"],
                           "cr": MESH_CORE_RADIO_PRESET["cr"],
-                          "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True},
+                          "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True,
+                          "also": MESH_CORE_RADIO_PRESET["also"]},
         }
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)

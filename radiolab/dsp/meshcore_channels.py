@@ -24,6 +24,10 @@ from urllib.parse import parse_qsl, urlsplit
 
 # canaux publics du guide de démarrage MeshCore Var / Toulon (région fr-pac), dans son ordre
 GUIDE_HASHTAGS = ("#emergency", "#info", "#meteo", "#test", "#paca", "#var", "#toulon")
+# régions du même guide, puis les autres régions françaises (codes ISO 3166-2 en minuscules)
+REGIONS = ("eu", "fr", "fr-est", "fr-sud", "fr-sudest", "fr-pac", "fr-83", "tln", "fr-nord", "fr-ouest", "fr-nordest", "fr-nordouest",
+           "fr-sudouest", "fr-centre", "fr-ara", "fr-bfc", "fr-bre", "fr-cvl", "fr-20r", "fr-ges", "fr-hdf", "fr-idf", "fr-nor", "fr-naq",
+           "fr-occ", "fr-pdl")
 PUBLIC_KEY = bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")     # clé publiée : docs/faq.md de MeshCore
 
 
@@ -169,6 +173,31 @@ def parse_channels(public=True, hashtags="", private=""):
     return channels, errors
 
 
+def region_code(name, packet):
+    """Code de région que porterait ce paquet s'il était limité à la région `name` : deux octets de contrôle du
+    contenu, calculés avec une clé tirée du nom (public) de la région."""
+    key = hashlib.sha256(("#" + name.strip().lstrip("#")).encode("utf-8")).digest()[:16]
+    code = struct.unpack("<H", hmac.new(key, bytes([packet["payload_type"]]) + packet["payload"], hashlib.sha256).digest()[:2])[0]
+    return {0x0000: 0x0001, 0xFFFF: 0xFFFE}.get(code, code)                # deux valeurs réservées
+
+
+def packet_region(packet, names=REGIONS):
+    """Région d'un paquet : son nom s'il est parmi `names`, « inconnue (code) » sinon, "" si le paquet n'en a pas."""
+    if packet["route"] not in (0, 3) or not packet["transport_codes"][0]:
+        return ""
+    code = packet["transport_codes"][0]
+    for name in names:
+        if region_code(name, packet) == code:
+            return name
+    return "inconnue (%04X)" % code
+
+
+def parse_regions(text):
+    """Régions connues, précédées de celles ajoutées par l'utilisateur (séparées par des virgules)."""
+    mine = [n.strip("# ").lower() for n in text.replace(";", ",").replace(" ", ",").split(",") if n.strip("# ")]
+    return tuple(dict.fromkeys(mine + list(REGIONS)))
+
+
 def open_group_text(packet, channels):
     """Message de groupe lisible avec l'un des `channels` : dictionnaire (canal, date, texte), ou None."""
     if packet.get("payload_type") != 0x05 or not packet.get("encrypted"):
@@ -185,13 +214,14 @@ def open_group_text(packet, channels):
     return None
 
 
-def format_group_text(message, packet, snr_db=None, copies=1):
+def format_group_text(message, packet, snr_db=None, copies=1, region="", note=""):
     """Une ligne lisible ; les répétitions du même message par les relais tiennent en une ligne courte."""
     level = "" if snr_db is None else "%+.0f dB" % snr_db
     size, path = packet["path_hash_size"], packet["path"]
     hops = [path[i:i + size].hex() for i in range(0, len(path), size)]
     route = "reçu en direct" if not hops else "relayé par " + " > ".join(hops[:8]) + (" …" if len(hops) > 8 else "")
     if copies > 1:
-        return "    ↳ même message, %de réception, %s\n" % (copies, ", ".join(p for p in (route, level) if p))
+        return "    ↳ même message, %de réception, %s\n" % (copies, ", ".join(p for p in (route, level, note) if p))
+    region = "région " + region if region else "sans région"
     sent = time.strftime("%H:%M:%S", time.localtime(message["timestamp"]))
-    return "[%s] %s  %s   (%s)\n" % (message["channel"], sent, message["text"], ", ".join(p for p in (route, level) if p))
+    return "[%s] %s  %s   (%s)\n" % (message["channel"], sent, message["text"], ", ".join(p for p in (region, route, level, note) if p))

@@ -1424,13 +1424,22 @@ def test_meshcore_nodes_on_the_map(window):
     r.source = DummySource()
     r.rx = Receiver(2_500_000.0)
     r.rx.set_mode("LORA_MESH")
-    r.rx.digi.nodes = {"00010203": {"id": "00010203", "name": "Relais", "type": "répéteur", "lat": 49.44, "lon": 1.1},
-                       "0a0b0c0d": {"id": "0a0b0c0d", "name": "Sans position", "type": "appareil", "lat": None, "lon": None}}
+    entry = {"snr": None, "hops": 2, "count": 3, "last": 1_798_394_000.0}
+    r.rx.digi.book.entries.update({
+        "00010203": dict(entry, id="00010203", name="Relais", type="répéteur", lat=49.44, lon=1.1),
+        "5066": dict(entry, id="5066", name="5066", type="relais", lat=None, lon=None, snr=-4.2, hops=0)})
+    r.rx.digi.book.changes += 1
     win._map_points.clear()
     r.rx.digi_text.append("[MeshCore] ADVERT\n")
     win.update_info()
     assert [p["icao"] for p in win._map_list()] == ["meshcore:00010203"]
     assert win._map_list()[0]["callsign"] == "Relais (MeshCore, répéteur)"
+    rows = gui.mesh_rows(r.rx.digi.book.entries)                 # le plus récent en haut
+    assert [rows[0][c] for c in (0, 1, 2, 3, 4, 6)] == ["5066", "relais", "-4 dB", "en direct", "3", ""]
+    assert [rows[1][c] for c in (0, 1, 2, 3, 6)] == ["Relais", "répéteur", "", "2 relais", "49.4400, 1.1000"]
+    assert len(rows[0]) == len(gui.MESH_COLUMNS) and win._mesh_seen == (id(r.rx.digi.book), r.rx.digi.book.changes)
+    win.mesh_regions.setText("fr-76"); win.on_mesh_channels(); win.update_info()
+    assert r.rx.digi.regions[0] == "fr-76" and "fr-pac" in r.rx.digi.regions and win.cfg["mesh_regions"] == "fr-76"
 
 
 def test_meshcore_channels_settings(window):
