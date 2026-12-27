@@ -2743,6 +2743,8 @@ class MainWindow(QtWidgets.QMainWindow):
             kind = self.digi_kind.currentData() or ""
             if kind in ("APRS1200", "PACKET300", "HFDL"):
                 self._show_positions(kind)
+            elif rx.mode == "LORA_MESH":
+                self._show_positions("LORA_MESH")
             if kind in ("AIS", "ACARS") and hasattr(self, "ais_list"):
                 self._show_ais_acars(kind, new)
             if kind in ("FT8", "FT4") and hasattr(self, "ft8_list"):
@@ -2816,7 +2818,10 @@ class MainWindow(QtWidgets.QMainWindow):
                     st = d.status()
                     if st and hasattr(self, "digi_title"):
                         kind = self.digi_kind.currentData() or ""
-                        self.digi_title.setText(f"Décodeur {kind} — {st}")
+                        if self.current_mode() in ("LORA", "LORA_MESH"):       # l'état est déjà affiché à côté du titre
+                            self.digi_title.setText("Décodeur LoRa MeshCore" if self.current_mode() == "LORA_MESH" else "Décodeur LoRa")
+                        else:
+                            self.digi_title.setText(f"Décodeur {kind} — {st}")
                 except Exception:
                     pass
             if hasattr(d, "status"):                             # TETRA, NAVTEX, fax, SSTV
@@ -3313,7 +3318,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._map_put("adsb", icao, cs or icao, lat, lon, alt)
 
     # ---------------------------------------------------------------- carte commune (avions, navires, stations APRS)
-    MAP_AGE_S = {"adsb": 300.0}                               # durée d'affichage d'un point sans nouvelle (défaut : 1 h)
+    MAP_AGE_S = {"adsb": 300.0, "meshcore": 86400.0}                               # durée d'affichage d'un point sans nouvelle (défaut : 1 h)
 
     def _map_put(self, source, ident, label, lat, lon, altitude=0):
         """Place ou déplace un point sur la carte.  Tous les décodeurs passent par ici : la carte reçoit toujours
@@ -3343,13 +3348,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self._map_dirty = False
 
     def _show_positions(self, kind):
-        """APRS, packet et HFDL : reporte sur la carte les positions lues dans les messages."""
+        """APRS, packet, HFDL et MeshCore : reporte sur la carte les positions lues dans les messages."""
         d = self.radio.rx.digi if self.ready() else None
         if d is None:
             return
         if kind in ("APRS1200", "PACKET300"):
             for st in list(getattr(d, "stations", {}).values()):
                 self._map_put("aprs", st["call"], (st["call"] + " " + st.get("comment", "")).strip(), st["lat"], st["lon"])
+        elif kind == "LORA_MESH":
+            for node in list(getattr(d, "nodes", {}).values()):
+                if node["lat"] is not None:
+                    self._map_put("meshcore", node["id"], "%s (MeshCore, %s)" % (node["name"], node["type"]), node["lat"], node["lon"])
         elif kind == "HFDL":
             for ac in list(getattr(d, "positions", {}).values()):
                 self._map_put("hfdl", ac["id"], "%s (HFDL %s)" % (ac.get("flight") or ac["id"], ac.get("utc", "")), ac["lat"], ac["lon"])

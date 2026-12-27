@@ -1406,3 +1406,28 @@ def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):
     assert _call_rows(control)[0][6] == "Clear"
     assert _group_rows(control) == [[27900, "", "—"]]
     win.closeEvent(fakeqt.Any())
+
+
+def test_meshcore_nodes_on_the_map(window):
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 869_500_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.rx = Receiver(2_500_000.0)
+    r.rx.set_mode("LORA_MESH")
+    r.rx.digi.nodes = {"00010203": {"id": "00010203", "name": "Relais", "type": "répéteur", "lat": 49.44, "lon": 1.1},
+                       "0a0b0c0d": {"id": "0a0b0c0d", "name": "Sans position", "type": "appareil", "lat": None, "lon": None}}
+    win._map_points.clear()
+    r.rx.digi_text.append("[MeshCore] ADVERT\n")
+    win.update_info()
+    assert [p["icao"] for p in win._map_list()] == ["meshcore:00010203"]
+    assert win._map_list()[0]["callsign"] == "Relais (MeshCore, répéteur)"
