@@ -83,8 +83,10 @@ function card(n) {
   box.appendChild(el('b', '', n.name));
   function row(k, v) { var r = el('tr'); r.appendChild(el('td', '', k)); r.appendChild(el('td', '', v)); table.appendChild(r); }
   row('Type', n.type);
-  row('Entendu', ago(Date.now() / 1000 - n.last));
-  if (n.hops === null) row('Réception', 'lors d’une session précédente');
+  var listed = n.origin === 'carte';                   // position tiree de l'annuaire public, pas d'une annonce recue
+  row(listed ? 'Vu passer' : 'Entendu', ago(Date.now() / 1000 - n.last));
+  if (listed) row('Source', 'carte publique MeshCore');
+  else if (n.hops === null) row('Réception', 'lors d’une session précédente');
   else row('Réception', n.hops === 0 ? 'en direct' : 'à travers ' + n.hops + ' relais');
   if (n.hops === 0 && n.snr !== null) row('Niveau', (n.snr > 0 ? '+' : '') + Math.round(n.snr) + ' dB');
   if (here) row('Distance', far(map.distance([here.lat, here.lon], [n.lat, n.lon])) + ' de moi');

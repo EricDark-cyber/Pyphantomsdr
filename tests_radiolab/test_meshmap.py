@@ -16,7 +16,7 @@ def test_places_follow_the_announcements():
     assert [p["id"] for p in places.points()] == ["aa", "bb"]                      # sans position : connu par son nom, pas sur la carte
     del entries["dd"], places.places["dd"]
     assert not places.update(entries, NOW)                                         # rien de neuf
-    assert set(places.points()[0]) == set(meshmap.FIELDS)
+    assert set(places.points()[0]) == set(meshmap.FIELDS) | {"origin"}
     entries["aa"] = node("aa", lat=43.2)
     assert places.update(entries, NOW) and places.places["aa"]["lat"] == 43.2
     entries["aa"] = node("aa", lat=None, lon=None)                                  # le propriétaire a retiré sa position
@@ -104,3 +104,32 @@ def test_link_history():
     for i in range(80):
         h.add(NOW + 3 * meshmap.DAY + i, "%04x" % (i + 0x8000), 0.0)
     assert len(h.series) == h.NODES
+
+
+def test_directory_and_given_names():
+    card = lambda i, name, **k: dict({"id": i, "name": name, "type": "répéteur", "lat": 43.2, "lon": 6.0}, **k)
+    places = meshmap.MeshPlaces(None, [card("5066abcd", "Annuaire A"), card("65a40000", "Annuaire B"), card("99990001", "x"), card("99990002", "y"),
+                                       {"id": "abîmée"}, card("11110000", "Mobile", type="appareil")])
+    assert set(places.directory) == {"5066abcd", "65a40000", "99990001", "99990002"}      # jamais un appareil
+    assert places.label("5066") == "Annuaire A" and places.relay("5066")["origin"] == "carte" and places.label("9999") == "9999"
+    # sur la carte : seulement les relais par lesquels un paquet est passé, pas tout l'annuaire
+    assert places.points() == []
+    assert places.update({}, NOW, codes={"5066": NOW - 5, "9999": NOW, "50": NOW, "7777": NOW}) and not places.update({}, NOW, codes={"5066": NOW - 5})
+    (point,) = places.points()
+    assert (point["id"], point["origin"], point["last"], point["hops"]) == ("5066abcd", "carte", NOW - 5, None)
+    assert places.saved() == []                                                   # l'annuaire est gardé à part
+    # une vraie annonce l'emporte sur l'annuaire
+    places.update({"5066abcd": node("5066abcd", name="Annoncé", lat=43.3)}, NOW)
+    assert places.relay("5066")["origin"] == "annonce" and places.label("5066") == "Annoncé"
+    assert [(p["name"], p["origin"], p["lat"]) for p in places.points()] == [("Annoncé", "annonce", 43.3)]
+    # annoncé sans position : celle de l'annuaire complète
+    places.update({"65a40000": node("65a40000", name="B annoncé", lat=None, lon=None)}, NOW)
+    assert (places.relay("65a4")["name"], places.relay("65a4")["lat"]) == ("B annoncé", 43.2)
+    # et un nom donné à la main l'emporte sur tout ; vide, il s'efface
+    places.rename("5066", "Mon relais"); places.rename("7777", "Inconnu nommé")
+    assert places.label("5066") == places.label("5066abcd") == "Mon relais" and places.points()[0]["name"] == "Mon relais"
+    assert places.relay("7777")["lat"] is None and places.label("7777", code=True) == "Inconnu nommé (7777)"
+    assert places.complete({"5066abcd": node("5066abcd")})["5066abcd"]["name"] == "Mon relais"
+    assert meshmap.MeshPlaces(None, None, dict(places.names)).label("5066") == "Mon relais"
+    places.rename("5066", ""); assert places.label("5066") == "Annoncé"
+    assert meshmap.MeshPlaces(None, "abîmé", ["abîmé"]).directory == {}
