@@ -421,6 +421,12 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
   s'est annoncé, son nom remplace le code dans les messages, le tableau et les courbes, y compris aux sessions
   suivantes. Le code reste si deux relais commencent pareil ; un « ? » suit le nom quand le paquet n'en donne qu'un
   octet (confusion possible). L'onglet *Paquets* et le journal gardent les codes.
+- **Chercher les noms** (onglet *Nœuds*) : lit une fois, à la demande, la liste publique de la carte officielle
+  [map.meshcore.io](https://map.meshcore.io) et garde les répéteurs, salons et capteurs à moins de 200 km de *Ma
+  position* (`radiolab/meshdirectory.py`). Leurs noms remplacent les codes ; ceux par lesquels un paquet est passé sont
+  placés sur la carte. Un relais que personne n'y a inscrit garde son code. **Nommer le relais…** donne un nom à la main
+  au relais cliqué, ou d'après un lien `meshcore://contact/…` (QR code de l'application). La colonne *Signature* dit d'où
+  vient le nom ; une annonce reçue l'emporte sur l'annuaire, et un nom donné à la main sur tout.
 - **Trajet d'un message** : double-clic sur un message (ou clic, carte ouverte). La carte trace chaque réception, de
   relais en relais jusqu'à *Ma position* (réglage *MeshCore* : coordonnées ou locator ; elle reste sur l'ordinateur).
   Un pointillé passe par-dessus un relais dont la position est inconnue. L'émetteur n'est pas placé : le message ne

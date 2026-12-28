@@ -20,9 +20,16 @@ class MeshPlaces:
 
     LIMIT = 500
 
-    def __init__(self, saved=None):
+    def __init__(self, saved=None, directory=None, names=None):
         self.places = {}
         self.changes = 0
+        self.directory = {}                                  # annuaire public (meshdirectory.py) : identifiant -> fiche
+        self.names = {}                                      # noms donnés à la main : code ou identifiant -> nom
+        self.passed = {}                                     # relais de l'annuaire vus dans un trajet : identifiant -> dernière fois
+        self.set_directory(directory)
+        for code, name in names.items() if isinstance(names, dict) else []:
+            if name:
+                self.names[str(code)[:8]] = str(name)[:60]
         for item in saved if isinstance(saved, list) else []:
             try:
                 located = item.get("lat") is not None
@@ -36,9 +43,36 @@ class MeshPlaces:
                 self.places[place["id"]] = place
         self.prune()
 
-    def update(self, entries, now=None):
-        """Reprend les nœuds du décodeur (`NodeBook.entries`) ; vrai si quelque chose a changé."""
+    def set_directory(self, nodes):
+        """Remplace l'annuaire (liste de fiches : id, name, type, lat, lon)."""
+        self.directory = {}
+        for n in nodes if isinstance(nodes, list) else []:
+            try:
+                lat, lon = float(n["lat"]), float(n["lon"])
+                if n["type"] in FIXED and abs(lat) <= 90 and abs(lon) <= 180:
+                    self.directory[str(n["id"])[:8]] = {"id": str(n["id"])[:8], "name": str(n["name"])[:60], "type": n["type"], "lat": lat, "lon": lon}
+            except (KeyError, TypeError, ValueError):
+                continue
+        self.passed = {i: t for i, t in self.passed.items() if i in self.directory}
+        self.changes += 1
+
+    def rename(self, code, name):
+        """Nom donné à la main à un relais (vide : on revient au nom connu, ou au code)."""
+        if name:
+            self.names[code] = name
+        else:
+            self.names.pop(code, None)
+        self.changes += 1
+
+    def update(self, entries, now=None, codes=None):
+        """Reprend les nœuds du décodeur (`NodeBook.entries`), et les codes des relais vus dans les trajets
+        (`NodeBook.codes`) ; vrai si quelque chose a changé."""
         before = self.changes
+        for code, when in (codes or {}).items():
+            place = self.relay(code) if len(code) >= 4 else None
+            if place is not None and place["origin"] == "carte" and self.passed.get(place["id"]) != when:
+                self.passed[place["id"]] = when
+                self.changes += 1
         for e in list(entries.values()):
             if e["type"] == "relais":
                 continue                                     # relais jamais annoncé : ni nom, ni position
@@ -61,21 +95,43 @@ class MeshPlaces:
             self.changes += 1
 
     def points(self):
-        """Les nœuds à placer sur la carte."""
-        return [dict(p) for p in self.places.values() if p["lat"] is not None]
+        """Les nœuds à placer sur la carte : ceux qui ont annoncé leur position, et les relais de l'annuaire par
+        lesquels un paquet reçu est passé (pas tout l'annuaire)."""
+        out = [dict(p, name=self.given_name(p["id"]) or p["name"], origin="annonce") for p in self.places.values() if p["lat"] is not None]
+        for ident, when in self.passed.items():
+            if ident in self.directory and self.places.get(ident, {}).get("lat") is None:
+                place = self.directory[ident]
+                out.append(dict(place, name=self.given_name(ident) or place["name"], snr=None, hops=None, last=when, count=0, origin="carte"))
+        return out
 
     def saved(self):
         """Ce qui peut être enregistré : les installations fixes, et seulement ce qu'elles annoncent."""
         return [{k: p[k] for k in ("id", "name", "type", "lat", "lon", "last")} for p in self.places.values() if p["type"] in FIXED]
 
     # ------------------------------------------------------------ d'un code de relais à son nom
+    def given_name(self, code):
+        """Nom donné à la main à ce relais, ou None."""
+        found = {n for k, n in self.names.items() if len(code) >= 4 and (k.startswith(code) or code.startswith(k))}
+        return found.pop() if len(found) == 1 else None
+
     def relay(self, short):
         """L'installation fixe dont l'identifiant commence par ce code, s'il n'y en a qu'une ; sinon None.
+        On cherche parmi celles qu'on a entendues s'annoncer, puis dans l'annuaire ; un nom donné à la main l'emporte.
 
         Un paquet ne nomme ses relais que par le début de leur clé (1 à 3 octets).  Avec 2 octets, une confusion
         est très improbable ; avec 1 seul (256 codes possibles), elle ne l'est pas : `label` le signale."""
-        found = [p for i, p in self.places.items() if p["type"] in FIXED and i.startswith(short)]
-        return found[0] if len(found) == 1 else None
+        place = None
+        for origin, known in (("annonce", self.places), ("carte", self.directory)):
+            found = [p for i, p in known.items() if p["type"] in FIXED and i.startswith(short)]
+            if found:
+                place = dict(found[0], origin=origin) if len(found) == 1 else None
+                break
+        if place is not None and place["lat"] is None and place["id"] in self.directory:      # annoncé sans position
+            place.update({k: self.directory[place["id"]][k] for k in ("lat", "lon")})
+        name = self.given_name(place["id"] if place else short)
+        if name:
+            place = dict(place or {"id": short, "type": "répéteur", "lat": None, "lon": None}, name=name, origin="main")
+        return place
 
     def label(self, short, code=False):
         """« Relais Faron » pour 5066 si on le connaît, sinon le code ; `code` : garde aussi le code."""
@@ -90,8 +146,13 @@ class MeshPlaces:
         annoncés à une autre occasion (session précédente, par exemple)."""
         out = {}
         for ident, e in entries.items():
-            place = self.relay(ident) if e["type"] == "relais" and len(ident) >= 4 else None
-            out[ident] = e if place is None else dict(e, name=place["name"], type=place["type"], lat=place["lat"], lon=place["lon"], full=place["id"])
+            if e["type"] != "relais":
+                name = self.given_name(ident)
+                out[ident] = dict(e, name=name) if name else e
+                continue
+            place = self.relay(ident) if len(ident) >= 4 else None
+            out[ident] = e if place is None else dict(e, name=place["name"], type=place["type"], lat=place["lat"], lon=place["lon"], full=place["id"],
+                                                            origin=place["origin"])
         return out
 
 

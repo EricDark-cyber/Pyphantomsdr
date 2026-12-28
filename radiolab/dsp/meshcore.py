@@ -253,6 +253,7 @@ class NodeBook:
     def __init__(self):
         self.entries = {}                                    # identifiant -> dictionnaire
         self.forged = 0                                      # annonces à la signature fausse, écartées
+        self.codes = {}                                      # relais vus dans les trajets : code -> dernière fois
         self.levels = []                                     # réceptions directes : (instant, identifiant, niveau), à reprendre
         self.changes = 0                                     # augmente à chaque réception (pour rafraîchir l'affichage)
 
@@ -274,6 +275,11 @@ class NodeBook:
         if packet["route"] not in (0, 1) or packet["payload_type"] == 0x09 or packet["error"]:
             return                                           # route imposée ou trace : le chemin a un autre sens
         hops = path_hops(packet)
+        for code in hops:
+            self.codes.pop(code, None)
+            self.codes[code] = now
+        while len(self.codes) > self.LIMIT:
+            self.codes.pop(next(iter(self.codes)))
         advert = packet.get("advert")
         if advert and advert.get("signed") is False:
             self.forged += 1                                 # signature fausse : ni dans la liste, ni sur la carte

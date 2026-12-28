@@ -1727,6 +1727,39 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
                                          "hops": 2, "last": time.time(), "count": 1}})
     win.update_info()
     assert [(n["name"], n["type"], n["full"]) for n in win._mesh_nodes] == [("Relais Faron", "répéteur", "50661122")]
+    # annuaire public : lu sur demande, dans un fil à part
+    asked = []
+    monkeypatch.setattr(gui.meshdirectory, "download", lambda here: asked.append(here) or [
+        {"id": "65a4beef", "name": "Coudon", "type": "répéteur", "lat": 43.163, "lon": 6.006}, {"id": "abcd0000", "name": "Jamais vu", "type": "répéteur", "lat": 43.0, "lon": 6.0}])
+    monkeypatch.setattr(gui, "save_config", lambda cfg: None)
+    assert asked == [] and win.mesh_places.label("65a4") == "65a4"
+    win.on_mesh_lookup(); win.on_mesh_lookup()                   # un second clic pendant la lecture est sans effet
+    for _ in range(500):
+        if win._mesh_job["done"]: break
+        time.sleep(0.01)
+    win.update_info()
+    assert len(asked) == 1 and win._mesh_job is None and "2 relais proches" in win.mesh_directory_info.text_
+    assert win.mesh_places.label("65a4") == "Coudon" and win.cfg["mesh_directory"]["nodes"][0]["name"] == "Coudon"
+    assert {p["name"] for p in win.mesh_places.points()} == {"Relais Faron", "Coudon"}      # vus passer ; pas tout l'annuaire
+    assert "Coudon > Relais Faron" in gui.chat_rows(d.chat.entries, None, "", win.mesh_places.label)[1][4]
+    monkeypatch.setattr(gui.meshdirectory, "download", lambda here: (_ for _ in ()).throw(OSError("pas de réseau")))
+    win.on_mesh_lookup()
+    for _ in range(500):
+        if win._mesh_job["done"]: break
+        time.sleep(0.01)
+    win.update_info()
+    assert "pas de réseau" in win.mesh_directory_info.text_ and win.mesh_places.label("65a4") == "Coudon" and win.mesh_lookup.isEnabled()
+    # nom donné à la main au relais cliqué ; un lien de contact d'un autre nœud est refusé
+    win._mesh_selected = None; win.on_mesh_rename(); assert "Sélectionne" in win._note[0]
+    win.mesh_map = FakeMap(); win.on_mesh_node_click(0)
+    monkeypatch.setattr(gui.QtWidgets.QInputDialog, "text", "meshcore://contact/add?name=Autre&public_key=" + "77" * 32 + "&type=2")
+    win.on_mesh_rename(); assert "autre nœud" in win._note[0] and win.mesh_places.names == {}
+    monkeypatch.setattr(gui.QtWidgets.QInputDialog, "text", "Mon relais")
+    win.on_mesh_rename(); win.update_info()
+    assert win.cfg["mesh_names"] == {"50661122": "Mon relais"} and win._mesh_nodes[0]["name"] == "Mon relais"
+    monkeypatch.setattr(gui.QtWidgets.QInputDialog, "text", "")
+    win.on_mesh_rename(); win.update_info()
+    assert win.cfg["mesh_names"] == {} and win._mesh_nodes[0]["name"] == "Relais Faron"
     # niveaux : deux réceptions du même relais, une seule courbe à son nom
     assert list(win.mesh_history.series) == ["5066"] and len(win.mesh_history.series["5066"]) == 2 and d.book.levels == []
     assert [win.mesh_link.itemText(i) for i in range(win.mesh_link.count())] == ["Les plus entendus", "Relais Faron"]
@@ -1739,7 +1772,7 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
     monkeypatch.setattr(gui.QtWidgets.QFileDialog, "save_path", str(target))
     win.on_mesh_export()
     content = target.read_text(encoding="utf-8-sig")
-    assert content.count("\n") == 2 and "bien reçu Éric" in content and "65a4 > Relais Faron" in content and "1 message exporté" in win._note[0]
+    assert content.count("\n") == 2 and "bien reçu Éric" in content and "Coudon > Relais Faron" in content and "1 message exporté" in win._note[0]
     win.mesh_search.setText("introuvable"); target.unlink(); win.on_mesh_export()
     assert not target.exists() and "Aucun message" in win._note[0]
     win.mesh_search.setText("")
@@ -1749,7 +1782,7 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
     win.on_mesh_message_open(1)
     assert [name for name, _ in win.mesh_map.sent] == ["setHere", "setNodes", "showRoute"]
     path = win.mesh_map.sent[-1][1]
-    assert path["title"] == "#test, 4EUB : bien reçu Éric" and [s["name"] for s in path["paths"][0]["stops"]] == ["65a4", "Relais Faron", "moi"]
+    assert path["title"] == "#test, 4EUB : bien reçu Éric" and [s["name"] for s in path["paths"][0]["stops"]] == ["Coudon", "Relais Faron", "moi"]
     win.on_mesh_message_click(0); assert win.mesh_map.sent[-1][1]["title"].startswith("#test, FR83-Eric-T-Deck") and len(win.mesh_map.sent) == 4
     win.on_mesh_message_click(9); assert len(win.mesh_map.sent) == 4
     win.on_mesh_node_click(0); assert win.mesh_map.sent[-1] == ("focusOn", "50661122")

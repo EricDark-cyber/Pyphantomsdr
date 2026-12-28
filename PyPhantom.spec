@@ -32,7 +32,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports + [
         "radiolab.dsp", "pyphantom.decoders",
-        "radiolab.gui", "radiolab.meshmap", "radiolab.mapwindow", "radiolab.widgets", "radiolab.radio", "radiolab.wmbus",
+        "radiolab.gui", "radiolab.meshmap", "radiolab.mapwindow", "radiolab.meshdirectory", "radiolab.widgets", "radiolab.radio", "radiolab.wmbus",
         "radiolab.netcontrol", "radiolab.planner", "radiolab.scanner", "radiolab.bandplan",
         "radiolab.cli", "radiolab.audio", "radiolab.sources.airspy", "radiolab.sources.iqfile",
     ],

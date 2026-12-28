@@ -6,6 +6,7 @@ import io
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import zlib
@@ -24,6 +25,7 @@ from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
 from .dsp.meshcore import RADIO_PRESETS, radio_preset
 from .mapwindow import MapWindow
+from . import meshdirectory
 from .meshmap import LinkHistory, MeshPlaces, route
 from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
@@ -136,6 +138,9 @@ def mesh_nodes(entries, sort=None, reverse=False):
     return nodes[:100]
 
 
+NAME_ORIGINS = {"carte": "nom : carte publique", "main": "nom donné à la main", "annonce": "nom : annonce précédente"}
+
+
 def mesh_rows(entries, sort=None, reverse=False, now=None):
     """Lignes du tableau des nœuds MeshCore."""
     now = time.time() if now is None else now
@@ -146,7 +151,7 @@ def mesh_rows(entries, sort=None, reverse=False, now=None):
                      "" if e["hops"] is None else ("en direct" if e["hops"] == 0 else "%d relais" % e["hops"]),
                      str(e["count"]), ago(now - e["last"]),
                      "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"],
-                     "" if signed is None else ("vérifiée" if signed else "fausse")))
+                     NAME_ORIGINS.get(e.get("origin"), "") if signed is None else ("vérifiée" if signed else "fausse")))
     return rows
 
 
@@ -683,7 +688,24 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "La liste n'est pas enregistrée.")
         self.mesh_tabs = QtWidgets.QTabWidget()
         self.mesh_tabs.addTab(chat_page, "Messages")
-        self.mesh_tabs.addTab(self.mesh_table, "Nœuds")
+        self.mesh_lookup = QtWidgets.QPushButton("Chercher les noms")
+        self.mesh_lookup.setToolTip("Lit une fois la liste publique de la carte MeshCore (map.meshcore.io) et garde les relais à moins de\n"
+                                    "200 km de « Ma position » : leurs noms remplacent les codes, leurs positions vont sur la carte.\n"
+                                    "Il faut Internet.  Un relais que personne n'a inscrit sur cette carte garde son code.")
+        self.mesh_lookup.clicked.connect(lambda *_: self.on_mesh_lookup())
+        self.mesh_rename = QtWidgets.QPushButton("Nommer le relais…")
+        self.mesh_rename.setToolTip("Donne un nom au relais sélectionné dans le tableau.")
+        self.mesh_rename.clicked.connect(lambda *_: self.on_mesh_rename())
+        self.mesh_directory_info = QtWidgets.QLabel("")
+        nodes_page = QtWidgets.QWidget()
+        nodes_lay = QtWidgets.QVBoxLayout(nodes_page)
+        nodes_lay.setContentsMargins(0, 2, 0, 0)
+        nodes_head = QtWidgets.QHBoxLayout()
+        nodes_head.addWidget(self.mesh_lookup); nodes_head.addWidget(self.mesh_rename); nodes_head.addWidget(self.mesh_directory_info, 1)
+        nodes_lay.addLayout(nodes_head); nodes_lay.addWidget(self.mesh_table)
+        self._mesh_selected = None                             # identifiant du dernier nœud cliqué
+        self._mesh_job = None                                  # lecture de l'annuaire en cours : dictionnaire rempli par son fil
+        self.mesh_tabs.addTab(nodes_page, "Nœuds")
         self.mesh_out = QtWidgets.QPlainTextEdit(); self.mesh_out.setReadOnly(True)
         self.mesh_out.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
         self.mesh_out.setPlaceholderText("Les autres paquets : annonces, traces, accusés, messages des canaux dont tu n'as pas la clé.")
@@ -693,7 +715,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_map_button.setToolTip("Ouvre une fenêtre avec la position des nœuds qui l'annoncent, sur fond OpenStreetMap.")
         self.mesh_map_button.clicked.connect(lambda *_: self.open_mesh_map())
         self.mesh_tabs.setCornerWidget(self.mesh_map_button)
-        self.mesh_places = MeshPlaces(cfg.get("mesh_places"))  # dernières positions annoncées
+        directory = cfg.get("mesh_directory") if isinstance(cfg.get("mesh_directory"), dict) else {}
+        self.mesh_places = MeshPlaces(cfg.get("mesh_places"), directory.get("nodes"), cfg.get("mesh_names"))      # noms et positions connus
+        self._show_mesh_directory()
         self.mesh_map = MapWindow("mesh_map.html")             # fenêtre de la carte (processus à part : voir mapwindow.py)
         self._mesh_map_sent = None                             # version des positions déjà envoyée à la carte
         self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
@@ -3111,8 +3135,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 rx.digi.regions = self._mesh_regions
             if rx.digi is not None:
                 rx.digi.chat_as_text = False                   # les messages vont dans la liste, pas dans le texte
-            self._fill_mesh_table(rx.digi)
+            self._mesh_lookup_done()
             self._mesh_map_update(rx.digi)
+            self._fill_mesh_table(rx.digi)
             self._fill_mesh_chat(rx.digi)
             self._fill_mesh_levels(rx.digi)
             self._mesh_journal(rx.digi)
@@ -3911,12 +3936,78 @@ class MainWindow(QtWidgets.QMainWindow):
         if not 0 <= int(row) < len(self._mesh_nodes):
             return
         node = self._mesh_nodes[int(row)]
+        self._mesh_selected = node["id"]
         if node["lat"] is None:
             self.note("%s n'a pas annoncé de position" % node["name"], 5.0)
         elif not self.open_mesh_map(node.get("full", node["id"])):               # pas de carte intégrée sur ce poste
             url = "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=14/%.6f/%.6f" % (node["lat"], node["lon"], node["lat"], node["lon"])
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
             self.note("Position de %s ouverte dans le navigateur (pas de carte intégrée sur ce poste)" % node["name"], 5.0)
+
+    def on_mesh_lookup(self):
+        """Lit l'annuaire public des relais, dans un fil à part (quelques secondes, plusieurs Mo)."""
+        if self._mesh_job is not None:
+            return
+        if self._mesh_here is None:
+            self.note("Indique d'abord « Ma position » dans la section MeshCore : on ne garde que les relais proches", 10.0)
+            return
+        job = self._mesh_job = {"here": dict(self._mesh_here), "nodes": None, "error": None, "done": False}
+
+        def work():
+            try:
+                job["nodes"] = meshdirectory.download(job["here"])
+            except Exception as e:                             # réseau absent, site changé... : dit à l'utilisateur
+                job["error"] = "%s" % (e or type(e).__name__)
+            job["done"] = True
+        self.mesh_lookup.setEnabled(False)
+        self.mesh_directory_info.setText("Lecture de la carte MeshCore…")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _mesh_lookup_done(self):
+        """Reprend le résultat de la lecture de l'annuaire, dans le fil de l'interface."""
+        job = self._mesh_job
+        if job is None or not job["done"]:
+            return
+        self._mesh_job = None
+        self.mesh_lookup.setEnabled(True)
+        if job["error"] is not None:
+            self.mesh_directory_info.setText("Carte MeshCore illisible : %s" % job["error"][:150])
+            return
+        self.cfg["mesh_directory"] = {"date": time.time(), "nodes": job["nodes"]}
+        self.mesh_places.set_directory(job["nodes"])
+        self._mesh_map_seen = None                             # les relais déjà vus passer sont à revoir
+        self._show_mesh_directory()
+        save_config(self.cfg)
+
+    def _show_mesh_directory(self):
+        saved = self.cfg.get("mesh_directory")
+        if isinstance(saved, dict) and saved.get("date"):
+            self.mesh_directory_info.setText("Annuaire : %d relais proches, lu le %s" % (
+                len(self.mesh_places.directory), time.strftime("%d/%m/%Y", time.localtime(saved["date"]))))
+
+    def on_mesh_rename(self):
+        """Donne un nom au relais sélectionné ; accepte aussi un lien de contact MeshCore (QR code de l'application)."""
+        # par son identifiant et non par sa ligne : un paquet reçu entre-temps a pu changer l'ordre du tableau
+        node = next((n for n in self._mesh_nodes if n["id"] == self._mesh_selected), None)
+        if node is None or node["type"] == "appareil":
+            self.note("Sélectionne d'abord un relais dans le tableau", 5.0)
+            return
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, "Nommer le relais", "Nom du relais %s, ou lien meshcore://contact/… (vide : enlever le nom) :" % node["id"],
+            text=self.mesh_places.given_name(node.get("full", node["id"])) or "")
+        if not ok:
+            return
+        try:
+            contact = meshdirectory.read_contact(text)
+        except ValueError as e:
+            self.note("Nom non enregistré : %s" % e, 8.0)
+            return
+        if contact.get("id") and not contact["id"].startswith(node["id"]):
+            self.note("Ce lien désigne un autre nœud (%s), pas %s" % (contact["id"], node["id"]), 8.0)
+            return
+        self.mesh_places.rename(contact.get("id", node.get("full", node["id"])), contact["name"])
+        self.cfg["mesh_names"] = dict(self.mesh_places.names)
+        save_config(self.cfg)
 
     def open_mesh_map(self, ident=None):
         """Ouvre la fenêtre de la carte MeshCore, centrée sur un nœud si on en donne un.  Faux si elle est impossible."""
@@ -3965,7 +4056,7 @@ class MainWindow(QtWidgets.QMainWindow):
         book = getattr(digi, "book", None)
         if book is not None and self._mesh_map_seen != (id(book), book.changes):
             self._mesh_map_seen = (id(book), book.changes)
-            self.mesh_places.update(book.entries)
+            self.mesh_places.update(book.entries, codes=book.codes)
             n = len(self.mesh_places.points())
             self.mesh_map_button.setText("Carte (%d)" % n if n else "Carte")
         if self._mesh_map_sent != self.mesh_places.changes and self.mesh_map.is_open():
