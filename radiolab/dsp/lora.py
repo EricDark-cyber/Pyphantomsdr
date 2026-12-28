@@ -29,6 +29,7 @@ quart de rampe, qui n'existe pas : elle ne lisait aucune trame réelle.)
   4. Lecture : le paquet est recalé (temps et fréquence, fractions comprises), puis lu par groupes de
      16 symboles en suivant la dérive de l'horloge ET de la fréquence de l'émetteur.  La recherche (2)
      continue pendant ce temps : une trame plus forte qui arrive par-dessus est lue elle aussi.
+     Une trame lue sans faute est soustraite du signal, et ce qu'elle cachait est relu (`_erase`).
   5. Décodage « souple » : chaque bit garde sa vraisemblance jusqu'au code de Hamming.
 
 Faits tirés de la littérature : Tapparel et al., « An Open-Source LoRa Physical Layer Prototype on GNU
@@ -45,7 +46,7 @@ from functools import lru_cache
 import numpy as np
 
 from .meshcore import ChatLog, NodeBook, advert_signed, format_packet, packet_key, parse_packet, path_hops
-from .meshcore_channels import REGIONS, format_group_text, open_group_text, packet_region
+from .meshcore_channels import REGIONS, format_group_data, format_group_text, open_group_data, open_group_text, packet_region
 
 OS = 2                                  # échantillons par chip après le rééchantillonnage
 
@@ -278,6 +279,7 @@ class LoRaDecoder:
     SHIFTS = np.arange(-6, 7) / 10.0        # déplacements de raie essayés (points de FFT)
     GAIN, TREND, REREAD, FAST = 0.7, 0.3, 0.2, 0.1    # part de l'erreur corrigée, part reportée sur la pente, seuil de relecture      # effet d'un chip d'erreur de temps : tours de phase au repli, points de glissement des raies
     CLIP = 10.0                    # plafond d'une fenêtre dans cette somme
+    ERASE = -6.0                   # une trame lue plus forte que cela (dB) est effacée du signal, pour lire dessous
     DELIMITER = 18.0               # deux fenêtres de rampe descendante, bruit = 2 en moyenne
     MAX_PREAMBLE = 80              # au-delà, ce n'est pas une trame
 
@@ -315,6 +317,7 @@ class LoRaDecoder:
         self.others = [LoRaDecoder(fs, self.bw, s, cr, meshcore=meshcore, owner=self) for s in dict.fromkeys(int(v) for v in also) if s != self.sf]
         self.idle = collections.deque(maxlen=64)               # puissance du canal dans les fenêtres sans signal
         self.step = self.n * OS                                # échantillons par symbole
+        self.back = 48 if self.sf <= 8 else 26                 # symboles gardés en arrière : un préambule MeshCore (32, ou 16) et de la marge
         more = 1.2 * math.log(self.n / 256.0)                  # plus de points de FFT : plus de chances d'une pointe de bruit
         self.detect, self.delimiter = self.DETECT + more, self.DELIMITER + more
         up = _upchirp(self.n)
@@ -326,6 +329,7 @@ class LoRaDecoder:
         self.pos = 0                                           # prochaine fenêtre à examiner
         self.recent = np.zeros((0, 2 * self.n), dtype=np.float32)    # spectres des dernières fenêtres
         self.track = None                                      # préambule en cours : dictionnaire
+        self.aligned = collections.deque(maxlen=32)            # début des dernières trames alignées
         self.packets = []                                      # trames alignées en cours de réception (elles peuvent se chevaucher)
         self.busy = 0                                          # fin de la dernière trame connue (numéro d'échantillon)
         self.frames = collections.deque(maxlen=400)            # trames vues : début, fin (s), niveau, SF, état
@@ -400,7 +404,7 @@ class LoRaDecoder:
         out = []
         while True:
             busy = False
-            for p in [q for q in self.packets if end >= q["need"]]:        # trames dont la suite est arrivée
+            for p in sorted((q for q in self.packets if end >= q["need"]), key=lambda q: q["need"]):     # trames dont la suite est arrivée
                 message = self._read_packet(p)
                 if message:
                     out.append(message)
@@ -410,7 +414,7 @@ class LoRaDecoder:
                 busy = True
             if not busy:
                 break
-        keep = min([self.pos - 14 * self.step] + [p["keep"] for p in self.packets])     # de quoi revenir sur un préambule
+        keep = min([self.pos - self.back * self.step] + [p["keep"] for p in self.packets])     # de quoi revenir sur un préambule
         if keep - self.start > 32 * self.step:
             self.buf = self.buf[keep - self.start:].copy()
             self.start = keep
@@ -531,11 +535,14 @@ class LoRaDecoder:
         if best is None or best[0] < 4.0:
             return False                                       # pas de délimiteur net : fausse alerte
         sfd = best[1]
-        self.owner.detected += not track["counted"]
         data = sfd + 2.25 * self.step                          # premier symbole de l'en-tête
+        if any(abs(data - seen) < 0.5 * self.step for seen in self.aligned):
+            return True                                        # trame déjà vue, retrouvée en relisant le signal (`_erase`)
+        self.aligned.append(data)
+        self.owner.detected += not track["counted"]
         stop = int(math.ceil(data + 9 * self.step))
-        self.packets.append({"sfd": sfd, "data": data, "freq": freq, "header": None, "keep": int(sfd - 8 * self.step), "need": stop,
-                             "first": track["first"], "overlap": data < self.busy})
+        self.packets.append({"sfd": sfd, "data": data, "freq": freq, "header": None, "keep": int(sfd - self.back * self.step), "need": stop,
+                             "first": track["first"], "overlap": data < self.busy, "origin": (sfd, data, freq), "again": False, "waits": 0})
         self.busy = max(self.busy, stop)
         return True
 
@@ -581,8 +588,10 @@ class LoRaDecoder:
             p["slip"] = p["rate"] = 0.0                        # glissement de l'horloge, en chips, et sa vitesse par groupe
             p["glide"] = 0.0                                   # vitesse de glissement de la fréquence, en points par groupe
             p["freq0"] = p["freq"]
-            p["mags"], p["done"] = [], 0
+            p["mags"], p["done"], p["groups"] = [], 0, []
             header = self._read_header(p)
+            if header is None and self._postpone(p):
+                return None
             if header is None:
                 self.packets.remove(p)
                 self._frame(p, p["data"] + 8 * self.step, None, "en-tête illisible")
@@ -597,8 +606,10 @@ class LoRaDecoder:
             else:
                 p["overlap"] = True                            # elle finit avant une trame déjà en cours
             return None
-        self.packets.remove(p)
-        return self._read_payload(p)
+        message = self._read_payload(p)
+        if p["header"] is not None:                            # (None : remise à plus tard)
+            self.packets.remove(p)
+        return message
 
     def _frame(self, p, stop, snr, state):
         """Note une trame vue (lue, abîmée ou seulement repérée) pour la frise et le taux d'occupation du canal."""
@@ -622,8 +633,8 @@ class LoRaDecoder:
             fast = max(abs(p["glide"]), abs(p["rate"])) > self.FAST         # ça bouge vite : groupes deux fois plus courts
             size = min(count - first, 8 if fast or quick else 16)
             for attempt in (0, 1):
-                where = p["data"] + first * self.step + p["slip"] * OS
-                y = self._extract(where, size, p["freq"]) * self._down
+                where, freq = p["data"] + first * self.step + p["slip"] * OS, p["freq"]
+                y = self._extract(where, size, freq) * self._down
                 mags = np.abs(np.fft.fft(y, axis=1))
                 found = self._errors(y, mags) if size >= 6 else None
                 if found is None:
@@ -640,6 +651,7 @@ class LoRaDecoder:
             p["freq"] += p["glide"] * size / 16.0
             p["mags"].extend(mags)
             p["done"] += size
+            p["groups"].append((where, size, freq))
 
     def _errors(self, y, mags):
         """Erreur de temps (chips, positive si notre fenêtre est en retard) et de fréquence (points de FFT,
@@ -750,6 +762,8 @@ class LoRaDecoder:
         body = self._decode_body(header, mags)
         if body is not None and body[3] is False:
             body = self._second_chance(p, header, mags) or body
+        if (body is None or body[3] is False) and self._postpone(p):
+            return None                                        # elle sera relue une fois l'autre trame effacée
         if body is None or body[3] is False:
             self.owner.damaged += 1
             self._frame(p, stop, snr, "abîmée")
@@ -760,6 +774,8 @@ class LoRaDecoder:
             self._frame(p, stop, snr, "sans CRC")
             return None                                        # sans CRC, on n'affiche que ce qui est reçu presque sans faute
         self._frame(p, stop, snr, "lue")
+        if good and snr > self.ERASE:
+            self._erase(p, lora_symbols(payload, self.sf, cr, True, self.low_rate), 4 + cr)
         self.owner.last_snr = snr
         self.q = float(min(max((snr + 15.0) / 25.0, 0.0), 1.0))
         printable = all(32 <= v < 127 or v in (9, 10, 13) for v in payload)
@@ -788,7 +804,9 @@ class LoRaDecoder:
         Rattrape un émetteur dont la fréquence bouge vite ; le résultat n'est gardé que si le CRC est juste."""
         before = {k: p[k] for k in ("slip", "rate", "freq", "glide")}
         p.update(p["after_header"])
+        groups = list(p["groups"])
         del p["mags"][8:]
+        del p["groups"][1:]                                    # (le premier groupe est l'en-tête)
         p["done"] = 8
         self._demodulate(p, p["symbols"], quick=True)
         body = self._decode_body(header, np.asarray(p["mags"]))
@@ -796,7 +814,78 @@ class LoRaDecoder:
             return body
         p.update(before)
         p["mags"][:] = list(mags)
+        p["groups"][:] = groups
         return None
+
+    # ---------------------------------------------------------------- deux trames à la fois
+    def _postpone(self, p):
+        """Trame illisible pendant qu'une autre est en cours : c'est peut-être l'autre qui la couvre.  On attend que
+        l'autre soit lue, donc effacée du signal, pour réessayer depuis le début.  Faux s'il n'y a rien à attendre."""
+        others = [q["need"] for q in self.packets if q is not p and not q["again"]]
+        if others:
+            need = max(others) + 1
+        elif p["waits"] == 0 or (self.track is not None and p["waits"] < 5):
+            # un autre préambule est en cours de réception, ou vient peut-être de commencer (il faut 6 rampes pour le voir)
+            need = self.pos + 16 * self.step
+            p["waits"] += 1
+        else:
+            return False
+        p["sfd"], p["data"], p["freq"] = p["origin"]
+        p.update(header=None, again=True, overlap=True, need=need)
+        return True
+
+    def _erase(self, p, symbols, last):
+        """Retire du signal une trame lue sans faute, puis cherche ce qu'elle cachait.
+
+        On connaît alors chacun de ses symboles, son instant et sa fréquence : on refabrique la rampe exacte et on
+        la soustrait, par huitièmes de symbole dont l'amplitude et la phase sont ajustées sur le signal reçu (les
+        petites erreurs d'horloge et de fréquence, et l'effet du filtre, sont ainsi absorbés).  Une trame plus faible
+        n'y perd presque rien : 8 mesures sur les 256 points d'un symbole (SF8).
+
+        Le dernier bloc (`last` symboles) est complété par l'émetteur avec des bits quelconques, que le message ne dit
+        pas : là, un symbole nettement reçu ailleurs que prévu est pris tel qu'il a été reçu."""
+        sfd, freq = p["groups"][0][0] - 2.25 * self.step, p["freq0"]
+        level = np.mean([self._subtract(sfd + k * self.step, freq, None, length) for k, length in ((0, 1.0), (1, 1.0), (2, 0.25))])
+        self._subtract(sfd - 2 * self.step, freq, (p["sync"] >> 4) * 8, 1.0)
+        self._subtract(sfd - self.step, freq, (p["sync"] & 15) * 8, 1.0)
+        begin = sfd - 2 * self.step
+        for _ in range(self.MAX_PREAMBLE):                     # le préambule, en remontant jusqu'à son début
+            if begin - self.step < self.start or self._subtract(begin - self.step, freq, 0, 1.0, 0.25 * level) < 0.25 * level:
+                break
+            begin -= self.step
+        number = 0
+        for where, size, freq in p["groups"]:
+            for k in range(size):
+                if number < len(symbols):
+                    value, m = symbols[number], p["mags"][number]
+                    if number >= len(symbols) - last and m[value] < 0.6 * m.max():
+                        value = int(np.argmax(m))
+                    self._subtract(where + k * self.step, freq, value, 1.0)
+                number += 1
+        # ce qui a été cherché pendant cette trame l'a été sous son brouillage : on y revient (`aligned` évite les doublons)
+        self.pos = min(self.pos, max(int(begin - 10 * self.step), self.start))
+        self.track, self.recent = None, self.recent[:0]
+
+    def _subtract(self, where, freq, value, length, least=0.0):
+        """Soustrait une rampe (montante de valeur `value`, ou descendante si None) de `length` symbole qui commence à
+        `where`.  Rend sa puissance ; plus faible que `least`, elle est laissée en place."""
+        a = int(math.ceil(where)) - self.start
+        b = int(math.ceil(where + length * self.step)) - self.start
+        if a < 0 or b > len(self.buf):
+            return 0.0
+        n, t = self.n, (np.arange(a, b) + self.start - where) / OS         # en chips depuis le début du symbole
+        if value is None:
+            phase = 0.5 * t - t * t / (2.0 * n)
+        else:
+            phase = (value / n - 0.5) * t + t * t / (2.0 * n) - np.maximum(t - (n - value), 0.0)
+        wave = np.exp(2j * np.pi * (phase + freq / n * t)).astype(np.complex64)
+        x, size = self.buf[a:b], self.step // 8
+        pieces = [(i, np.vdot(wave[i:i + size], x[i:i + size]) / len(x[i:i + size])) for i in range(0, b - a, size)]
+        power = float(np.mean([abs(v) ** 2 for _, v in pieces]))
+        if power >= least:
+            for i, v in pieces:
+                x[i:i + size] -= v * wave[i:i + size]
+        return power
 
     def _strong_snr(self, p):
         """Rapport signal/bruit d'un signal fort.  Entre les raies d'une trame forte, ce n'est plus le bruit qu'on
@@ -840,4 +929,8 @@ class LoRaDecoder:
             event["chat"], event["first"] = o.chat.add(key, text, packet, snr, region)
             event["silent"] = not o.chat_as_text
             return format_group_text(text, packet, snr_db=snr, copies=copies, region=region, note=note)
+        data = open_group_data(packet, o.channels) if o.channels else None
+        if data is not None:
+            event["data"] = data
+            return format_group_data(data, packet, snr_db=snr, copies=copies, region=region, note=note)
         return format_packet(packet, snr_db=snr, copies=copies, region=region, note=note)

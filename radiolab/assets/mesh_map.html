@@ -12,6 +12,12 @@
           box-sizing: border-box; color: #fff; font-weight: 700; font-size: 11px; line-height: 18px; text-align: center; }
   .repeteur { background: #c2410c; } .appareil { background: #1d5fbf; } .salon { background: #6d3fc0; }
   .capteur { background: #22753a; } .autre { background: #4b5563; }
+  .moi { background: #111827; border-color: #facc15; }
+  #route { position: absolute; left: 10px; bottom: 34px; z-index: 1000; max-width: min(430px, 60%); max-height: 45%; overflow: auto; box-sizing: border-box; display: none; }
+  #route b { display: block; margin-bottom: 4px; overflow-wrap: anywhere; }
+  #route .row { align-items: baseline; }
+  #route .line { flex: none; width: 18px; height: 4px; border-radius: 2px; align-self: center; }
+  #route .lost { color: #8a4b00; }
   .leaflet-tooltip.name { background: rgba(255,255,255,.92); border: 0; color: #1a202c; font-weight: 600; font-size: 12px;
           padding: 1px 6px; border-radius: 3px; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
   .leaflet-tooltip.name::before { display: none; }
@@ -32,6 +38,7 @@
 </head>
 <body>
 <div id="map"></div>
+<div id="route" class="panel"></div>
 <div id="empty" class="notice">Aucune position reçue pour l'instant.<br>Un nœud apparaît ici dès que son annonce est reçue avec sa position.
 Un relais lointain ne s'annonce qu'environ tous les deux jours (réglage d'usine).</div>
 <div id="offline" class="notice">Fond de carte indisponible (pas de connexion Internet ?). Les positions des nœuds restent justes.</div>
@@ -80,11 +87,62 @@ function card(n) {
   if (n.hops === null) row('Réception', 'lors d’une session précédente');
   else row('Réception', n.hops === 0 ? 'en direct' : 'à travers ' + n.hops + ' relais');
   if (n.hops === 0 && n.snr !== null) row('Niveau', (n.snr > 0 ? '+' : '') + Math.round(n.snr) + ' dB');
+  if (here) row('Distance', far(map.distance([here.lat, here.lon], [n.lat, n.lon])) + ' de moi');
   row('Position', n.lat.toFixed(5) + ', ' + n.lon.toFixed(5));
   row('Identifiant', n.id);
   box.appendChild(table);
   return box;
 }
+
+// ---- ma position (elle ne quitte pas l'ordinateur)
+var here = null, hereMarker = null;
+function far(m) { return (m < 10000 ? (m / 1000).toFixed(1).replace('.', ',') : Math.round(m / 1000)) + ' km'; }
+function setHere(place) {
+  if (hereMarker) { map.removeLayer(hereMarker); hereMarker = null; }
+  here = place;
+  if (!place) return;
+  hereMarker = L.marker([place.lat, place.lon], { icon: L.divIcon({ className: 'node moi', html: '★', iconSize: [22, 22] }), title: '' })
+    .bindTooltip(el('span', '', 'Moi'), { permanent: true, direction: 'right', offset: [10, 0], className: 'name' })
+    .bindPopup(el('span', '', place.note ? 'Ma position : ' + place.note : 'Ma position')).addTo(map);
+}
+
+// ---- trajet d'un message : une couleur par réception ; trait plein entre deux relais placés qui se suivent, pointillé
+// par-dessus un relais dont on ne connaît pas la position
+var routeLayer = L.layerGroup().addTo(map);
+var LINES = ['#d6247a', '#1d5fbf', '#22753a', '#c2410c', '#6d3fc0', '#0f766e', '#a16207', '#374151'];
+function clearRoute() { routeLayer.clearLayers(); document.getElementById('route').style.display = 'none'; }
+function showRoute(r) {
+  clearRoute();
+  if (!r) return;
+  var box = document.getElementById('route'), at = [], drawn = 0;
+  box.textContent = '';
+  box.appendChild(el('b', '', r.title));
+  r.paths.forEach(function(path, i) {
+    var color = LINES[i % LINES.length], last = null, gap = false, missing = [], row = el('div', 'row');
+    path.stops.forEach(function(s) {
+      if (s.lat === null) { gap = true; missing.push(s.name); return; }
+      var point = L.latLng(s.lat, s.lon);
+      at.push(point);
+      if (last && last.distanceTo(point) > 1) {
+        L.polyline([last, point], { color: '#fff', weight: 7, opacity: .8, interactive: false }).addTo(routeLayer);
+        L.polyline([last, point], { color: color, weight: 4, opacity: .95, dashArray: gap ? '4 9' : null, interactive: false }).addTo(routeLayer);
+        drawn++;
+      }
+      last = point; gap = false;
+    });
+    var swatch = el('span', 'line'); swatch.style.background = color; row.appendChild(swatch);
+    var text = el('span', '', path.direct ? 'reçu en direct' : path.stops.map(function(s) { return s.name; }).join(' > '));
+    if (path.snr !== null) text.appendChild(document.createTextNode(' (' + (path.snr > 0 ? '+' : '') + Math.round(path.snr) + ' dB)'));
+    if (missing.length) text.appendChild(el('span', 'lost', ' — position inconnue : ' + missing.join(', ')));
+    row.appendChild(text); box.appendChild(row);
+  });
+  if (!drawn) box.appendChild(el('div', 'lost', 'Rien à tracer : il faut la position de deux points du trajet.'));
+  var close = el('button', '', 'Effacer le trajet'); close.onclick = clearRoute; box.appendChild(close);
+  box.style.display = 'block';
+  if (at.length) { moved = true; map.fitBounds(at, { maxZoom: 13, paddingTopLeft: [60, 50], paddingBottomRight: [180, 190], animate: false }); }
+}
+L.DomEvent.disableClickPropagation(document.getElementById('route'));
+L.DomEvent.disableScrollPropagation(document.getElementById('route'));
 
 var legend = L.control({ position: 'topright' });
 legend.onAdd = function() { this.box = el('div', 'panel'); L.DomEvent.disableClickPropagation(this.box); return this.box; };
@@ -107,6 +165,7 @@ function drawLegend() {
 }
 function fit() {
   var at = Object.keys(nodes).map(function(id) { return [nodes[id].lat, nodes[id].lon]; });
+  if (here && at.length) at.push([here.lat, here.lon]);
   if (at.length) map.fitBounds(at, { maxZoom: 13, paddingTopLeft: [50, 40], paddingBottomRight: [170, 40], animate: false });
 }
 function crowd() {                                     // beaucoup de noeuds vus de loin : les noms se chevaucheraient

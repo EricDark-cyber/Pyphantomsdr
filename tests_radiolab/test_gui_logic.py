@@ -1606,14 +1606,15 @@ def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypat
     win.mesh_map = FakeMap()
     win.update_info(); assert win.mesh_map.sent == []            # carte fermée : rien n'est envoyé
     win.on_mesh_node_click(1)
-    assert len(opened) == 1 and [name for name, _ in win.mesh_map.sent] == ["setNodes", "focusOn"]
-    assert [n["name"] for n in win.mesh_map.sent[0][1]] == ["Relais"] and win.mesh_map.sent[1][1] == "00010203"
-    win.update_info(); assert len(win.mesh_map.sent) == 2        # rien de neuf : rien n'est renvoyé
+    assert len(opened) == 1 and [name for name, _ in win.mesh_map.sent] == ["setHere", "setNodes", "focusOn"]
+    assert [n["name"] for n in win.mesh_map.sent[1][1]] == ["Relais"] and win.mesh_map.sent[2][1] == "00010203"
+    assert abs(win.mesh_map.sent[0][1]["lat"] - 43.146) < 0.01   # ma position : le locator réglé dans le logiciel
+    win.update_info(); assert len(win.mesh_map.sent) == 3        # rien de neuf : rien n'est renvoyé
     d.book.entries["00010203"]["lat"] = 43.13; d.book.changes += 1
-    win.update_info(); assert len(win.mesh_map.sent) == 3 and win.mesh_map.sent[2][1][0]["lat"] == 43.13
+    win.update_info(); assert len(win.mesh_map.sent) == 5 and win.mesh_map.sent[4][1][0]["lat"] == 43.13
     win.mesh_map.opened = False                                  # fermée puis rouverte : tout lui est redit
     win.update_info(); win.open_mesh_map()
-    assert len(win.mesh_map.sent) == 4 and win.mesh_map.sent[3][0] == "setNodes"
+    assert [name for name, _ in win.mesh_map.sent[5:]] == ["setHere", "setNodes"]
     win.mesh_map.why = "essai"; win.update_info(); assert win._note[0] == "Carte impossible : essai"
     assert win.cfg["mesh_keep"] is True
     assert [p["id"] for p in win.mesh_places.saved()] == ["00010203"]
@@ -1638,3 +1639,119 @@ def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypat
     assert (r.rx.digi.bw, r.rx.digi.sf) == (250_000, 11) and tuned == [869_525_000.0]
     win.mesh_preset.setCurrentIndex(0); win.on_mesh_preset()
     assert (r.rx.digi.bw, r.rx.digi.sf, [o.sf for o in r.rx.digi.others]) == (62_500, 8, [7]) and tuned[-1] == 869_618_000.0
+
+
+def test_place_search_export_words_and_headroom():
+    here = gui.parse_place("43.12, 5.93")
+    assert (here["lat"], here["lon"]) == (43.12, 5.93) and gui.parse_place("43,12 ; 5,93") == gui.parse_place("43.12 5.93") == here
+    square = gui.parse_place("jn33ad")
+    assert abs(square["lat"] - 43.146) < 0.01 and abs(square["lon"] - 6.042) < 0.01 and "JN33AD" in square["note"].upper()
+    assert gui.parse_place("") is None and gui.parse_place("Toulon") is None and gui.parse_place("95, 5") is None and gui.parse_place("ZZ99") is None
+    # alerte sur un mot : mots entiers, accents et majuscules indifférents
+    words = gui.alert_words("Eric; Météo ,, FR83-Eric")
+    assert words == ["eric", "meteo", "fr83-eric"]
+    assert gui.has_word("Salut ERIC !", words) and gui.has_word("la METEO du jour", words) and gui.has_word("@[FR83-Eric-T-Deck] reçu", ["eric"])
+    assert not gui.has_word("message générique", words) and not gui.has_word("Éricka", words) and not gui.has_word("Eric", [])
+    # recherche, noms de relais, export
+    names = {"5066": "Relais <Faron>"}
+    label = lambda code: names.get(code, code)
+    entry = lambda n, author, text, *hops, **k: dict({"serial": n, "heard": 1_798_392_440.0 + n, "sent": 1_798_392_430, "channel": "#test", "author": author, "text": text,
+                                                      "region": "fr-pac", "receptions": [{"hops": list(hops), "snr": -4.25, "time": 1_798_392_440.0}]}, **k)
+    entries = {1: entry(1, "Zoé", "Bonjour à tous", "5066"), 2: entry(2, "4EUB", "=1+1;fin", "65a4", "5066", channel="#var"), 3: entry(3, "", "zoe ?")}
+    find = lambda *a: [e["serial"] for e in gui.chat_select(entries, *a)]
+    assert find() == [1, 2, 3] and find(None, "ZOE") == [1, 3] and find(None, "à tous") == [1] and find("#var", "") == [2] and find("#var", "zoe") == []
+    assert gui.chat_rows(entries, "#var", "", label)[0][4] == "via 65a4 > Relais <Faron>, -4 dB"
+    assert "relayé par 65a4 > Relais <Faron>" in gui.chat_details(entries[2], label)
+    import csv, io
+    rows = list(csv.reader(io.StringIO(gui.chat_csv(list(entries.values()), label)), delimiter=";"))
+    assert rows[0][2:5] == ["Canal", "De", "Message"] and len(rows) == 4 and rows[1][6:] == ["Relais <Faron>", "-4,2", "1"]
+    assert rows[2][4] == "'=1+1;fin" and rows[3][3] == "" and rows[3][6] == "en direct"      # jamais une formule pour le tableur
+    # marge du convertisseur
+    assert gui.headroom_text(None) == ("—", "") and gui.headroom_text(24.0)[1] == "" and "24 dB" in gui.headroom_text(24.0)[0]
+    assert "SATURÉ" in gui.headroom_text(0.3)[0] and "4 dB seulement" in gui.headroom_text(4.0)[0]
+    assert "saturé il y a 12 s" in gui.headroom_text(15.0, 12.0)[0] and "saturé" not in gui.headroom_text(15.0, 90.0)[0]
+    # légende des niveaux
+    from radiolab.meshmap import LinkHistory
+    h = LinkHistory()
+    for t, v in ((1.0, -6.0), (2.0, -4.0)):
+        h.add(t, "5066", v)
+    text = gui.link_legend(h, ["5066", "inconnu"], label, gui.CHAT_COLORS)
+    assert "<b>Relais &lt;Faron&gt;</b> : 2 réceptions, médiane -5 dB (de -6 à -4)" in text and "repère" not in text and text.count("<br>") == 0
+    h.mark = 1.5
+    assert "avant le repère : -6.0 dB sur 1 ; après : -4.0 dB sur 1" in gui.link_legend(h, ["5066"], label, gui.CHAT_COLORS)
+    h.mark = 5.0
+    assert "après : rien" in gui.link_legend(h, ["5066"], label, gui.CHAT_COLORS)
+
+
+def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatch):
+    from test_meshcore_channels import group_packet
+    from radiolab.dsp import lora
+    from radiolab.dsp import meshcore_channels as mc
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000.0]
+        center_hz = 869_500_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.rx = Receiver(2_500_000.0)
+    r.rx.set_mode("LORA_MESH")
+    beeps = []
+    monkeypatch.setattr(gui.QtWidgets, "QApplication", type("App", (), {"beep": staticmethod(lambda *a: beeps.append(1))}), raising=False)
+    win.mesh_hashtags.setText("#test"); win.mesh_words.setText("Eric"); win.mesh_here.setText("43.15, 6.04"); win.on_mesh_channels()
+    assert win.cfg["mesh_words"] == "Eric" and win._mesh_here["lat"] == 43.15
+    win.update_info()
+    d = r.rx.digi
+
+    def send(raw):
+        wave = lora.encode_lora_packet(raw, fs=r.rx.fs_in, bandwidth=62_500, spreading_factor=8, cr=8, has_crc=True, preamble=32)
+        wave = np.concatenate([wave, np.zeros(int(r.rx.fs_in * 0.05), dtype=np.complex64)])
+        for position in range(0, len(wave), 50_000):
+            r.rx.process(wave[position:position + 50_000])
+        win.update_info()
+
+    channel = mc.hashtag_channel("#test")
+    send(group_packet(channel, "FR83-Eric-T-Deck: essai", b"\x50\x66"))
+    assert beeps == []                                           # « Eric » n'est que dans le nom de l'auteur
+    send(group_packet(channel, "4EUB: bien reçu Éric", b"\x65\xa4\x50\x66"))
+    assert beeps == [1] and "4EUB" in win._note[0]
+    # le relais 5066 n'est qu'un code, jusqu'à ce que l'on connaisse son annonce
+    assert [n["name"] for n in win._mesh_nodes] == ["5066"]
+    win.mesh_places.update({"50661122": {"id": "50661122", "name": "Relais Faron", "type": "répéteur", "lat": 43.149, "lon": 5.938, "snr": None,
+                                         "hops": 2, "last": time.time(), "count": 1}})
+    win.update_info()
+    assert [(n["name"], n["type"], n["full"]) for n in win._mesh_nodes] == [("Relais Faron", "répéteur", "50661122")]
+    # niveaux : deux réceptions du même relais, une seule courbe à son nom
+    assert list(win.mesh_history.series) == ["5066"] and len(win.mesh_history.series["5066"]) == 2 and d.book.levels == []
+    assert [win.mesh_link.itemText(i) for i in range(win.mesh_link.count())] == ["Les plus entendus", "Relais Faron"]
+    assert "Relais Faron</b> : 2 réceptions" in win.mesh_level_info.text_
+    win.on_mesh_mark(); assert "avant le repère" in win.mesh_level_info.text_ and "après : rien" in win.mesh_level_info.text_
+    # recherche et export de ce qui est affiché
+    win.mesh_search.setText("bien recu")
+    assert [e["author"] for e in win._mesh_shown] == ["4EUB"]
+    target = tmp_path / "export.csv"
+    monkeypatch.setattr(gui.QtWidgets.QFileDialog, "save_path", str(target))
+    win.on_mesh_export()
+    content = target.read_text(encoding="utf-8-sig")
+    assert content.count("\n") == 2 and "bien reçu Éric" in content and "65a4 > Relais Faron" in content and "1 message exporté" in win._note[0]
+    win.mesh_search.setText("introuvable"); target.unlink(); win.on_mesh_export()
+    assert not target.exists() and "Aucun message" in win._note[0]
+    win.mesh_search.setText("")
+    # trajet : clic sans effet tant que la carte est fermée, double-clic pour l'ouvrir
+    win.mesh_map = FakeMap()
+    win.on_mesh_message_click(1); assert win.mesh_map.sent == []
+    win.on_mesh_message_open(1)
+    assert [name for name, _ in win.mesh_map.sent] == ["setHere", "setNodes", "showRoute"]
+    path = win.mesh_map.sent[-1][1]
+    assert path["title"] == "#test, 4EUB : bien reçu Éric" and [s["name"] for s in path["paths"][0]["stops"]] == ["65a4", "Relais Faron", "moi"]
+    win.on_mesh_message_click(0); assert win.mesh_map.sent[-1][1]["title"].startswith("#test, FR83-Eric-T-Deck") and len(win.mesh_map.sent) == 4
+    win.on_mesh_message_click(9); assert len(win.mesh_map.sent) == 4
+    win.on_mesh_node_click(0); assert win.mesh_map.sent[-1] == ("focusOn", "50661122")
+    win.mesh_here.setText("nulle part"); win.on_mesh_channels()
+    assert win._mesh_here is None and "Ma position" in win.mesh_info.text_ and win.mesh_map.sent[-1] == ("setHere", None)

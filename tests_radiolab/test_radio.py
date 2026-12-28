@@ -250,3 +250,24 @@ def test_audio_gaps_are_counted_only_when_sound_stops():
     assert out.underruns == 1
     out.write(np.ones(100, dtype=np.float32)); out._callback(buffer, 480, None, None)
     assert out.underruns == 2
+
+
+def test_airspy_headroom_before_saturation(monkeypatch):
+    """Marge du convertisseur : 0 dB pour une sinusoïde pleine échelle (0,5 en I/Q) ; mesurée sur l'Airspy seulement."""
+    from radiolab import radio as module
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    r = Radio()
+    r.source = type("S", (), {"kind": "airspy"})()
+    tone = lambda a: (a * np.exp(2j * np.pi * 0.01 * np.arange(4096))).astype(np.complex64)
+    assert r.headroom_db() is None
+    r._watch_peak(tone(0.05))
+    assert abs(r.headroom_db() - 20.0) < 0.1 and r.saturated_at is None
+    burst = tone(0.005); burst[1000:1400] = tone(0.5)[1000:1400]    # une salve courte et trop forte
+    clock[0] = 101.0; r._watch_peak(burst)
+    assert abs(r.headroom_db()) < 0.1 and r.saturated_at == 101.0
+    clock[0] = 105.0; r._watch_peak(tone(0.05))
+    assert abs(r.headroom_db() - 20.0) < 0.1 and r.saturated_at == 101.0
+    r.source.kind = "file"; r.peaks.clear(); r._watch_peak(tone(0.5))
+    assert r.headroom_db() is None
+    r._watch_peak(np.zeros(0, dtype=np.complex64))

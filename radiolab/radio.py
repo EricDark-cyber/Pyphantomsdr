@@ -95,6 +95,8 @@ class Radio:
         self.audio_rec = self.iq_rec = None
         self._thread = None
         self.error = None
+        self.peaks = collections.deque()                  # crêtes récentes du convertisseur : (instant, dB sous la saturation)
+        self.saturated_at = None                          # dernier instant où l'Airspy a saturé
         self.load = 0.0                                   # part du temps passée à traiter le signal (1 = saturation)
         self._source_position_epoch = 0
 
@@ -277,6 +279,32 @@ class Radio:
         except queue.Full:
             self.lost_blocks += 1                         # l'ordinateur ne suit pas : on saute un bloc
 
+    # Une sinusoïde pleine échelle (±1) à l'entrée du convertisseur de l'Airspy donne une amplitude I/Q de 0,5 :
+    # la bibliothèque airspy sépare les deux voies avec un filtre demi-bande de gain 0,5.
+    ADC_FULL_IQ = 0.5
+    PEAK_S = 3.0
+
+    def _watch_peak(self, block):
+        """Crête du signal BRUT de l'Airspy (avant tout filtrage) : au-delà de la pleine échelle, le convertisseur
+        écrête et un signal fort s'étale sur toute la bande.  Un point sur quatre suffit : une salve en dure des centaines."""
+        if getattr(self.source, "kind", "") != "airspy" or len(block) < 4:
+            return
+        x = block[::4]
+        peak = float((x.real ** 2 + x.imag ** 2).max())
+        now = time.monotonic()
+        margin = -10 * np.log10(max(peak, 1e-12) / self.ADC_FULL_IQ ** 2)
+        self.peaks.append((now, margin))
+        while self.peaks and now - self.peaks[0][0] > self.PEAK_S:
+            self.peaks.popleft()
+        if margin < 1.0:
+            self.saturated_at = now
+
+    def headroom_db(self):
+        """Marge avant saturation (dB) sur les dernières secondes, ou None (autre source que l'Airspy)."""
+        now = time.monotonic()
+        recent = [m for t, m in list(self.peaks) if now - t <= self.PEAK_S]
+        return min(recent) if recent else None
+
     def _work(self):
         while self.running:
             try:
@@ -289,6 +317,7 @@ class Radio:
                 if epoch != self._source_position_epoch:
                     self._source_position_epoch = epoch
                     self._reset_file_dsp()
+                self._watch_peak(block)
                 if self.invert_iq:
                     block = np.conj(block)
                 if self.remove_dc:                        # composante continue : moyenne lente, retranchée

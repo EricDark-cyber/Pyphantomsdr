@@ -126,3 +126,19 @@ def test_decoder_shows_the_message_then_its_relayed_copy():
 def test_channel_written_twice_is_kept_once():
     channels, errors = mc.parse_channels(True, "#test, #toulon,#bot,#toulon, #test", "Club=" + "ab" * 16 + " ; Club=" + "ab" * 16)
     assert [c.name for c in channels] == ["Public", "#test", "#toulon", "#bot", "Club"] and errors == []
+
+
+def test_group_data_of_my_channels():
+    """Données de groupe (GRP_DATA) : lues sur mes canaux, montrées telles quelles ; fermées sur les autres."""
+    channel = mc.hashtag_channel("#test")
+    plain = struct.pack("<HB", 0x0112, 5) + b"\x01\x02abc" + b"\xEE" * 8          # la longueur dit ce qui est utile
+    text = group_packet(channel, "gabarit")                                          # même enveloppe que les messages
+    cipher = aes128_encrypt(channel.key, plain)
+    mac = hmac.new(channel.key.ljust(32, b"\0"), cipher, hashlib.sha256).digest()[:2]
+    packet = parse_packet(bytes([(6 << 2) | 1, text[1]]) + bytes([channel.hash]) + mac + cipher)
+    data = mc.open_group_data(packet, [channel])
+    assert data == {"channel": "#test", "type": 0x0112, "app": "Ripple", "data": b"\x01\x02abc"}
+    line = mc.format_group_data(data, packet, snr_db=3.0)
+    assert line.startswith("[#test] données de groupe, type 0112 (Ripple), 5 octets : 01 02 61 62 63 ") and "+3 dB" in line
+    assert mc.open_group_data(packet, [mc.hashtag_channel("#autre")]) is None and mc.open_group_text(packet, [channel]) is None
+    assert mc.open_group_data(parse_packet(text), [channel]) is None

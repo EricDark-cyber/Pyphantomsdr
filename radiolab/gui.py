@@ -1,8 +1,13 @@
 """Interface graphique (PySide6 + pyqtgraph) : spectre, cascade et réglages."""
+import csv
 import datetime
+import html
+import io
 import os
+import re
 import sys
 import time
+import unicodedata
 import zlib
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -19,7 +24,7 @@ from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
 from .dsp.meshcore import RADIO_PRESETS, radio_preset
 from .mapwindow import MapWindow
-from .meshmap import MeshPlaces
+from .meshmap import LinkHistory, MeshPlaces, route
 from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
@@ -56,6 +61,18 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
 
 MY_LOCATOR = "JN33ad"
+
+
+def parse_place(text):
+    """« 43.12, 5.93 » (latitude, longitude) ou un locator -> {lat, lon, note}, ou None."""
+    text = str(text).strip()
+    numbers = (re.fullmatch(r"([-+]?\d+(?:\.\d+)?)\s*[,;\s]\s*([-+]?\d+(?:\.\d+)?)", text)              # 43.12, 5.93
+               or re.fullmatch(r"([-+]?\d+(?:,\d+)?)\s*[;\s]\s*([-+]?\d+(?:,\d+)?)", text))                 # 43,12 ; 5,93
+    if numbers:
+        lat, lon = (float(v.replace(",", ".")) for v in numbers.groups())
+        return {"lat": lat, "lon": lon, "note": ""} if abs(lat) <= 90 and abs(lon) <= 180 else None
+    found = maidenhead_to_latlon(text) if re.fullmatch(r"(?i)[A-R]{2}\d\d([A-X]{2})?", text) else None
+    return found and {"lat": found[0], "lon": found[1], "note": "centre du carré %s, à %s km près" % (text, "4" if len(text) == 6 else "70")}
 
 
 def find_locator(line):
@@ -142,35 +159,101 @@ def chat_color(channel):
     return CHAT_COLORS[zlib.crc32(channel.encode("utf-8")) % len(CHAT_COLORS)]
 
 
-def chat_received(entry):
-    """Comment un message a été reçu : la première réception, puis le nombre de répétitions par les relais."""
+def chat_received(entry, label=str):
+    """Comment un message a été reçu : la première réception, puis le nombre de répétitions par les relais.
+    `label` donne le nom d'un relais d'après son code."""
     first = entry["receptions"][0]
-    how = "en direct" if not first["hops"] else "via " + " > ".join(first["hops"][-3:])
+    how = "en direct" if not first["hops"] else "via " + " > ".join(label(h) for h in first["hops"][-3:])
     if first["snr"] is not None:
         how += ", %+.0f dB" % first["snr"]
     more = len(entry["receptions"]) - 1
     return how + (" · %d répétition%s" % (more, "s" if more > 1 else "") if more else "")
 
 
-def chat_rows(entries, channel=None):
-    """Lignes de la liste des messages MeshCore (les 200 derniers, le plus récent en bas) ; `channel` : un seul canal."""
-    rows = []
-    for e in list(entries.values()):
-        if channel and e["channel"] != channel:
-            continue
-        rows.append((time.strftime("%H:%M:%S", time.localtime(e["heard"])), e["channel"], e["author"], e["text"],
-                     chat_received(e), e["region"]))
-    return rows[-200:]
+def plain(text):
+    """Texte sans accents ni majuscules, pour chercher."""
+    return "".join(ch for ch in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(ch)).casefold()
 
 
-def chat_details(entry):
+def chat_select(entries, channel=None, needle="", limit=200):
+    """Messages à montrer, le plus récent en dernier : ceux d'un canal, et/ou qui contiennent `needle` (texte, auteur)."""
+    needle = plain(needle).strip()
+    out = [e for e in list(entries.values()) if (not channel or e["channel"] == channel)
+           and (not needle or needle in plain(e["text"]) or needle in plain(e["author"]))]
+    return out[-limit:]
+
+
+def chat_rows(entries, channel=None, needle="", label=str):
+    """Lignes de la liste des messages MeshCore (les 200 derniers, le plus récent en bas)."""
+    return [(time.strftime("%H:%M:%S", time.localtime(e["heard"])), e["channel"], e["author"], e["text"], chat_received(e, label), e["region"])
+            for e in chat_select(entries, channel, needle)]
+
+
+def chat_details(entry, label=str):
     """Infobulle d'un message : l'heure notée par l'émetteur et chacune des réceptions."""
     lines = ["Émis à %s (horloge de l'émetteur)" % time.strftime("%H:%M:%S le %d/%m/%Y", time.localtime(entry["sent"]))]
     for r in entry["receptions"]:
-        how = "en direct" if not r["hops"] else "relayé par " + " > ".join(r["hops"])
+        how = "en direct" if not r["hops"] else "relayé par " + " > ".join(label(h) for h in r["hops"])
         lines.append("%s  %s%s" % (time.strftime("%H:%M:%S", time.localtime(r["time"])), how,
                                   "" if r["snr"] is None else ", %+.0f dB" % r["snr"]))
     return "\n".join(lines)
+
+
+def chat_csv(selected, label=str):
+    """Les messages en CSV (séparateur « ; », comme l'attend Excel en français)."""
+    def cell(value):
+        value = str(value)
+        # Le texte vient de la radio : une case qui commence par = + - @ serait exécutée comme une formule par un tableur.
+        return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+    out = io.StringIO()
+    writer = csv.writer(out, delimiter=";", lineterminator="\r\n")
+    writer.writerow(("Reçu le", "Émis le", "Canal", "De", "Message", "Région", "Relais", "Niveau (dB)", "Réceptions"))
+    stamp = lambda t: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+    for e in selected:
+        first = e["receptions"][0]
+        writer.writerow((stamp(e["heard"]), stamp(e["sent"]), cell(e["channel"]), cell(e["author"]), cell(e["text"]), cell(e["region"]),
+                         cell(" > ".join(label(h) for h in first["hops"]) or "en direct"),
+                         "" if first["snr"] is None else ("%.1f" % first["snr"]).replace(".", ","), len(e["receptions"])))
+    return out.getvalue()
+
+
+def alert_words(text):
+    """Mots à guetter dans les messages, séparés par des virgules."""
+    return [w for w in (plain(p).strip() for p in str(text).replace(";", ",").split(",")) if w]
+
+
+def has_word(text, words):
+    """Un des mots figure-t-il, ENTIER, dans le texte ?  (« Eric » n'est pas dans « générique ».)"""
+    text = plain(text)
+    return any(re.search(r"(?<!\w)%s(?!\w)" % re.escape(w), text) for w in words)
+
+
+def link_legend(history, idents, label, colors):
+    """Légende HTML des courbes de niveau, avec les chiffres utiles pour comparer avant et après le repère."""
+    lines = []
+    for ident, color in zip(idents, colors):
+        s = history.stats(ident)
+        if s is None:
+            continue
+        text = "%d réception%s, médiane %+.0f dB (de %+.0f à %+.0f)" % (s["count"], "s" if s["count"] > 1 else "", s["median"], s["low"], s["high"])
+        if s["before"] is not None:
+            text += " — avant le repère : %s ; après : %s" % tuple(
+                "rien" if middle is None else "%+.1f dB sur %d" % (middle, count) for count, middle in (s["before"], s["after"]))
+        lines.append("<span style='color:%s'>●</span> <b>%s</b> : %s" % (color, html.escape(label(ident)), text))
+    return "<br>".join(lines)
+
+
+def headroom_text(margin, since=None):
+    """Marge du convertisseur avant saturation, en clair : (texte, couleur)."""
+    if margin is None:
+        return "—", ""
+    if margin < 1.0:
+        return "SATURÉ : baisse le gain", "#fc8181"
+    if since is not None and since < 60.0:
+        return "%.0f dB, mais saturé il y a %d s : baisse un peu le gain" % (margin, since), "#f6ad55"
+    if margin < 6.0:
+        return "%.0f dB seulement (crête des 3 dernières secondes)" % margin, "#f6ad55"
+    return "%.0f dB (crête des 3 dernières secondes)" % margin, ""
 
 
 def alert_names(text):
@@ -557,7 +640,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_chat.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.mesh_chat.setToolTip("Messages des canaux dont tu as la clé, le plus récent en bas.\n"
                                   "Un message répété par des relais tient en une ligne : la colonne « Reçu » compte les répétitions,\n"
-                                  "et l'infobulle de la ligne les détaille.  La liste n'est pas enregistrée.")
+                                  "et l'infobulle de la ligne les détaille.  Double-clic : le trajet du message sur la carte.\n"
+                                  "La liste n'est pas enregistrée.")
         self.mesh_chat_filter = QtWidgets.QComboBox()
         self.mesh_chat_filter.addItem("Tous les canaux", "")
         self.mesh_chat_filter.setToolTip("N'afficher que les messages d'un canal")
@@ -568,8 +652,19 @@ class MainWindow(QtWidgets.QMainWindow):
         chat_lay = QtWidgets.QVBoxLayout(chat_page)
         chat_lay.setContentsMargins(0, 2, 0, 0)
         chat_head = QtWidgets.QHBoxLayout()
-        chat_head.addWidget(QtWidgets.QLabel("Canal")); chat_head.addWidget(self.mesh_chat_filter); chat_head.addStretch(1)
-        chat_head.addWidget(self.mesh_chat_clear)
+        self.mesh_search = QtWidgets.QLineEdit("")
+        self.mesh_search.setPlaceholderText("Chercher un mot ou un auteur")
+        self.mesh_search.setClearButtonEnabled(True)
+        self.mesh_search.setMaximumWidth(260)
+        self.mesh_search.textChanged.connect(lambda *_: self._refill_mesh_chat())
+        self.mesh_export = QtWidgets.QPushButton("Exporter…")
+        self.mesh_export.setToolTip("Enregistre les messages affichés (canal et recherche compris) dans un fichier CSV, pour un tableur.")
+        self.mesh_export.clicked.connect(lambda *_: self.on_mesh_export())
+        self.mesh_chat.cellClicked.connect(self.on_mesh_message_click)
+        self.mesh_chat.cellDoubleClicked.connect(self.on_mesh_message_open)
+        chat_head.addWidget(QtWidgets.QLabel("Canal")); chat_head.addWidget(self.mesh_chat_filter); chat_head.addWidget(self.mesh_search)
+        chat_head.addStretch(1)
+        chat_head.addWidget(self.mesh_export); chat_head.addWidget(self.mesh_chat_clear)
         chat_lay.addLayout(chat_head); chat_lay.addWidget(self.mesh_chat)
         self.mesh_table = QtWidgets.QTableWidget(0, len(MESH_COLUMNS))
         self.mesh_table.setHorizontalHeaderLabels(list(MESH_COLUMNS))
@@ -593,6 +688,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_out.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
         self.mesh_out.setPlaceholderText("Les autres paquets : annonces, traces, accusés, messages des canaux dont tu n'as pas la clé.")
         self.mesh_tabs.addTab(self.mesh_out, "Paquets")
+        self.mesh_tabs.addTab(self._build_mesh_levels(), "Niveaux")
         self.mesh_map_button = QtWidgets.QPushButton("Carte")
         self.mesh_map_button.setToolTip("Ouvre une fenêtre avec la position des nœuds qui l'annoncent, sur fond OpenStreetMap.")
         self.mesh_map_button.clicked.connect(lambda *_: self.open_mesh_map())
@@ -601,12 +697,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_map = MapWindow("mesh_map.html")             # fenêtre de la carte (processus à part : voir mapwindow.py)
         self._mesh_map_sent = None                             # version des positions déjà envoyée à la carte
         self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
-        if self.mesh_places.places:
-            self.mesh_map_button.setText("Carte (%d)" % len(self.mesh_places.places))
+        if self.mesh_places.points():
+            self.mesh_map_button.setText("Carte (%d)" % len(self.mesh_places.points()))
         self.mesh_tabs.setMaximumHeight(250)
         self.mesh_tabs.setVisible(False)
         self._mesh_seen = None                                 # (décodeur, compteur, tri, dizaine de secondes) du dernier remplissage
         self._mesh_sort = (None, False)                        # colonne de tri du tableau des nœuds, sens inversé
+        self._mesh_shown = []                                  # messages affichés, dans l'ordre des lignes
         self._mesh_nodes = []                                  # nœuds affichés, dans l'ordre des lignes
         self._mesh_chat_seen = None                            # (journal, compteur, canal) du dernier remplissage
         self._mesh_chat_busy = False                           # la liste des canaux est en train d'être refaite
@@ -979,6 +1076,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.span_label = QtWidgets.QLabel("")
         form.addRow("Débit", self.rate); form.addRow("Décimation", self.decim)
         form.addRow("Bande affichée", self.span_label); form.addRow("Gain", self.gain)
+        self.headroom = QtWidgets.QLabel("—"); self.headroom.setWordWrap(True)
+        self.headroom.setToolTip("Marge du convertisseur de l'Airspy avant saturation.  Au-delà, un signal fort s'étale sur toute la bande\n"
+                                 "(grands traits horizontaux dans la cascade) et cache les autres : baisse le gain.\n"
+                                 "Une vingtaine de dB au repos laisse de la place aux signaux forts.  Ne voit pas un préamplificateur\n"
+                                 "qui saturerait avant l'Airspy.")
+        form.addRow("Marge", self.headroom)
         form.addRow("Mode de gain", self.gain_mode); form.addRow(self.spyverter)
         self.calibrate = QtWidgets.QPushButton("Étalonner sur une porteuse connue…")
         self.calibrate.setToolTip("Accorder près d'un émetteur dont la fréquence exacte est connue (station de radiodiffusion,\n"
@@ -1401,6 +1504,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_alert.setToolTip("Un bip, et la ligne en rouge, quand un NOUVEAU message arrive sur l'un de ces canaux\n"
                                    "(il faut bien sûr que le canal soit lu : coché ou listé ci-dessus).")
         self.mesh_alert.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_words = QtWidgets.QLineEdit(str(cfg.get("mesh_words", "")))
+        self.mesh_words.setPlaceholderText("Eric, Toulon — vide : pas d'alerte")
+        self.mesh_words.setToolTip("Même alerte quand un nouveau message, de n'importe quel canal lu, contient l'un de ces mots.\n"
+                                   "Mots entiers, accents et majuscules indifférents ; le nom de l'auteur ne compte pas.")
+        self.mesh_words.editingFinished.connect(self.on_mesh_channels)
+        self.mesh_here = QtWidgets.QLineEdit(str(cfg.get("mesh_here", MY_LOCATOR)))
+        self.mesh_here.setPlaceholderText("43.12, 5.93 ou JN33ad — vide : pas de repère")
+        self.mesh_here.setToolTip("Ma position, pour la fin des trajets et les distances sur la carte : latitude, longitude, ou locator.\n"
+                                  "Elle reste sur cet ordinateur.")
+        self.mesh_here.editingFinished.connect(self.on_mesh_channels)
         self.mesh_log = QtWidgets.QCheckBox("Tenir un journal (fichier MeshCore_AAAAMMJJ.log)")
         self.mesh_log.setChecked(bool(cfg.get("mesh_log", False)))
         self.mesh_log.setToolTip("Écrit chaque paquet reçu dans un fichier texte, sur le Bureau (à défaut : dossier personnel).\n"
@@ -1415,7 +1528,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                   "repartirait de zéro à chaque lancement.  Gardés 30 jours : répéteurs, salons, capteurs.\n"
                                   "Les appareils portés par quelqu'un ne sont jamais enregistrés.")
         self.mesh_keep.toggled.connect(self.on_mesh_channels)
-        form.addRow("Alerte sonore", self.mesh_alert); form.addRow(self.mesh_log); form.addRow(self.mesh_keep); form.addRow(self.mesh_info)
+        form.addRow("Alerte sonore", self.mesh_alert); form.addRow("Alerte sur un mot", self.mesh_words)
+        form.addRow("Ma position", self.mesh_here); form.addRow(self.mesh_log); form.addRow(self.mesh_keep); form.addRow(self.mesh_info)
         self._mesh_channels = []
         self.mesh_alarms = 0                                   # alertes sonores déclenchées
         self.mesh_log_path = None                              # dernier fichier journal écrit
@@ -2916,6 +3030,13 @@ class MainWindow(QtWidgets.QMainWindow):
         msg = "%s  |  %.3f MS/s  |  charge %d %%" % (r.rx.mode, r.sample_rate / 1e6, round(100 * r.load))
         if r.load > 0.9:
             msg += " (trop élevée : augmenter la décimation ou baisser le débit)"
+        margin = r.headroom_db()
+        since = None if r.saturated_at is None else time.monotonic() - r.saturated_at
+        text, color = headroom_text(margin, since)
+        self.headroom.setText(text)
+        self.headroom.setStyleSheet("color: %s; font-weight: bold;" % color if color else "")
+        if margin is not None and since is not None and since < 5.0:
+            msg += "  |  SATURATION : baisser le gain"
         if r.lost_blocks:
             msg += "  |  blocs perdus : %d (ordinateur trop lent)" % r.lost_blocks
         if getattr(r.source, "dropped", 0):
@@ -2993,6 +3114,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_mesh_table(rx.digi)
             self._mesh_map_update(rx.digi)
             self._fill_mesh_chat(rx.digi)
+            self._fill_mesh_levels(rx.digi)
             self._mesh_journal(rx.digi)
         new = ""
         while rx.digi_text:
@@ -3658,24 +3780,113 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.cfg["mesh_keep"]:
             self.cfg["mesh_places"] = []                       # décoché : ce qui était enregistré est effacé
         self._mesh_alerts = alert_names(self.cfg["mesh_alert"])
+        self.cfg["mesh_words"] = str(self.mesh_words.text()).strip()
+        self._mesh_words = alert_words(self.cfg["mesh_words"])
+        self.cfg["mesh_here"] = str(self.mesh_here.text()).strip()
+        self._mesh_here = parse_place(self.cfg["mesh_here"])
+        if self.mesh_map.is_open():
+            self.mesh_map.send("setHere", self._mesh_here)
         self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
         names = ", ".join(c.name for c in self._mesh_channels)
-        self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
+        self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors
+                                        + (["Ma position : écris « 43.12, 5.93 » ou un locator"] if self.cfg["mesh_here"] and self._mesh_here is None else [])))
 
     def note(self, text, seconds=5.0):
         """Annonce passagère dans la barre d'état (elle est réécrite plusieurs fois par seconde)."""
         self._note = (str(text), time.monotonic() + float(seconds))
 
+    LINKS = 6                                                  # courbes de niveau tracées à la fois
+
+    def _build_mesh_levels(self):
+        """Onglet « Niveaux » : le niveau de chaque relais entendu directement, au fil des heures."""
+        self.mesh_history = LinkHistory()
+        self._mesh_levels_seen = None
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(0, 2, 0, 0)
+        head = QtWidgets.QHBoxLayout()
+        self.mesh_link = QtWidgets.QComboBox()
+        self.mesh_link.addItem("Les plus entendus", "")
+        self.mesh_link.currentIndexChanged.connect(lambda *_: self._fill_mesh_levels())
+        self.mesh_mark = QtWidgets.QPushButton("Poser un repère")
+        self.mesh_mark.setToolTip("À presser quand tu changes d'antenne ou de place : les niveaux d'avant et d'après sont comparés.\n"
+                                  "Compare aussi le NOMBRE de réceptions : un relais trop faible pour être lu ne compte pas dans la médiane.")
+        self.mesh_mark.clicked.connect(lambda *_: self.on_mesh_mark())
+        head.addWidget(QtWidgets.QLabel("Relais")); head.addWidget(self.mesh_link); head.addStretch(1); head.addWidget(self.mesh_mark)
+        lay.addLayout(head)
+        self.mesh_levels = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem()})
+        self.mesh_levels.setLabel("left", "Signal / bruit", units="dB")
+        self.mesh_levels.showGrid(x=True, y=True, alpha=0.3)
+        self.mesh_levels.setMouseEnabled(x=False, y=False)
+        self.mesh_level_curves = [self.mesh_levels.plot(pen=pg.mkPen(c), symbol="o", symbolSize=5, symbolBrush=c, symbolPen=None)
+                                  for c in CHAT_COLORS[:self.LINKS]]
+        self.mesh_mark_line = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen("w", style=QtCore.Qt.PenStyle.DashLine))
+        self.mesh_mark_line.setVisible(False)
+        self.mesh_levels.addItem(self.mesh_mark_line)
+        self.mesh_level_info = QtWidgets.QLabel("Rien reçu en direct pour l'instant.")
+        self.mesh_level_info.setWordWrap(True)
+        self.mesh_level_info.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        legend = QtWidgets.QScrollArea()                       # à droite de la courbe : dessous, elle n'aurait plus de hauteur
+        legend.setWidgetResizable(True)
+        legend.setFixedWidth(360)
+        legend.setWidget(self.mesh_level_info)
+        body = QtWidgets.QHBoxLayout()
+        body.addWidget(self.mesh_levels, 1); body.addWidget(legend)
+        lay.addLayout(body, 1)
+        return page
+
+    def on_mesh_mark(self):
+        """Repère dans le temps ; un second appui le déplace à maintenant."""
+        self.mesh_history.mark = time.time()
+        self.mesh_history.changes += 1
+        self._fill_mesh_levels()
+
+    def _fill_mesh_levels(self, digi=None):
+        """Reprend les nouvelles réceptions du décodeur et retrace les courbes si quelque chose a changé."""
+        if self._mesh_chat_busy:                               # la liste des relais se refait : ce sont ses signaux
+            return
+        h, book = self.mesh_history, getattr(digi, "book", None)
+        if book is not None and book.levels:
+            fresh, book.levels = book.levels, []
+            for when, ident, snr in fresh:
+                h.add(when, ident, snr)
+        label = self.mesh_places.label
+        known = sorted(h.series, key=lambda k: plain(label(k)))
+        if [(self.mesh_link.itemText(i), self.mesh_link.itemData(i)) for i in range(1, self.mesh_link.count())] != [(label(k), k) for k in known]:
+            wanted = self.mesh_link.currentData() or ""
+            self._mesh_chat_busy = True
+            self.mesh_link.clear()
+            self.mesh_link.addItem("Les plus entendus", "")
+            for ident in known:
+                self.mesh_link.addItem(label(ident), ident)
+            self.mesh_link.setCurrentIndex(max(self.mesh_link.findData(wanted), 0))
+            self._mesh_chat_busy = False
+        only = self.mesh_link.currentData() or ""
+        seen = (h.changes, only, self.mesh_places.changes)
+        if self._mesh_levels_seen == seen:
+            return
+        self._mesh_levels_seen = seen
+        idents = [only] if only in h.series else h.busiest(self.LINKS)
+        for n, curve in enumerate(self.mesh_level_curves):
+            points = h.series[idents[n]] if n < len(idents) else []
+            curve.setData([t for t, _ in points], [v for _, v in points])
+        self.mesh_mark_line.setVisible(h.mark is not None)
+        if h.mark is not None:
+            self.mesh_mark_line.setValue(h.mark)
+        if idents:
+            self.mesh_level_info.setText(link_legend(h, idents, label, CHAT_COLORS))
+
     def _fill_mesh_table(self, digi):
         """Tableau des nœuds MeshCore : refait quand un paquet est arrivé, quand le tri change, et toutes les dix
         secondes (pour que « il y a 5 min » reste vrai)."""
         book = getattr(digi, "book", None)
-        seen = (id(book), getattr(book, "changes", 0), self._mesh_sort, int(time.time() // 10))
+        seen = (id(book), getattr(book, "changes", 0), self._mesh_sort, int(time.time() // 10), self.mesh_places.changes)
         if book is None or self._mesh_seen == seen:
             return
         self._mesh_seen = seen
-        self._mesh_nodes = mesh_nodes(book.entries, *self._mesh_sort)
-        rows = mesh_rows(book.entries, *self._mesh_sort)
+        entries = self.mesh_places.complete(book.entries)      # un relais connu par son code reçoit son nom
+        self._mesh_nodes = mesh_nodes(entries, *self._mesh_sort)
+        rows = mesh_rows(entries, *self._mesh_sort)
         bar = self.mesh_table.verticalScrollBar()
         where = bar.value()
         self.mesh_table.setRowCount(len(rows))
@@ -3702,7 +3913,7 @@ class MainWindow(QtWidgets.QMainWindow):
         node = self._mesh_nodes[int(row)]
         if node["lat"] is None:
             self.note("%s n'a pas annoncé de position" % node["name"], 5.0)
-        elif not self.open_mesh_map(node["id"]):               # pas de carte intégrée sur ce poste
+        elif not self.open_mesh_map(node.get("full", node["id"])):               # pas de carte intégrée sur ce poste
             url = "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=14/%.6f/%.6f" % (node["lat"], node["lon"], node["lat"], node["lon"])
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
             self.note("Position de %s ouverte dans le navigateur (pas de carte intégrée sur ce poste)" % node["name"], 5.0)
@@ -3718,16 +3929,48 @@ class MainWindow(QtWidgets.QMainWindow):
             self.mesh_map.send("focusOn", ident)
         return True
 
+    def on_mesh_message_open(self, row, column=0):
+        """Double-clic sur un message : la carte s'ouvre avec son trajet."""
+        if 0 <= int(row) < len(self._mesh_shown) and self.open_mesh_map():
+            self.on_mesh_message_click(row)
+
+    def on_mesh_message_click(self, row, column=0):
+        """Clic sur un message, la carte étant déjà ouverte : elle montre son trajet."""
+        if not 0 <= int(row) < len(self._mesh_shown) or not self.mesh_map.is_open():
+            return
+        path = route(self._mesh_shown[int(row)], self.mesh_places, self._mesh_here)
+        self.mesh_map.send("showRoute", path)
+
+    def on_mesh_export(self):
+        """Enregistre les messages affichés dans un fichier CSV."""
+        chat = getattr(self.radio.rx.digi, "chat", None) if self.ready() else None
+        selected = chat_select(chat.entries, self.mesh_chat_filter.currentData() or None, str(self.mesh_search.text()), 10 ** 6) if chat is not None else []
+        if not selected:
+            self.note("Aucun message à exporter", 5.0)
+            return
+        name = "MeshCore_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Exporter les messages", os.path.join(os.path.expanduser("~"), name), "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8-sig", newline="") as f:
+                f.write(chat_csv(selected, self.mesh_places.label))
+        except OSError as e:
+            self.fail("Export", e)
+            return
+        self.note("%d message%s exporté%s dans %s" % (len(selected), "s" if len(selected) > 1 else "", "s" if len(selected) > 1 else "", path), 10.0)
+
     def _mesh_map_update(self, digi):
         """Reprend les positions du décodeur et tient la carte à jour (rien n'est calculé si rien n'est arrivé)."""
         book = getattr(digi, "book", None)
         if book is not None and self._mesh_map_seen != (id(book), book.changes):
             self._mesh_map_seen = (id(book), book.changes)
             self.mesh_places.update(book.entries)
-            n = len(self.mesh_places.places)
+            n = len(self.mesh_places.points())
             self.mesh_map_button.setText("Carte (%d)" % n if n else "Carte")
         if self._mesh_map_sent != self.mesh_places.changes and self.mesh_map.is_open():
             self._mesh_map_sent = self.mesh_places.changes
+            self.mesh_map.send("setHere", self._mesh_here)
             self.mesh_map.send("setNodes", self.mesh_places.points())
         self._map_failure(self.mesh_map)
 
@@ -3740,7 +3983,7 @@ class MainWindow(QtWidgets.QMainWindow):
         fresh = [e for e in chat.entries.values() if e["serial"] > last]
         if fresh:
             self._mesh_chat_serial = (id(chat), max(e["serial"] for e in fresh))
-            alerts = [e for e in fresh if is_alert(e["channel"], self._mesh_alerts)]
+            alerts = [e for e in fresh if self._mesh_is_alert(e)]
             if alerts:
                 QtWidgets.QApplication.beep()
                 self.note("ALERTE MeshCore %s — %s : %s" % (alerts[-1]["channel"], alerts[-1]["author"], alerts[-1]["text"][:120]), 30.0)
@@ -3755,18 +3998,18 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.mesh_chat_filter.addItem(name, name)
             self.mesh_chat_filter.setCurrentIndex(max(self.mesh_chat_filter.findData(wanted), 0))
             self._mesh_chat_busy = False
-        seen = (id(chat), chat.changes, self.mesh_chat_filter.currentData() or "", frozenset(self._mesh_alerts))
+        only, needle, label = self.mesh_chat_filter.currentData() or "", str(self.mesh_search.text()), self.mesh_places.label
+        seen = (id(chat), chat.changes, only, needle, self.mesh_places.changes, frozenset(self._mesh_alerts), tuple(self._mesh_words))
         if self._mesh_chat_seen == seen:
             return
         self._mesh_chat_seen = seen
-        only = self.mesh_chat_filter.currentData() or None
-        shown = [e for e in chat.entries.values() if not only or e["channel"] == only][-200:]
+        self._mesh_shown = chat_select(chat.entries, only, needle)
         bar = self.mesh_chat.verticalScrollBar()
         at_bottom = int(bar.value()) >= int(bar.maximum()) - 5
-        self.mesh_chat.setRowCount(len(shown))
-        for n, (entry, row) in enumerate(zip(shown, chat_rows(chat.entries, only))):
-            alert = is_alert(entry["channel"], self._mesh_alerts)
-            details = chat_details(entry)
+        self.mesh_chat.setRowCount(len(self._mesh_shown))
+        for n, (entry, row) in enumerate(zip(self._mesh_shown, chat_rows(chat.entries, only, needle, label))):
+            alert = self._mesh_is_alert(entry)
+            details = chat_details(entry, lambda code: self.mesh_places.label(code, code=True))
             for col, text in enumerate(row):
                 item = QtWidgets.QTableWidgetItem(text)
                 item.setToolTip(details)
@@ -3779,6 +4022,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if at_bottom:
             self.mesh_chat.scrollToBottom()
         self.mesh_tabs.setTabText(0, "Messages (%d)" % len(chat.entries) if chat.entries else "Messages")
+
+    def _mesh_is_alert(self, entry):
+        return is_alert(entry["channel"], self._mesh_alerts) or has_word(entry["text"], self._mesh_words)
 
     def _refill_mesh_chat(self):
         if not self._mesh_chat_busy and self.ready() and self.radio.rx.mode == "LORA_MESH":
