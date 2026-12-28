@@ -99,7 +99,7 @@ def sign(seed, message):
 
 
 SEED = bytes(range(32))
-NODE = sign(SEED, b"")[0][:4].hex()                           # identifiant du nœud d'essai : début de sa clé publique
+NODE = sign(SEED, b"")[0].hex()                               # identifiant du nœud d'essai : sa clé publique
 
 
 def advert(name="Relais d'essai", kind=2, lat=49.44, lon=1.1, flags=0x90, seed=SEED):
@@ -162,11 +162,12 @@ def test_node_book():
     key = b"\x50\x66" + bytes(30)
     data = key + advert(name="Relais du Faron")[32:]
     book.hear(parse_packet(_packet(payload_type=4, path=b"\x12\x34", hash_size=2, payload=data)), 5.0, 104.0)
-    assert set(book.entries) == {"50660000", "1234"}
-    node = book.entries["50660000"]
+    assert set(book.entries) == {key.hex(), "1234"}
+    node = book.entries[key.hex()]
     assert (node["name"], node["type"], node["hops"], node["snr"], node["count"]) == ("Relais du Faron", "répéteur", 1, -6.0, 3)
     book.hear(text(b"\x50\x66"), -3.0, 105.0)                    # désormais reconnu par son nom
-    assert set(book.entries) == {"50660000", "1234"} and book.entries["50660000"]["snr"] == -3.0 and book.entries["50660000"]["hops"] == 0
+    assert set(book.entries) == {key.hex(), "1234"} and node is not None
+    assert book.entries[key.hex()]["snr"] == -3.0 and book.entries[key.hex()]["hops"] == 0
     for i in range(NodeBook.LIMIT + 50):
         book.hear(text(struct.pack(">H", i)), 0.0, 200.0 + i)
     assert len(book.entries) == NodeBook.LIMIT
@@ -297,3 +298,26 @@ def test_chat_log_folds_the_relayed_copies():
     for i in range(ChatLog.LIMIT + 20):
         log.add(b"n%d" % i, message, packet(b""), 0.0, now=200.0 + i)
     assert len(log.entries) == ChatLog.LIMIT and b"k1" not in log.entries
+
+
+def _advert_packet(key, path=b"", signed=True, **k):
+    packet = parse_packet(_packet(payload_type=4, path=path, hash_size=2, payload=key + advert(**k)[32:]))
+    packet["advert"]["signed"] = signed
+    return packet
+
+
+def test_nothing_is_kept_from_a_forged_advert():
+    """Signature fausse : ni le nœud, ni le chemin, ni le niveau du dernier relais."""
+    book = NodeBook()
+    book.hear(_advert_packet(b"\xaa" * 32, b"\x12\x34\x50\x66", signed=False), -5.0, 100.0)
+    assert (book.forged, book.entries, book.codes, book.levels) == (1, {}, {}, []) and book.changes == 1
+    book.hear(_advert_packet(b"\xaa" * 32, b"\x12\x34\x50\x66"), -5.0, 101.0)           # la même, bien signée
+    assert book.forged == 1 and set(book.codes) == {"1234", "5066"} and set(book.entries) == {"aa" * 32, "5066"} and len(book.levels) == 1
+
+
+def test_a_key_made_to_look_like_another_does_not_replace_it():
+    book = NodeBook()
+    real, twin = b"\x50\x66\x12\x34" + b"\x01" * 28, b"\x50\x66\x12\x34" + b"\x02" * 28
+    book.hear(_advert_packet(real, name="Vrai", lat=43.1), 1.0, 100.0)
+    book.hear(_advert_packet(twin, name="Faux", lat=48.8), 1.0, 101.0)
+    assert book.entries[real.hex()]["name"] == "Vrai" and abs(book.entries[real.hex()]["lat"] - 43.1) < 1e-6 and len(book.entries) == 2

@@ -62,7 +62,7 @@ def haversine_km(lat1, lon1, lat2, lon2):
     a = math.sin(dp/2)**2 + math.cos(p1) * math.cos(p2) * math.sin(dl/2)**2
     return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1-a))
 
-MY_LOCATOR = "JN33ad"
+MY_LOCATOR = "JN33ad"                                          # « Ma position » tant que l'utilisateur n'a rien écrit
 
 
 def parse_place(text):
@@ -75,6 +75,14 @@ def parse_place(text):
         return {"lat": lat, "lon": lon, "note": ""} if abs(lat) <= 90 and abs(lon) <= 180 else None
     found = maidenhead_to_latlon(text) if re.fullmatch(r"(?i)[A-R]{2}\d\d([A-X]{2})?", text) else None
     return found and {"lat": found[0], "lon": found[1], "note": "centre du carré %s, à %s km près" % (text, "4" if len(text) == 6 else "70")}
+
+
+def locator_distance(locator, here):
+    """« [JN18 640 km] » : distance de ma position au centre du carré, ou rien s'il manque l'un des deux."""
+    there = maidenhead_to_latlon(locator) if locator else None
+    if there is None or here is None:
+        return ""
+    return "  [%s %.0f km]" % (locator, haversine_km(here["lat"], here["lon"], there[0], there[1]))
 
 
 def find_locator(line):
@@ -150,7 +158,7 @@ def mesh_rows(entries, sort=None, reverse=False, now=None):
         rows.append((e["name"], e["type"], "" if e["snr"] is None else "%+.0f dB" % e["snr"],
                      "" if e["hops"] is None else ("en direct" if e["hops"] == 0 else "%d relais" % e["hops"]),
                      str(e["count"]), ago(now - e["last"]),
-                     "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"],
+                     "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"][:8],
                      NAME_ORIGINS.get(e.get("origin"), "") if signed is None else ("vérifiée" if signed else "fausse")))
     return rows
 
@@ -1483,6 +1491,16 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.meter_status); form.addRow(hint)
 
         # ---- onglet Décodage
+        box = Section("Ma position"); form = QtWidgets.QFormLayout(box); dec_tab.addWidget(box)
+        self.my_place = QtWidgets.QLineEdit(str(cfg.get("mesh_here", MY_LOCATOR)))      # nom de réglage d'avant, gardé
+        self.my_place.setPlaceholderText("43.12, 5.93 ou JN33ad — vide : aucune distance")
+        self.my_place.setToolTip("Latitude, longitude, ou locator.  Sert aux distances FT8 / FT4, et pour MeshCore aux distances,\n"
+                                 "à la fin des trajets et au choix des relais proches.  Elle reste sur cet ordinateur.")
+        self.my_place.editingFinished.connect(self.on_my_place)
+        self.my_place_info = QtWidgets.QLabel(""); self.my_place_info.setWordWrap(True)
+        form.addRow("Ma position", self.my_place); form.addRow(self.my_place_info)
+        self.on_my_place()
+
         box = Section("MeshCore (mes canaux)"); form = QtWidgets.QFormLayout(box); dec_tab.addWidget(box)
         self.mesh_public = QtWidgets.QCheckBox("Lire le canal Public")
         self.mesh_public.setChecked(bool(cfg.get("mesh_public", True)))
@@ -1533,11 +1551,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_words.setToolTip("Même alerte quand un nouveau message, de n'importe quel canal lu, contient l'un de ces mots.\n"
                                    "Mots entiers, accents et majuscules indifférents ; le nom de l'auteur ne compte pas.")
         self.mesh_words.editingFinished.connect(self.on_mesh_channels)
-        self.mesh_here = QtWidgets.QLineEdit(str(cfg.get("mesh_here", MY_LOCATOR)))
-        self.mesh_here.setPlaceholderText("43.12, 5.93 ou JN33ad — vide : pas de repère")
-        self.mesh_here.setToolTip("Ma position, pour la fin des trajets et les distances sur la carte : latitude, longitude, ou locator.\n"
-                                  "Elle reste sur cet ordinateur.")
-        self.mesh_here.editingFinished.connect(self.on_mesh_channels)
         self.mesh_log = QtWidgets.QCheckBox("Tenir un journal (fichier MeshCore_AAAAMMJJ.log)")
         self.mesh_log.setChecked(bool(cfg.get("mesh_log", False)))
         self.mesh_log.setToolTip("Écrit chaque paquet reçu dans un fichier texte, sur le Bureau (à défaut : dossier personnel).\n"
@@ -1553,7 +1566,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                   "Les appareils portés par quelqu'un ne sont jamais enregistrés.")
         self.mesh_keep.toggled.connect(self.on_mesh_channels)
         form.addRow("Alerte sonore", self.mesh_alert); form.addRow("Alerte sur un mot", self.mesh_words)
-        form.addRow("Ma position", self.mesh_here); form.addRow(self.mesh_log); form.addRow(self.mesh_keep); form.addRow(self.mesh_info)
+        form.addRow(self.mesh_log); form.addRow(self.mesh_keep); form.addRow(self.mesh_info)
         self._mesh_channels = []
         self.mesh_alarms = 0                                   # alertes sonores déclenchées
         self.mesh_log_path = None                              # dernier fichier journal écrit
@@ -3169,15 +3182,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         item.setForeground(QtGui.QColor("#718096"))
                         self.ft8_list.addItem(item)
                         continue
-                    # Chercher un locator dans le message et calculer la distance
-                    dist_str = ""
                     loc = find_locator(ln)
-                    if loc:
-                        coords = maidenhead_to_latlon(loc)
-                        my = maidenhead_to_latlon(MY_LOCATOR)
-                        if coords and my:
-                            km = haversine_km(my[0], my[1], coords[0], coords[1])
-                            dist_str = f"  [{loc} {km:.0f} km]"
+                    dist_str = locator_distance(loc, self._my_place)
                     display = f"{time.strftime('%H:%M:%S')}  {kind}  {ln}{dist_str}"
                     item = QtWidgets.QListWidgetItem(display)
                     item.setForeground(QtGui.QColor("#e2e8f0"))
@@ -3793,6 +3799,18 @@ class MainWindow(QtWidgets.QMainWindow):
             for gs in list(getattr(d, "ground", {}).values()):
                 self._map_put("hfdl-sol", gs["id"], gs["name"], gs["lat"], gs["lon"])
 
+    def on_my_place(self, *_):
+        """« Ma position » : la même pour les distances FT8 / FT4 et pour MeshCore, prise en compte aussitôt."""
+        text = self.cfg["mesh_here"] = str(self.my_place.text()).strip()
+        here = self._my_place = parse_place(text)
+        if here is not None:
+            self.my_place_info.setText("%.4f, %.4f%s" % (here["lat"], here["lon"], " (%s)" % here["note"] if here["note"] else ""))
+        else:
+            self.my_place_info.setText("Non comprise : écris « 43.12, 5.93 » ou un locator.  En attendant, aucune distance." if text
+                                       else "Aucune : les distances ne sont pas affichées.")
+        if hasattr(self, "mesh_map") and self.mesh_map.is_open():
+            self.mesh_map.send("setHere", here)
+
     def on_mesh_channels(self, *_):
         """Canaux MeshCore à lire.  Les clés privées ne sont ni enregistrées ni affichées."""
         self.cfg["mesh_public"] = self.mesh_public.isChecked()
@@ -3807,14 +3825,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mesh_alerts = alert_names(self.cfg["mesh_alert"])
         self.cfg["mesh_words"] = str(self.mesh_words.text()).strip()
         self._mesh_words = alert_words(self.cfg["mesh_words"])
-        self.cfg["mesh_here"] = str(self.mesh_here.text()).strip()
-        self._mesh_here = parse_place(self.cfg["mesh_here"])
-        if self.mesh_map.is_open():
-            self.mesh_map.send("setHere", self._mesh_here)
         self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
         names = ", ".join(c.name for c in self._mesh_channels)
-        self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors
-                                        + (["Ma position : écris « 43.12, 5.93 » ou un locator"] if self.cfg["mesh_here"] and self._mesh_here is None else [])))
+        self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
 
     def note(self, text, seconds=5.0):
         """Annonce passagère dans la barre d'état (elle est réécrite plusieurs fois par seconde)."""
@@ -3948,10 +3961,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """Lit l'annuaire public des relais, dans un fil à part (quelques secondes, plusieurs Mo)."""
         if self._mesh_job is not None:
             return
-        if self._mesh_here is None:
-            self.note("Indique d'abord « Ma position » dans la section MeshCore : on ne garde que les relais proches", 10.0)
+        if self._my_place is None:
+            self.note("Indique d'abord « Ma position » (section du panneau de gauche) : on ne garde que les relais proches", 10.0)
             return
-        job = self._mesh_job = {"here": dict(self._mesh_here), "nodes": None, "error": None, "done": False}
+        job = self._mesh_job = {"here": dict(self._my_place), "nodes": None, "error": None, "done": False}
 
         def work():
             try:
@@ -3992,8 +4005,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if node is None or node["type"] == "appareil":
             self.note("Sélectionne d'abord un relais dans le tableau", 5.0)
             return
+        if len(node["id"]) < 4:
+            self.note("Impossible de nommer %s : un seul octet désigne des dizaines de relais" % node["id"], 8.0)
+            return
         text, ok = QtWidgets.QInputDialog.getText(
-            self, "Nommer le relais", "Nom du relais %s, ou lien meshcore://contact/… (vide : enlever le nom) :" % node["id"],
+            self, "Nommer le relais", "Nom du relais %s, ou lien meshcore://contact/… (vide : enlever le nom) :" % node["id"][:8],
             text=self.mesh_places.given_name(node.get("full", node["id"])) or "")
         if not ok:
             return
@@ -4003,7 +4019,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.note("Nom non enregistré : %s" % e, 8.0)
             return
         if contact.get("id") and not contact["id"].startswith(node["id"]):
-            self.note("Ce lien désigne un autre nœud (%s), pas %s" % (contact["id"], node["id"]), 8.0)
+            self.note("Ce lien désigne un autre nœud (%s), pas %s" % (contact["id"][:8], node["id"][:8]), 8.0)
             return
         self.mesh_places.rename(contact.get("id", node.get("full", node["id"])), contact["name"])
         self.cfg["mesh_names"] = dict(self.mesh_places.names)
@@ -4029,7 +4045,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Clic sur un message, la carte étant déjà ouverte : elle montre son trajet."""
         if not 0 <= int(row) < len(self._mesh_shown) or not self.mesh_map.is_open():
             return
-        path = route(self._mesh_shown[int(row)], self.mesh_places, self._mesh_here)
+        path = route(self._mesh_shown[int(row)], self.mesh_places, self._my_place)
         self.mesh_map.send("showRoute", path)
 
     def on_mesh_export(self):
@@ -4061,7 +4077,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.mesh_map_button.setText("Carte (%d)" % n if n else "Carte")
         if self._mesh_map_sent != self.mesh_places.changes and self.mesh_map.is_open():
             self._mesh_map_sent = self.mesh_places.changes
-            self.mesh_map.send("setHere", self._mesh_here)
+            self.mesh_map.send("setHere", self._my_place)
             self.mesh_map.send("setNodes", self.mesh_places.points())
         self._map_failure(self.mesh_map)
 

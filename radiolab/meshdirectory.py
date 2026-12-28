@@ -56,7 +56,7 @@ def parse(data, here, radius_km=RADIUS_KM):
         if not re.fullmatch(r"[0-9a-f]{64}", key) or not name or not (abs(lat) <= 90 and abs(lon) <= 180) or (lat == 0 and lon == 0):
             continue
         if distance_km(here["lat"], here["lon"], lat, lon) <= radius_km:
-            out[key[:8]] = {"id": key[:8], "name": name, "type": kind, "lat": round(lat, 6), "lon": round(lon, 6)}
+            out[key] = {"id": key, "name": name, "type": kind, "lat": round(lat, 6), "lon": round(lon, 6)}
     return list(out.values())
 
 
@@ -84,9 +84,12 @@ def read_contact(text):
     text = str(text).strip()
     if not text.lower().startswith("meshcore://"):
         return {"name": clean_name(text)}
-    query = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query)
+    url = urllib.parse.urlsplit(text)
+    if (url.netloc.lower(), url.path.lower().rstrip("/")) != ("contact", "/add"):
+        raise ValueError("ce lien MeshCore n'est pas un contact")
+    query = urllib.parse.parse_qs(url.query)
     key, name = query.get("public_key", [""])[0].lower(), clean_name(query.get("name", [""])[0])
     if not re.fullmatch(r"[0-9a-f]{64}", key) or not name:
         raise ValueError("lien de contact MeshCore incomplet")
     kind = query.get("type", ["2"])[0]
-    return {"id": key[:8], "name": name, "type": TYPES.get(int(kind) if kind.isdigit() else 2, "répéteur")}
+    return {"id": key, "name": name, "type": TYPES.get(int(kind) if kind.isdigit() else 2, "répéteur")}

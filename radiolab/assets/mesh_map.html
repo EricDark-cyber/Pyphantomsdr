@@ -91,7 +91,7 @@ function card(n) {
   if (n.hops === 0 && n.snr !== null) row('Niveau', (n.snr > 0 ? '+' : '') + Math.round(n.snr) + ' dB');
   if (here) row('Distance', far(map.distance([here.lat, here.lon], [n.lat, n.lon])) + ' de moi');
   row('Position', n.lat.toFixed(5) + ', ' + n.lon.toFixed(5));
-  row('Identifiant', n.id);
+  row('Identifiant', n.id.slice(0, 8));                // le debut de la cle suffit a l'ecran
   box.appendChild(table);
   return box;
 }

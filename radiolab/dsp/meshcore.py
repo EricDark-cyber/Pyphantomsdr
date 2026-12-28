@@ -246,7 +246,10 @@ class NodeBook:
     Dans un paquet diffusé (« flood »), chaque relais ajoute son identifiant à la fin du chemin : le dernier est
     donc celui que l'on vient d'entendre.  Sans relais, c'est l'émetteur lui-même.  Le niveau reçu appartient à
     celui qu'on entend, jamais au nœud annoncé à travers un relais.  Les auteurs des messages ne sont pas relevés.
-    Une annonce dont la signature est fausse n'entre pas dans la liste."""
+
+    Un nœud annoncé est désigné par sa clé publique ENTIÈRE : on peut fabriquer une clé qui commence comme celle d'un
+    autre, et une annonce bien signée par cette clé prendrait sa place.  Un paquet dont l'annonce est mal signée est
+    ignoré en entier.  Cela ne protège pas les chemins : MeshCore ne les signe dans aucun paquet."""
 
     LIMIT = 500
 
@@ -274,19 +277,20 @@ class NodeBook:
     def hear(self, packet, snr_db, now):
         if packet["route"] not in (0, 1) or packet["payload_type"] == 0x09 or packet["error"]:
             return                                           # route imposée ou trace : le chemin a un autre sens
+        advert = packet.get("advert")
+        if advert and advert.get("signed") is False:
+            self.forged += 1                                 # signature fausse : rien n'en est retenu, pas même son chemin
+            self.changes += 1
+            return
         hops = path_hops(packet)
         for code in hops:
             self.codes.pop(code, None)
             self.codes[code] = now
         while len(self.codes) > self.LIMIT:
             self.codes.pop(next(iter(self.codes)))
-        advert = packet.get("advert")
-        if advert and advert.get("signed") is False:
-            self.forged += 1                                 # signature fausse : ni dans la liste, ni sur la carte
-            self.changes += 1
-        elif advert:
-            ident = advert["key"][:4].hex()
-            values = {"name": advert["name"] or ident, "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"], "hops": len(hops),
+        if advert:
+            ident = advert["key"].hex()
+            values = {"name": advert["name"] or ident[:8], "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"], "hops": len(hops),
                       "signed": advert.get("signed")}
             if not hops:
                 values["snr"] = snr_db
