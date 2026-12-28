@@ -138,7 +138,7 @@ def test_nothing_on_noise_carrier_and_pulses_and_light_load():
         d, out = listen(x.astype(np.complex64), fs, 8192, bandwidth=62500, spreading_factor=8)
         assert out == [] and d.damaged == 0
         assert time.perf_counter() - t < 0.35 * 12                # 2 % mesurés ; large marge pour une machine chargée
-        assert len(d.buf) < 60 * d.step                           # la mémoire ne grossit pas
+        assert len(d.buf) < 90 * d.step                           # la mémoire ne grossit pas (48 symboles gardés, purge par 32)
 
 
 def test_invalid_settings():
@@ -188,23 +188,42 @@ def _mix(first, second, delay, gain_db, seed=0, fs=312500.0, bandwidth=62500):
     return (0.01 * (x + s * (rng.standard_normal(n) + 1j * rng.standard_normal(n)))).astype(np.complex64)
 
 
-def test_a_stronger_frame_arriving_over_another_is_read():
-    """Deux relais qui émettent en même temps : la trame la plus forte est lue même si elle commence au milieu de
-    l'autre (avant, le décodeur ne cherchait plus rien tant qu'il lisait une trame), et rien de faux ne sort."""
+def test_two_frames_at_the_same_time_are_both_read():
+    """Deux relais qui émettent en même temps : la trame la plus forte est lue, effacée du signal, puis l'autre est lue
+    à son tour — qu'elle ait commencé avant ou après, et rien de faux ne sort."""
     fs = 312500.0
     one = lora.encode_lora_packet(bytes(range(60)), fs, 62500, 8, 8, True, 32)
     two = lora.encode_lora_packet(b"la seconde, plus forte", fs, 62500, 8, 8, True, 32)
     d, _ = listen(_mix(one, two, len(one) // 3, 8.0), fs, bandwidth=62500, spreading_factor=8)
-    assert [e["payload"] for e in d.events] == [b"la seconde, plus forte"] and d.events[0]["overlap"] is True
-    states = sorted(f["state"] for f in d.frames)
-    assert states == ["abîmée", "lue"] and all(f["overlap"] for f in d.frames if f["state"] == "lue")
-    # l'inverse : une trame faible par-dessus n'empêche pas de lire la forte
-    d, _ = listen(_mix(one, two, len(one) // 3, -10.0), fs, bandwidth=62500, spreading_factor=8)
-    assert [e["payload"] for e in d.events] == [bytes(range(60))]
+    assert [e["payload"] for e in d.events] == [b"la seconde, plus forte", bytes(range(60))]
+    assert d.events[0]["overlap"] is True and [f["state"] for f in d.frames] == ["lue", "lue"] and d.damaged == 0
+    assert d.detected == 2 and d.packets == []                                 # chaque trame n'est comptée qu'une fois
+    # l'inverse : une trame dix fois plus faible par-dessus, dont même le préambule est couvert
+    for delay in (len(one) // 3, len(one) * 9 // 10):
+        d, _ = listen(_mix(one, two, delay, -10.0), fs, bandwidth=62500, spreading_factor=8)
+        assert [e["payload"] for e in d.events] == [bytes(range(60)), b"la seconde, plus forte"], delay
+        assert d.detected == 2 and d.damaged == 0
     # et deux trames qui se suivent sans se toucher sont lues toutes les deux
     d, _ = listen(_mix(one, two, len(one) + 4000, 0.0), fs, bandwidth=62500, spreading_factor=8)
     assert [e["payload"] for e in d.events] == [bytes(range(60)), b"la seconde, plus forte"]
     assert [f["state"] for f in d.frames] == ["lue", "lue"] and not any(f["overlap"] for f in d.frames)
+
+
+def test_padding_of_a_real_transmitter_is_erased_too():
+    """Un vrai émetteur complète le dernier bloc avec des bits quelconques.  Refabriqué avec des zéros, ce bloc restait
+    dans le signal et couvrait la trame faible : symboles mesurés sur une vraie capture (RN2483)."""
+    payload, cr, symbols = REAL[0]
+    assert symbols[-8:] != lora.lora_symbols(payload, 7, cr, True)[-8:]
+    fs = 312500.0
+    strong = lora.modulate_symbols(symbols, fs, 62500, 7, 32, 0x12)
+    weak = lora.encode_lora_packet(b"dessous", fs, 62500, 7, 8, True, 32)
+    read = 0
+    for seed in range(5):
+        d, _ = listen(_mix(strong, weak, int(18.3 * 128 / 62500 * fs), -13.0, seed=seed), fs, bandwidth=62500, spreading_factor=7)
+        got = [e["payload"] for e in d.events]
+        assert got[0] == payload and set(got) <= {payload, b"dessous"}
+        read += b"dessous" in got
+    assert read >= 4
 
 
 def test_strong_signal_is_aligned_on_its_own_line():

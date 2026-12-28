@@ -29,7 +29,7 @@ PACKAGE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(PACKAGE, "assets")
 USER_AGENT = "PyPhantomSDR/1.0 (+https://github.com/EricDark-cyber/Pyphantomsdr)"
 # page -> (titre de la fenêtre, fonctions de la page que l'on peut appeler, dans l'ordre d'envoi)
-PAGES = {"mesh_map.html": ("Carte MeshCore — OpenStreetMap", ("setNodes", "focusOn")),
+PAGES = {"mesh_map.html": ("Carte MeshCore — OpenStreetMap", ("setHere", "setNodes", "showRoute", "focusOn")),
          "adsb_map.html": ("Carte des avions, navires et stations — OpenStreetMap", ("updateAircraft",))}
 NO_ENGINE = 3                                                # code de sortie : Qt WebEngine manque
 

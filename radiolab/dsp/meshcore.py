@@ -253,6 +253,7 @@ class NodeBook:
     def __init__(self):
         self.entries = {}                                    # identifiant -> dictionnaire
         self.forged = 0                                      # annonces à la signature fausse, écartées
+        self.levels = []                                     # réceptions directes : (instant, identifiant, niveau), à reprendre
         self.changes = 0                                     # augmente à chaque réception (pour rafraîchir l'affichage)
 
     def _touch(self, ident, now, **values):
@@ -288,8 +289,17 @@ class NodeBook:
                 values.setdefault("snr", old["snr"])
                 self.entries.setdefault(ident, dict(old, id=ident))
             self._touch(ident, now, **values)
+            if not hops:
+                self._level(now, ident, snr_db)
         if hops:
-            self._touch(self._relay(hops[-1]), now, snr=snr_db, hops=0)
+            relay = self._relay(hops[-1])
+            self._touch(relay, now, snr=snr_db, hops=0)
+            self._level(now, relay, snr_db)
+
+    def _level(self, now, ident, snr_db):
+        if snr_db is not None:
+            self.levels.append((now, ident, snr_db))
+            del self.levels[:-2000]
 
 
 def format_packet(packet, snr_db=None, copies=1, region="", note=""):

@@ -399,7 +399,14 @@ Pour RTTY, le **shift est configurable** (170 Hz par défaut) ; il peut être r�
 pour les émissions qui utilisent ces valeurs. Pour JS8Call, le panneau affiche le sous-mode, la
 durée du symbole, le débit, le cycle, le type Costas, le centre audio et l’état actif/inactif.
 
-### LoRa et MeshCore
+### Saturation de l'Airspy
+
+La ligne **Marge** (section *Source*, sous le gain) donne l'écart entre la crête du signal reçu et la pleine échelle du
+convertisseur, sur les 3 dernières secondes. À zéro, l'Airspy écrête : un signal fort s'étale sur toute la bande
+(grands traits horizontaux dans la cascade) et cache les autres ; l'avertissement reste affiché une minute. Remède :
+baisser le gain. La mesure ne voit pas un préamplificateur extérieur qui saturerait avant l'Airspy.
+
+## LoRa et MeshCore
 
 Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,618 MHz, SF8,
 62,5 kHz : le réglage du réseau français). SF7 à SF12, en-tête explicite, codages 4/5 à 4/8.
@@ -410,6 +417,19 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 - **Messages** (onglet) : un message par ligne — heure, canal, auteur, texte, région — avec un filtre par
   canal et une couleur par canal. Les répétitions par les relais sont comptées dans la ligne du message
   (détail dans son infobulle) au lieu d'ajouter des lignes.
+- **Noms des relais** : un paquet ne désigne ses relais que par le début de leur clé (`5066`). Dès qu'un répéteur
+  s'est annoncé, son nom remplace le code dans les messages, le tableau et les courbes, y compris aux sessions
+  suivantes. Le code reste si deux relais commencent pareil ; un « ? » suit le nom quand le paquet n'en donne qu'un
+  octet (confusion possible). L'onglet *Paquets* et le journal gardent les codes.
+- **Trajet d'un message** : double-clic sur un message (ou clic, carte ouverte). La carte trace chaque réception, de
+  relais en relais jusqu'à *Ma position* (réglage *MeshCore* : coordonnées ou locator ; elle reste sur l'ordinateur).
+  Un pointillé passe par-dessus un relais dont la position est inconnue. L'émetteur n'est pas placé : le message ne
+  dit pas où il est.
+- **Niveaux** (onglet) : niveau de chaque relais entendu directement, sur 24 h. *Poser un repère* au moment de changer
+  d'antenne compare l'avant et l'après.
+- **Recherche** (texte, auteur ; accents et majuscules indifférents), **export CSV** des messages affichés, et
+  **alerte sur un mot** (mot entier, dans le texte des messages).
+- **Données de groupe** (`GRP_DATA`) de vos canaux : type, application et contenu brut, dans l'onglet *Paquets*.
 - **Paquets** (onglet) : tout le reste en texte — annonces, traces, accusés, messages des canaux sans clé.
 - **Alerte sonore** : un bip et la ligne en rouge pour un nouveau message sur les canaux indiqués
   (`#emergency` par défaut). **Journal** (case à cocher, décochée par défaut) : chaque paquet reçu est
@@ -417,9 +437,11 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 - **Frise des trames** : à la place du tracé de niveau, un trait par trame de la dernière minute, à la hauteur
   de son niveau (vert : lue, rouge : abîmée, orange : sans CRC, gris : en-tête illisible) ; la ligne d'état
   donne la part du temps où le canal est occupé.
-- **Trames qui se chevauchent** : la recherche continue pendant la lecture d'une trame. Si une trame plus
-  forte arrive par-dessus, c'est elle qui est lue (l'autre est comptée « abîmée ») ; à niveaux proches, on
-  en lit une, parfois les deux ; la plus faible des deux est en général perdue.
+- **Trames qui se chevauchent** : la recherche continue pendant la lecture d'une trame. Une trame lue sans faute est
+  refabriquée et **soustraite du signal** ; ce qu'elle cachait est alors relu. Mesuré en superposant deux vraies trames
+  MeshCore (captures publiques) à des instants et des niveaux variés (écart de 3 à 15 dB) : la plus faible est lue
+  79 fois sur 84, contre 23 avant ; aucune fausse lecture. Il faut que la plus forte soit lue sans faute, et que les
+  deux aient le même SF.
 - **Annonces vérifiées** : la signature Ed25519 de chaque annonce est contrôlée avec la clé qu'elle annonce
   (`dsp/ed25519.py`, vérification seule). Une annonce à la signature fausse est signalée et n'entre ni dans
   la liste des nœuds ni sur la carte. (Une annonce authentique *réémise* telle quelle reste valide.)

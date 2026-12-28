@@ -218,6 +218,32 @@ def open_group_text(packet, channels):
     return None
 
 
+# Types de données de groupe réservés par des applications (liste publiée par MeshCore, docs/number_allocations.md).
+DATA_APPS = ((0x0100, 0x0100, "MeshCore Open"), (0x0110, 0x011F, "Ripple"), (0x0120, 0x0120, "MCO Advanced"), (0x0130, 0x013F, "StreamSensor"),
+             (0x0140, 0x0140, "Nelos"), (0x0150, 0x0150, "Road Events"), (0x0160, 0x0160, "Knit"), (0x0170, 0x0170, "MeshTrax"),
+             (0x0180, 0x0180, "meshseq"), (0x0190, 0x0190, "Meshage"), (0xFF00, 0xFFFF, "essais"))
+
+
+def open_group_data(packet, channels):
+    """Données de groupe (GRP_DATA) d'un de mes canaux : dictionnaire (canal, type, application, données), ou None.
+    Le contenu a le format de l'application qui l'émet : il est montré tel quel."""
+    if packet.get("payload_type") != 0x06 or not packet.get("encrypted"):
+        return None
+    for channel in channels:
+        plain = channel.open(packet["cipher_mac"], packet["ciphertext"]) if channel.hash == packet["channel_hash"] else None
+        if plain is None or len(plain) < 3 or plain[2] > len(plain) - 3:
+            continue
+        kind = plain[0] | plain[1] << 8
+        app = next((name for low, high, name in DATA_APPS if low <= kind <= high), "")
+        return {"channel": channel.name, "type": kind, "app": app, "data": plain[3:3 + plain[2]]}
+    return None
+
+
+def format_group_data(data, packet, snr_db=None, copies=1, region="", note=""):
+    text = "données de groupe, type %04x%s, %d octets : %s" % (data["type"], " (%s)" % data["app"] if data["app"] else "", len(data["data"]), data["data"].hex(" "))
+    return format_group_text({"channel": data["channel"], "timestamp": None, "text": text}, packet, snr_db, copies, region, note)
+
+
 def format_group_text(message, packet, snr_db=None, copies=1, region="", note=""):
     """Une ligne lisible ; les répétitions du même message par les relais tiennent en une ligne courte."""
     level = "" if snr_db is None else "%+.0f dB" % snr_db
@@ -227,5 +253,5 @@ def format_group_text(message, packet, snr_db=None, copies=1, region="", note=""
     if copies > 1:
         return "    ↳ même message, %de réception, %s\n" % (copies, ", ".join(p for p in (route, level, note) if p))
     region = "région " + region if region else "sans région"
-    sent = time.strftime("%H:%M:%S", time.localtime(message["timestamp"]))
-    return "[%s] %s  %s   (%s)\n" % (message["channel"], sent, message["text"], ", ".join(p for p in (region, route, level, note) if p))
+    sent = "" if message["timestamp"] is None else time.strftime("%H:%M:%S  ", time.localtime(message["timestamp"]))
+    return "[%s] %s%s   (%s)\n" % (message["channel"], sent, message["text"], ", ".join(p for p in (region, route, level, note) if p))
