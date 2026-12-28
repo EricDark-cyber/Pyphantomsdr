@@ -18,6 +18,7 @@ from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
 from .dsp.meshcore import RADIO_PRESETS, radio_preset
+from .meshmap import MeshMapWindow, MeshPlaces, web_view
 from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
@@ -580,7 +581,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_table.horizontalHeader().sectionClicked.connect(self.on_mesh_sort)
         self.mesh_table.cellClicked.connect(self.on_mesh_node_click)
         self.mesh_table.setToolTip("Nœuds qui s'annoncent et relais qui répètent les paquets.\n"
-                                   "Clic sur un titre de colonne : tri (un second clic l'inverse).  Clic sur un nœud : la carte se centre sur lui.\n"
+                                   "Clic sur un titre de colonne : tri (un second clic l'inverse).  Clic sur un nœud : la carte s'ouvre, centrée sur lui.\n"
                                    "Niveau : seulement quand le nœud est entendu directement (en dB par rapport au bruit du canal).\n"
                                    "Signature : l'annonce est bien signée par la clé du nœud.  Un relais n'a de nom qu'après son annonce.\n"
                                    "La liste n'est pas enregistrée.")
@@ -591,6 +592,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_out.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
         self.mesh_out.setPlaceholderText("Les autres paquets : annonces, traces, accusés, messages des canaux dont tu n'as pas la clé.")
         self.mesh_tabs.addTab(self.mesh_out, "Paquets")
+        self.mesh_map_button = QtWidgets.QPushButton("Carte")
+        self.mesh_map_button.setToolTip("Ouvre une fenêtre avec la position des nœuds qui l'annoncent, sur fond OpenStreetMap.")
+        self.mesh_map_button.clicked.connect(lambda *_: self.open_mesh_map())
+        self.mesh_tabs.setCornerWidget(self.mesh_map_button)
+        self.mesh_places = MeshPlaces(cfg.get("mesh_places"))  # dernières positions annoncées
+        self.mesh_map = None                                   # fenêtre de la carte, créée à la première ouverture
+        self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
+        if self.mesh_places.places:
+            self.mesh_map_button.setText("Carte (%d)" % len(self.mesh_places.places))
         self.mesh_tabs.setMaximumHeight(250)
         self.mesh_tabs.setVisible(False)
         self._mesh_seen = None                                 # (décodeur, compteur, tri, dizaine de secondes) du dernier remplissage
@@ -1271,17 +1281,12 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(self.adsb_list)
         lay.addWidget(self.adsb_clear)
         # Carte (si WebEngine disponible)
-        try:
-            from PySide6.QtWebEngineWidgets import QWebEngineView
-            self.adsb_map = QWebEngineView()
+        self.adsb_map = web_view("adsb_map.html", self._map_loaded)
+        if self.adsb_map is not None:
             self.adsb_map.setMinimumHeight(300)
-            map_path = os.path.join(os.path.dirname(__file__), "assets", "adsb_map.html")
-            if os.path.exists(map_path):
-                self.adsb_map.setUrl(QtCore.QUrl.fromLocalFile(map_path))
             lay.addWidget(self.adsb_map)
-        except Exception:
-            self.adsb_map = None
-            lay.addWidget(QtWidgets.QLabel("(Carte OpenStreetMap : installer PySide6-WebEngine)"))
+        else:
+            lay.addWidget(QtWidgets.QLabel("(Carte OpenStreetMap : pip install PySide6-Addons)"))
 
         # ---- ACARS
         box = Section("ACARS (131.825 MHz)"); lay = QtWidgets.QVBoxLayout(box); dec_tab.addWidget(box)
@@ -1405,7 +1410,13 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow("Réseau", self.mesh_preset)
         form.addRow(self.mesh_public); form.addRow("Canaux #", self.mesh_hashtags); form.addRow(self.mesh_guide)
         form.addRow("Canaux privés", self.mesh_private); form.addRow("Régions", self.mesh_regions)
-        form.addRow("Alerte sonore", self.mesh_alert); form.addRow(self.mesh_log); form.addRow(self.mesh_info)
+        self.mesh_keep = QtWidgets.QCheckBox("Garder les relais de la carte d'une fois sur l'autre")
+        self.mesh_keep.setChecked(bool(cfg.get("mesh_keep", True)))
+        self.mesh_keep.setToolTip("Un relais lointain n'annonce sa position qu'environ tous les deux jours : sans cela, la carte\n"
+                                  "repartirait de zéro à chaque lancement.  Gardés 30 jours : répéteurs, salons, capteurs.\n"
+                                  "Les appareils portés par quelqu'un ne sont jamais enregistrés.")
+        self.mesh_keep.toggled.connect(self.on_mesh_channels)
+        form.addRow("Alerte sonore", self.mesh_alert); form.addRow(self.mesh_log); form.addRow(self.mesh_keep); form.addRow(self.mesh_info)
         self._mesh_channels = []
         self.mesh_alarms = 0                                   # alertes sonores déclenchées
         self.mesh_log_path = None                              # dernier fichier journal écrit
@@ -2981,6 +2992,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if rx.digi is not None:
                 rx.digi.chat_as_text = False                   # les messages vont dans la liste, pas dans le texte
             self._fill_mesh_table(rx.digi)
+            self._mesh_map_update(rx.digi)
             self._fill_mesh_chat(rx.digi)
             self._mesh_journal(rx.digi)
         new = ""
@@ -3596,6 +3608,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._map_dirty = True
         return [point for _, point, _ in self._map_points.values()]
 
+    def _map_loaded(self, *_):
+        """Page de la carte prête : les points envoyés avant sont perdus, on les renvoie."""
+        self._map_dirty = bool(self._map_points)
+
     def _map_flush(self):
         """Envoie la carte si elle a changé (appelé quelques fois par seconde)."""
         points = self._map_list()
@@ -3630,6 +3646,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mesh_regions = parse_regions(self.cfg["mesh_regions"])
         self.cfg["mesh_alert"] = str(self.mesh_alert.text()).strip()
         self.cfg["mesh_log"] = self.mesh_log.isChecked()
+        self.cfg["mesh_keep"] = self.mesh_keep.isChecked()
+        if not self.cfg["mesh_keep"]:
+            self.cfg["mesh_places"] = []                       # décoché : ce qui était enregistré est effacé
         self._mesh_alerts = alert_names(self.cfg["mesh_alert"])
         self._mesh_channels, errors = parse_channels(self.mesh_public.isChecked(), self.cfg["mesh_hashtags"], str(self.mesh_private.text()))
         names = ", ".join(c.name for c in self._mesh_channels)
@@ -3669,22 +3688,37 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_mesh_table(self.radio.rx.digi)
 
     def on_mesh_node_click(self, row, column=0):
-        """Clic sur un nœud : la carte se centre sur lui (ou le navigateur s'ouvre sur sa position, sans carte)."""
+        """Clic sur un nœud : la fenêtre de la carte s'ouvre, centrée sur lui."""
         if not 0 <= int(row) < len(self._mesh_nodes):
             return
         node = self._mesh_nodes[int(row)]
         if node["lat"] is None:
             self.note("%s n'a pas annoncé de position" % node["name"], 5.0)
-            return
-        if self.adsb_map:
-            self._map_put("meshcore", node["id"], "%s (MeshCore, %s)" % (node["name"], node["type"]), node["lat"], node["lon"])
-            self._map_flush()
-            self.adsb_map.page().runJavaScript("focusOn(%.6f, %.6f);" % (node["lat"], node["lon"]))
-            self.note("Carte centrée sur %s (section ADS-B de l'onglet Décodage)" % node["name"], 5.0)
-        else:
+        elif not self.open_mesh_map(node["id"]):               # pas de carte intégrée sur ce poste
             url = "https://www.openstreetmap.org/?mlat=%.6f&mlon=%.6f#map=14/%.6f/%.6f" % (node["lat"], node["lon"], node["lat"], node["lon"])
             QtGui.QDesktopServices.openUrl(QtCore.QUrl(url))
             self.note("Position de %s ouverte dans le navigateur (pas de carte intégrée sur ce poste)" % node["name"], 5.0)
+
+    def open_mesh_map(self, ident=None):
+        """Ouvre la fenêtre de la carte MeshCore, centrée sur un nœud si on en donne un.  Faux si elle est impossible."""
+        if self.mesh_map is None:
+            self.mesh_map = MeshMapWindow(self.mesh_places, self)
+        if self.mesh_map.view is None:
+            self.note("Carte impossible : il manque Qt WebEngine (pip install PySide6-Addons)", 10.0)
+            return False
+        self.mesh_map.show_on(ident)
+        return True
+
+    def _mesh_map_update(self, digi):
+        """Reprend les positions du décodeur et tient la carte à jour (rien n'est calculé si rien n'est arrivé)."""
+        book = getattr(digi, "book", None)
+        if book is not None and self._mesh_map_seen != (id(book), book.changes):
+            self._mesh_map_seen = (id(book), book.changes)
+            self.mesh_places.update(book.entries)
+            n = len(self.mesh_places.places)
+            self.mesh_map_button.setText("Carte (%d)" % n if n else "Carte")
+        if self.mesh_map is not None:
+            self.mesh_map.sync()
 
     def _fill_mesh_chat(self, digi):
         """Liste des messages MeshCore ; un NOUVEAU message sur un canal d'alerte fait sonner."""
@@ -3862,6 +3896,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.cascade.memory is not None:
             self.cascade.memory.close()
         self.cfg["vfo_hz"] = self.freq.value()
+        self.cfg["mesh_places"] = self.mesh_places.saved() if self.cfg.get("mesh_keep", True) else []
+        if self.mesh_map is not None:
+            self.mesh_map.close()
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()
         except Exception:
@@ -3883,6 +3920,10 @@ def main(argv=None):
         from .audio import AudioOutput
         return AudioOutput(device=cfg.get("audio_device") or None)
 
+    try:                                                       # Qt demande que WebEngine (cartes) soit chargé AVANT l'application
+        from PySide6 import QtWebEngineWidgets                 # noqa: F401
+    except Exception:
+        pass                                                   # absent : le logiciel marche sans carte
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)

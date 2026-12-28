@@ -4,7 +4,7 @@ import glob
 import os
 from PyInstaller.utils.hooks import collect_all
 
-datas = []
+datas = [(os.path.join("radiolab", "assets"), os.path.join("radiolab", "assets"))]      # pages des cartes
 binaries = []
 hiddenimports = []
 for pkg in ("pyqtgraph", "sounddevice", "PySide6"):
@@ -32,7 +32,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports + [
         "radiolab.dsp", "pyphantom.decoders",
-        "radiolab.gui", "radiolab.widgets", "radiolab.radio", "radiolab.wmbus",
+        "radiolab.gui", "radiolab.meshmap", "radiolab.widgets", "radiolab.radio", "radiolab.wmbus",
         "radiolab.netcontrol", "radiolab.planner", "radiolab.scanner", "radiolab.bandplan",
         "radiolab.cli", "radiolab.audio", "radiolab.sources.airspy", "radiolab.sources.iqfile",
     ],

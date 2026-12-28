@@ -429,15 +429,23 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
 
 - **Deux réglages à la fois** : MeshCore est écouté en SF8 (réseau français) et en SF7 (d'autres réseaux) ; une
   trame SF7 est signalée comme telle. Les deux partagent le filtre du canal.
+- **Carte** (bouton à droite des onglets) : une fenêtre avec, sur fond OpenStreetMap, les nœuds qui annoncent leur
+  position (répéteurs, appareils, salons, capteurs), leur nom, et au clic leur niveau, leur identifiant et l'âge
+  de la dernière réception. Il faut Qt WebEngine (`pip install PySide6-Addons`, déjà compris dans `PySide6`) et
+  Internet pour le fond ; sans Internet les nœuds sont placés sur un fond uni. Un relais lointain ne s'annonce
+  qu'environ tous les deux jours (47 h d'usine) : les installations fixes sont donc gardées 30 jours, d'une
+  session à l'autre (case à décocher dans la section *MeshCore*, ce qui efface aussi ce qui était enregistré).
+  Les appareils portés par quelqu'un restent en mémoire 24 h et ne sont jamais enregistrés ; un nœud qui retire
+  sa position quitte la carte à son annonce suivante.
 - **Nœuds entendus** (onglet) : ceux qui s'annoncent et les relais qui répètent les paquets, avec leur niveau
   quand on les entend directement. Un relais n'a de nom qu'après son annonce. Les auteurs des messages n'y
-  figurent pas, et la liste n'est pas enregistrée. Un clic sur un titre de colonne trie, un clic sur un nœud
-  centre la carte sur lui ; « Dernière fois » s'écrit « il y a 5 min ».
+  figurent pas, et la liste elle-même n'est pas enregistrée. Un clic sur un titre de colonne trie, un clic sur un nœud
+  ouvre la carte centrée sur lui ; « Dernière fois » s'écrit « il y a 5 min ».
 - **Région** : un paquet ne porte qu'un code calculé à partir du nom de la région ; RadioLab le compare aux noms
   qu'il connaît (guide Var / Toulon, régions françaises, et ceux ajoutés dans les réglages).
 - **Affiché** : type de paquet, route, chemin (relais traversés), niveau, nombre de réceptions du même
   paquet (chaque relais le répète). Les **annonces** des nœuds, émises en clair, donnent leur nom, leur
-  type et leur position éventuelle, placée sur la carte pendant 24 h.
+  type et leur position éventuelle, placée sur la carte (voir plus haut).
 - **Messages de groupe** (section *MeshCore (mes canaux)*) : lus en clair pour les canaux dont on possède la
   clé. Le canal **Public** l'est d'office : sa clé est publiée par MeshCore et présente dans tous les
   appareils. On peut ajouter des canaux `#nom` (la clé vient du nom ; un bouton ajoute ceux du guide Var /
