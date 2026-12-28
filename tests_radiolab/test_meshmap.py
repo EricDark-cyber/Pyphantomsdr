@@ -133,3 +133,85 @@ def test_directory_and_given_names():
     assert meshmap.MeshPlaces(None, None, dict(places.names)).label("5066") == "Mon relais"
     places.rename("5066", ""); assert places.label("5066") == "Annoncé"
     assert meshmap.MeshPlaces(None, "abîmé", ["abîmé"]).directory == {}
+
+
+KEY = "5066abcd" + "01" * 28
+CARD = {"id": KEY, "name": "Annuaire", "type": "répéteur", "lat": 43.2, "lon": 6.0}
+
+
+def test_a_relay_named_by_hand_is_still_placed():
+    """Le nom donné à la main change le nom, pas la position ni le suivi des passages."""
+    places = meshmap.MeshPlaces(None, [CARD])
+    places.rename("5066", "Mon relais")
+    assert places.update({}, NOW, codes={"5066": NOW})
+    assert [(p["name"], p["lat"], p["origin"]) for p in places.points()] == [("Mon relais", 43.2, "carte")]
+    assert places.relay("5066")["origin"] == "main" and places.relay("5066")["listed"] == KEY
+
+
+def test_a_relay_announced_without_position_is_placed_by_the_directory():
+    places = meshmap.MeshPlaces(None, [CARD])
+    silent = {KEY: node(KEY, name="Annoncé", lat=None, lon=None)}
+    places.update(silent, NOW)
+    assert places.points() == []                                                   # rien n'est encore passé par lui
+    assert places.update(silent, NOW, codes={"5066": NOW}) and not places.update(silent, NOW, codes={"5066": NOW})
+    assert [(p["name"], p["lat"], p["origin"]) for p in places.points()] == [("Annoncé", 43.2, "carte")]
+    assert [p["lat"] for p in places.saved()] == [None]                            # ce n'est pas lui qui l'a dit : pas enregistré comme tel
+    places.update({KEY: node(KEY, name="Annoncé", lat=43.3)}, NOW)                 # il donne sa position : une seule marque, la sienne
+    assert [(p["lat"], p["origin"]) for p in places.points()] == [(43.3, "annonce")]
+
+
+def test_two_keys_with_the_same_start_stay_apart():
+    twin = dict(CARD, id="5066abcd" + "02" * 28, name="Jumeau")
+    places = meshmap.MeshPlaces(None, [CARD, twin])
+    assert set(places.directory) == {KEY, twin["id"]} and places.relay("5066") is None and places.label("5066") == "5066"
+    assert not places.update({}, NOW, codes={"5066": NOW}) and places.points() == []      # ambigu : pas placé au hasard
+    assert places.label(KEY) == "Annuaire" and places.label(twin["id"]) == "Jumeau"
+
+
+def test_the_last_given_name_wins():
+    places = meshmap.MeshPlaces()
+    places.rename("5066", "Premier")                                               # avant de connaître sa clé
+    places.set_directory([CARD])
+    assert places.label("5066") == "Premier"
+    places.rename(KEY, "Second")
+    assert places.label("5066") == places.label(KEY) == "Second" and places.names == {KEY: "Second"}
+    places.rename(KEY, "")
+    assert places.label("5066") == "Annuaire" and places.names == {}               # l'ancien nom ne revient pas
+    places.rename(KEY, "Par sa clé"); places.rename("5066", "Par son code")
+    assert places.names == {"5066": "Par son code"}
+    # deux relais du même code, nommés chacun par sa clé : le code ne choisit pas, et ne les efface pas
+    other = "5066ffff" + "03" * 28
+    places = meshmap.MeshPlaces(None, None, {KEY: "Un", other: "Deux"})
+    assert places.given_name("5066") is None
+    places.rename("5066", "Code"); assert [places.given_name(i) for i in (KEY, other, "5066")] == ["Un", "Deux", "Code"]
+    # un seul octet désignerait des dizaines de relais
+    places.rename("50", "Tous"); assert "50" not in places.names
+    assert meshmap.MeshPlaces(None, None, {"50": "Tous"}).given_name("5066") is None
+
+
+def test_relays_seen_passing_expire_and_are_limited():
+    limit = meshmap.MeshPlaces.LIMIT
+    cards = [dict(CARD, id="%08x" % (i * 65537) + "00" * 28) for i in range(limit + 40)]
+    places = meshmap.MeshPlaces(None, cards)
+    codes = {c["id"][:8]: NOW + i for i, c in enumerate(cards)}
+    places.update({}, NOW + limit, codes=codes)
+    assert len(places.points()) == limit and cards[0]["id"] not in places.passed and cards[-1]["id"] in places.passed
+    places.prune(NOW + 31 * meshmap.DAY)
+    assert places.points() == []
+    assert not places.update({}, NOW + 32 * meshmap.DAY, codes=codes) and places.points() == []      # trop vieux pour revenir
+    # deux codes du même relais (2 et 3 octets) : la carte n'est pas redessinée à chaque paquet
+    places = meshmap.MeshPlaces(None, [CARD])
+    both = {"5066": NOW - 9, "5066ab": NOW - 1}
+    assert places.update({}, NOW, codes=both) and not places.update({}, NOW, codes=both) and places.points()[0]["last"] == NOW - 1
+
+
+def test_settings_saved_with_short_identifiers_still_work():
+    """Avant, quatre octets de la clé étaient gardés : un annuaire, un relais et un nom enregistrés ainsi restent valables."""
+    old = "5066abcd"
+    places = meshmap.MeshPlaces(None, [dict(CARD, id=old)], {old: "Mon relais"})
+    places.update({KEY: node(KEY, name="Annoncé", lat=None, lon=None)}, NOW, codes={"5066": NOW})
+    assert places.label("5066") == places.label(KEY) == "Mon relais" and [(p["id"], p["lat"]) for p in places.points()] == [(old, 43.2)]
+    places = meshmap.MeshPlaces()
+    places.update({old: node(old, name="Avant", lat=43.1)}, NOW)
+    places.update({KEY: node(KEY, name="Maintenant", lat=43.3)}, NOW)
+    assert [(p["id"], p["name"]) for p in places.points()] == [(KEY, "Maintenant")] and places.label("5066") == "Maintenant"

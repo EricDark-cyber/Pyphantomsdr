@@ -192,6 +192,12 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   ancien exe, retirez `C:\Program Files\PothosSDR\bin` du PATH syst\u00e8me du PC cible et
   recopiez tout le dossier `dist\PyPhantom\` (l'exe + `_internal` + les DLL Airspy).
 
+## Ma position
+
+Section *Ma position* du panneau de gauche : coordonnées (`43.12, 5.93`) ou locator (`JN33ad`). Elle sert aux distances
+FT8 / FT4 et, pour MeshCore, aux distances, à la fin des trajets et au choix des relais proches. Un changement vaut dès le
+message suivant. Vide ou mal écrite, aucune distance n'est affichée. Elle reste sur l'ordinateur.
+
 ## Décodage FT8 / FT4 (intégré)
 
 Le panneau **« FT8 / FT4 (décodeur intégré) »** (à droite) décode les messages FT8/FT4
@@ -423,12 +429,16 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
   octet (confusion possible). L'onglet *Paquets* et le journal gardent les codes.
 - **Chercher les noms** (onglet *Nœuds*) : lit une fois, à la demande, la liste publique de la carte officielle
   [map.meshcore.io](https://map.meshcore.io) et garde les répéteurs, salons et capteurs à moins de 200 km de *Ma
-  position* (`radiolab/meshdirectory.py`). Leurs noms remplacent les codes ; ceux par lesquels un paquet est passé sont
-  placés sur la carte. Un relais que personne n'y a inscrit garde son code. **Nommer le relais…** donne un nom à la main
+  position* (`radiolab/meshdirectory.py`). Leurs noms remplacent les codes ; ceux par lesquels un paquet est passé depuis
+  moins de 30 jours sont placés sur la carte, avec la mention « carte publique », y compris ceux qui s'annoncent sans
+  donner leur position. Un relais que personne n'y a inscrit garde son code. **Nommer le relais…** donne un nom à la main
   au relais cliqué, ou d'après un lien `meshcore://contact/…` (QR code de l'application). La colonne *Signature* dit d'où
   vient le nom ; une annonce reçue l'emporte sur l'annuaire, et un nom donné à la main sur tout.
+- **Annonces falsifiées** : une annonce mal signée est écartée en entier, chemin compris, et comptée dans la ligne d'état du décodeur.
+  Un nœud est reconnu à sa clé publique entière, pas à ses premiers octets. En revanche MeshCore ne signe pas le chemin
+  des paquets : un émetteur malveillant peut toujours y inscrire un relais qui n'a rien relayé.
 - **Trajet d'un message** : double-clic sur un message (ou clic, carte ouverte). La carte trace chaque réception, de
-  relais en relais jusqu'à *Ma position* (réglage *MeshCore* : coordonnées ou locator ; elle reste sur l'ordinateur).
+  relais en relais jusqu'à *Ma position*.
   Un pointillé passe par-dessus un relais dont la position est inconnue. L'émetteur n'est pas placé : le message ne
   dit pas où il est.
 - **Niveaux** (onglet) : niveau de chaque relais entendu directement, sur 24 h. *Poser un repère* au moment de changer

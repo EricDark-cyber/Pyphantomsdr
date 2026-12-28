@@ -19,9 +19,12 @@ def test_only_near_fixed_installations_are_kept():
              card("dd", "Nul", lat=0, lon=0), card("ee", "Faux", lat=95), card("ff", "Sans position", lat=None), {"n": "incomplet"}, "texte", None,
              dict(card("zz"), public_key="pas une clé"), card("11", "Nom\x07 sur\n deux  lignes")]
     got = {n["id"]: n for n in md.parse(json.dumps(nodes), HERE)}
-    assert set(got) == {"50660000", "bb000000", "11000000"}
-    assert got["50660000"] == {"id": "50660000", "name": "Faron", "type": "répéteur", "lat": 43.15, "lon": 5.94} and got["bb000000"]["type"] == "serveur de salon"
-    assert got["11000000"]["name"] == "Nom sur deux lignes"
+    full = lambda start: (start + "0" * 64)[:64]                 # la clé entière : quatre octets peuvent être les mêmes
+    assert set(got) == {full("5066"), full("bb"), full("11")}
+    assert got[full("5066")] == {"id": full("5066"), "name": "Faron", "type": "répéteur", "lat": 43.15, "lon": 5.94} and got[full("bb")]["type"] == "serveur de salon"
+    assert got[full("11")]["name"] == "Nom sur deux lignes"
+    twins = [card("50660000" + "11" * 28, "Un"), card("50660000" + "22" * 28, "Deux")]
+    assert {n["name"] for n in md.parse(json.dumps(twins), HERE)} == {"Un", "Deux"}
     # autres écritures de la même liste : clés courtes, liste rangée dans un objet
     short = {"nodes": [{"pk": "5066" + "0" * 60, "t": 2, "n": "Court", "lat": 43.1, "lon": 6.0}]}
     assert md.parse(json.dumps(short), HERE)[0]["name"] == "Court"
@@ -47,7 +50,7 @@ def test_download_identifies_itself_and_tries_the_second_address():
         return answer(gzip.compress(body), "gzip")
     assert [n["name"] for n in md.download(HERE, opener=opener)] == ["Faron"]
     assert [u for u, _ in seen] == list(md.URLS) and all("PyPhantomSDR" in ua and "Mozilla" not in ua for _, ua in seen)
-    assert md.download(HERE, opener=lambda r, timeout: answer(body))[0]["id"] == "50660000"
+    assert md.download(HERE, opener=lambda r, timeout: answer(body))[0]["id"] == "5066" + "0" * 60
     with pytest.raises(OSError):
         md.download(HERE, opener=lambda r, timeout: (_ for _ in ()).throw(OSError("coupé")))
     with pytest.raises(ValueError):
@@ -56,8 +59,9 @@ def test_download_identifies_itself_and_tries_the_second_address():
 
 def test_contact_link_or_plain_name():
     key = "5066" + "ab" * 30
-    assert md.read_contact("meshcore://contact/add?name=Relais+du+Faron&public_key=%s&type=2" % key) == {"id": "5066abab", "name": "Relais du Faron", "type": "répéteur"}
+    assert md.read_contact("meshcore://contact/add?name=Relais+du+Faron&public_key=%s&type=2" % key) == {"id": key, "name": "Relais du Faron", "type": "répéteur"}
     assert md.read_contact("  Relais  à moi ") == {"name": "Relais à moi"} and md.read_contact("") == {"name": ""}
-    for bad in ("meshcore://contact/add?name=x&public_key=1234", "meshcore://channel/add?name=x&secret=00", "meshcore://contact/add?public_key=" + key):
+    for bad in ("meshcore://contact/add?name=x&public_key=1234", "meshcore://channel/add?name=x&secret=00", "meshcore://contact/add?public_key=" + key,
+                "meshcore://channel/add?name=x&public_key=" + key, "meshcore://contact/remove?name=x&public_key=" + key, "meshcore://?name=x&public_key=" + key):
         with pytest.raises(ValueError):
             md.read_contact(bad)

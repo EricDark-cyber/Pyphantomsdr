@@ -862,6 +862,13 @@ def test_ft8_display_in_gui(window):
     assert win.ft8_list.count() == 1
     assert "CQ F1ABC JN18" in win.digi_out.text_
     assert not r.rx.digi_text
+    # la distance part de « Ma position », et suit son changement dès le message suivant
+    shown = lambda: win.ft8_list.item(win.ft8_list.count() - 1).text()
+    for place, expected in (("JN33ad", "[JN18 640 km]"), ("48.5, 3.0", "[JN18 0 km]"), ("", "")):
+        win.my_place.setText(place); win.on_my_place()
+        r.rx.digi_text.append("CQ F1ABC JN18  +12dB\n")
+        win.update_info()
+        assert shown().endswith(expected or "+12dB"), shown()
 
 
 def test_js8_mode_info_in_gui(window):
@@ -1704,8 +1711,9 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
     r.rx.set_mode("LORA_MESH")
     beeps = []
     monkeypatch.setattr(gui.QtWidgets, "QApplication", type("App", (), {"beep": staticmethod(lambda *a: beeps.append(1))}), raising=False)
-    win.mesh_hashtags.setText("#test"); win.mesh_words.setText("Eric"); win.mesh_here.setText("43.15, 6.04"); win.on_mesh_channels()
-    assert win.cfg["mesh_words"] == "Eric" and win._mesh_here["lat"] == 43.15
+    win.mesh_hashtags.setText("#test"); win.mesh_words.setText("Eric"); win.on_mesh_channels()
+    win.my_place.setText("43.15, 6.04"); win.on_my_place()
+    assert win.cfg["mesh_words"] == "Eric" and win._my_place["lat"] == 43.15 and win.cfg["mesh_here"] == "43.15, 6.04"
     win.update_info()
     d = r.rx.digi
 
@@ -1786,5 +1794,21 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
     win.on_mesh_message_click(0); assert win.mesh_map.sent[-1][1]["title"].startswith("#test, FR83-Eric-T-Deck") and len(win.mesh_map.sent) == 4
     win.on_mesh_message_click(9); assert len(win.mesh_map.sent) == 4
     win.on_mesh_node_click(0); assert win.mesh_map.sent[-1] == ("focusOn", "50661122")
-    win.mesh_here.setText("nulle part"); win.on_mesh_channels()
-    assert win._mesh_here is None and "Ma position" in win.mesh_info.text_ and win.mesh_map.sent[-1] == ("setHere", None)
+    win.my_place.setText("nulle part"); win.on_my_place()
+    assert win._my_place is None and "Non comprise" in win.my_place_info.text_ and win.mesh_map.sent[-1] == ("setHere", None)
+    win._mesh_job = None; win.on_mesh_lookup(); assert win._mesh_job is None and "Ma position" in win._note[0]
+    # un relais connu par un seul octet ne peut pas être nommé
+    win._mesh_nodes = [{"id": "50", "type": "relais"}]; win._mesh_selected = "50"
+    win.on_mesh_rename(); assert "un seul octet" in win._note[0] and win.mesh_places.names == {}
+
+
+def test_one_position_for_ft8_and_meshcore(window):
+    """« Ma position » change les distances FT8 / FT4 sans relancer ; vide ou incomprise : aucune distance, plutôt qu'une fausse."""
+    win = window
+    line = "CQ F1ABC JN18  -05dB  1000Hz"
+    where = lambda text: (win.my_place.setText(text), win.on_my_place(), gui.locator_distance(gui.find_locator(line), win._my_place))[-1]
+    assert where("JN33ad") == "  [JN18 640 km]" and "JN33ad" in win.my_place_info.text_
+    assert where("48.5, 3.0") == "  [JN18 0 km]" and win.cfg["mesh_here"] == "48.5, 3.0" and win._my_place["lat"] == 48.5
+    assert where("") == "" and "Aucune" in win.my_place_info.text_
+    assert where("chez moi") == "" and "Non comprise" in win.my_place_info.text_
+    assert gui.locator_distance(None, {"lat": 43.1, "lon": 6.0}) == ""
