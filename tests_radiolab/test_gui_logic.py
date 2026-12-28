@@ -1595,14 +1595,24 @@ def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypat
     win.on_mesh_sort(2); assert win._mesh_sort == (2, False) and [n["id"] for n in win._mesh_nodes] == ["5066", "00010203"]
     opened = []
     monkeypatch.setattr(gui.QtGui, "QDesktopServices", type("Services", (), {"openUrl": staticmethod(opened.append)}), raising=False)
-    win.adsb_map = None                                          # poste sans carte intégrée : la position s'ouvre dans le navigateur
-    win.on_mesh_node_click(1); assert "Position de Relais" in win._note[0] and len(opened) == 1
+    assert win.mesh_map_button.text_ == "Carte (1)" and win.mesh_map is None      # la fenêtre n'est créée qu'à l'ouverture
+    win.on_mesh_node_click(1)                                    # poste sans Qt WebEngine : la position s'ouvre dans le navigateur
+    assert "Position de Relais" in win._note[0] and len(opened) == 1 and win.mesh_map.view is None
     scripts = []
-    win.adsb_map = fakeqt.Any()
-    win.adsb_map.page = lambda: type("Page", (), {"runJavaScript": staticmethod(scripts.append)})
+    win.mesh_map.view = fakeqt.Any()
+    win.mesh_map.view.page = lambda: type("Page", (), {"runJavaScript": staticmethod(scripts.append)})
     win.on_mesh_node_click(1)
-    assert "Carte centrée sur Relais" in win._note[0] and scripts[-1] == "focusOn(43.120000, 5.930000);" and len(opened) == 1
-    assert "meshcore:00010203" in win._map_points
+    assert scripts == [] and len(opened) == 1                    # la page n'est pas encore chargée : rien n'est perdu
+    win.mesh_map.on_loaded(True)
+    assert scripts[0].startswith("setNodes([") and '"Relais"' in scripts[0] and "5066" not in scripts[0]
+    assert scripts[1:] == ['focusOn("00010203");']
+    win.update_info(); assert len(scripts) == 2                  # rien de neuf : rien n'est renvoyé
+    d.book.entries["00010203"]["lat"] = 43.13; d.book.changes += 1
+    win.update_info(); assert len(scripts) == 3 and "43.13" in scripts[2]
+    assert win.cfg["mesh_keep"] is True
+    assert [p["id"] for p in win.mesh_places.saved()] == ["00010203"]
+    win.cfg["mesh_places"] = win.mesh_places.saved()
+    win.mesh_keep.setChecked(False); assert win.cfg["mesh_keep"] is False and win.cfg["mesh_places"] == []
     win.on_mesh_node_click(0); assert win._note[0] == "5066 n'a pas annoncé de position"
     win.on_mesh_node_click(7)                                    # ligne qui n'existe plus : sans effet
     # réseau : un autre réglage radio

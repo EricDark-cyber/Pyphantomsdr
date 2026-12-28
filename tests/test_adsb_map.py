@@ -41,7 +41,10 @@ def test_gui_runjavascript_calls_are_guarded():
     assert "runJavaScript" in gui
     # chaque appel runJavaScript est protege par un test sur self.adsb_map
     assert gui.count("self.adsb_map and") >= 1 or "if self.adsb_map" in gui
-    assert "from PySide6.QtWebEngineWidgets import QWebEngineView" in gui  # carte optionnelle
+    assert 'web_view("adsb_map.html"' in gui
+    with open(os.path.join(REPO, "radiolab", "meshmap.py"), encoding="utf-8") as f:
+        meshmap = f.read()
+    assert "from PySide6.QtWebEngineWidgets import QWebEngineView" in meshmap and "except ImportError" in meshmap  # carte optionnelle
 
 
 def test_adsb_map_shows_radio_text_as_text():

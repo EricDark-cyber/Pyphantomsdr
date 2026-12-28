@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>Carte MeshCore</title>
+<link rel="stylesheet" href="leaflet.css" />
+<script src="leaflet.js"></script>
+<style>
+  html, body, #map { height: 100%; margin: 0; background: #d5dade; }
+  body, .leaflet-container { font: 13px "Segoe UI", system-ui, sans-serif; }
+  .node { width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.55);
+          box-sizing: border-box; color: #fff; font-weight: 700; font-size: 11px; line-height: 18px; text-align: center; }
+  .repeteur { background: #c2410c; } .appareil { background: #1d5fbf; } .salon { background: #6d3fc0; }
+  .capteur { background: #22753a; } .autre { background: #4b5563; }
+  .leaflet-tooltip.name { background: rgba(255,255,255,.92); border: 0; color: #1a202c; font-weight: 600; font-size: 12px;
+          padding: 1px 6px; border-radius: 3px; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+  .leaflet-tooltip.name::before { display: none; }
+  .crowded .leaflet-tooltip.name { display: none; }
+  .card b { display: block; font-size: 14px; margin-bottom: 4px; overflow-wrap: anywhere; }
+  .card table { border-collapse: collapse; } .card td { padding: 1px 8px 1px 0; vertical-align: top; }
+  .card td:first-child { color: #5b6573; }
+  .panel { background: rgba(255,255,255,.94); color: #1a202c; border-radius: 5px; padding: 8px 10px; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
+  .panel .row { display: flex; align-items: center; gap: 7px; margin: 2px 0; }
+  .panel .node { width: 18px; height: 18px; line-height: 14px; font-size: 10px; box-shadow: none; flex: none; }
+  .panel button { margin-top: 6px; width: 100%; font: inherit; padding: 3px 8px; cursor: pointer; border: 1px solid #a8b0ba;
+          border-radius: 4px; background: #fff; color: #1a202c; }
+  .panel button:hover { background: #eef2f6; }
+  .notice { position: absolute; left: 50%; transform: translateX(-50%); z-index: 1000; max-width: 440px; box-sizing: border-box;
+          background: rgba(26,32,44,.93); color: #f3f5f8; padding: 10px 14px; border-radius: 6px; line-height: 1.4; display: none; pointer-events: none; }
+  #empty { top: 40%; text-align: center; } #offline { bottom: 34px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="empty" class="notice">Aucune position reçue pour l'instant.<br>Un nœud apparaît ici dès que son annonce est reçue avec sa position.
+Un relais lointain ne s'annonce qu'environ tous les deux jours (réglage d'usine).</div>
+<div id="offline" class="notice">Fond de carte indisponible (pas de connexion Internet ?). Les positions des nœuds restent justes.</div>
+<script>
+// Les noms viennent de la radio : n'importe qui peut emettre n'importe quel texte.  Ils ne passent que par
+// textContent, jamais par du HTML.
+var KINDS = { 'répéteur': ['repeteur', 'R', 'Répéteurs'], 'appareil': ['appareil', 'A', 'Appareils'],
+              'serveur de salon': ['salon', 'S', 'Serveurs de salon'], 'capteur': ['capteur', 'C', 'Capteurs'] };
+var OTHER = ['autre', '?', 'Autres'];
+function kind(type) { return Object.prototype.hasOwnProperty.call(KINDS, type) ? KINDS[type] : OTHER; }
+
+var nodes = {}, markers = {}, moved = false;           // moved : l'utilisateur a pris la main sur la vue
+var map = L.map('map', { zoomControl: true }).setView([46.6, 2.4], 6);
+map.attributionControl.setPrefix(false);
+var tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">les contributeurs d’OpenStreetMap</a>'
+}).addTo(map);
+var offline = document.getElementById('offline');
+tiles.on('tileerror', function() { offline.style.display = 'block'; });
+tiles.on('tileload', function() { offline.style.display = 'none'; });
+L.control.scale({ imperial: false }).addTo(map);
+
+map.on('dragstart', function() { moved = true; });
+map.getContainer().addEventListener('wheel', function() { moved = true; }, { passive: true });
+map.getContainer().addEventListener('dblclick', function() { moved = true; });
+document.querySelector('.leaflet-control-zoom').addEventListener('click', function() { moved = true; });
+
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function ago(s) {
+  if (s < 60) return 'à l’instant';
+  if (s < 5400) return 'il y a ' + Math.round(s / 60) + ' min';
+  if (s < 129600) return 'il y a ' + Math.round(s / 3600) + ' h';
+  return 'il y a ' + Math.round(s / 86400) + ' j';
+}
+function card(n) {
+  var box = el('div', 'card'), table = el('table');
+  box.appendChild(el('b', '', n.name));
+  function row(k, v) { var r = el('tr'); r.appendChild(el('td', '', k)); r.appendChild(el('td', '', v)); table.appendChild(r); }
+  row('Type', n.type);
+  row('Entendu', ago(Date.now() / 1000 - n.last));
+  if (n.hops === null) row('Réception', 'lors d’une session précédente');
+  else row('Réception', n.hops === 0 ? 'en direct' : 'à travers ' + n.hops + ' relais');
+  if (n.hops === 0 && n.snr !== null) row('Niveau', (n.snr > 0 ? '+' : '') + Math.round(n.snr) + ' dB');
+  row('Position', n.lat.toFixed(5) + ', ' + n.lon.toFixed(5));
+  row('Identifiant', n.id);
+  box.appendChild(table);
+  return box;
+}
+
+var legend = L.control({ position: 'topright' });
+legend.onAdd = function() { this.box = el('div', 'panel'); L.DomEvent.disableClickPropagation(this.box); return this.box; };
+legend.addTo(map);
+function drawLegend() {
+  var counts = {}, box = legend.box, total = 0;
+  Object.keys(nodes).forEach(function(id) { var k = kind(nodes[id].type)[0]; counts[k] = (counts[k] || 0) + 1; total++; });
+  box.textContent = '';
+  box.style.display = total ? '' : 'none';
+  Object.keys(KINDS).map(function(t) { return KINDS[t]; }).concat([OTHER]).forEach(function(k) {
+    if (!counts[k[0]]) return;
+    var row = el('div', 'row');
+    row.appendChild(el('span', 'node ' + k[0], k[1]));
+    row.appendChild(el('span', '', k[2] + ' : ' + counts[k[0]]));
+    box.appendChild(row);
+  });
+  var all = el('button', '', 'Tout voir');
+  all.onclick = function() { moved = false; fit(); };
+  box.appendChild(all);
+}
+function fit() {
+  var at = Object.keys(nodes).map(function(id) { return [nodes[id].lat, nodes[id].lon]; });
+  if (at.length) map.fitBounds(at, { maxZoom: 13, paddingTopLeft: [50, 40], paddingBottomRight: [170, 40], animate: false });
+}
+function crowd() {                                     // beaucoup de noeuds vus de loin : les noms se chevaucheraient
+  var many = Object.keys(nodes).length > 25 && map.getZoom() < 11;
+  map.getContainer().classList.toggle('crowded', many);
+}
+map.on('zoomend', crowd);
+
+function setNodes(list) {
+  var seen = {}, added = false;
+  list.forEach(function(n) {
+    if (typeof n.lat !== 'number' || typeof n.lon !== 'number') return;
+    seen[n.id] = true;
+    var old = nodes[n.id], k = kind(n.type);
+    nodes[n.id] = n;
+    if (old && (old.type !== n.type || old.name !== n.name)) { map.removeLayer(markers[n.id]); delete markers[n.id]; }
+    if (markers[n.id]) {
+      markers[n.id].setLatLng([n.lat, n.lon]);
+      if (markers[n.id].isPopupOpen()) markers[n.id].setPopupContent(card(n));
+      if (old.lat !== n.lat || old.lon !== n.lon) added = true;
+      return;
+    }
+    added = true;
+    var id = n.id;
+    markers[id] = L.marker([n.lat, n.lon], { icon: L.divIcon({ className: 'node ' + k[0], html: k[1], iconSize: [22, 22] }), title: '' })
+      .bindTooltip(el('span', '', n.name), { permanent: true, direction: 'right', offset: [10, 0], className: 'name' })
+      .bindPopup(function() { return card(nodes[id]); }, { maxWidth: 320 })
+      .addTo(map);
+  });
+  Object.keys(nodes).forEach(function(id) {
+    if (!seen[id]) { map.removeLayer(markers[id]); delete markers[id]; delete nodes[id]; }
+  });
+  document.getElementById('empty').style.display = Object.keys(nodes).length ? 'none' : 'block';
+  drawLegend();
+  if (added && !moved) fit();
+  crowd();
+}
+function focusOn(id) {
+  if (!markers[id]) return;
+  moved = true;
+  map.setView(markers[id].getLatLng(), Math.max(map.getZoom(), 13), { animate: false });
+  markers[id].openPopup();
+}
+setInterval(function() {                               // « il y a 5 min » reste vrai dans l'etiquette ouverte
+  Object.keys(markers).forEach(function(id) { if (markers[id].isPopupOpen()) markers[id].setPopupContent(card(nodes[id])); });
+}, 30000);
+drawLegend();
+</script>
+</body>
+</html>

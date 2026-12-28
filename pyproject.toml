@@ -25,5 +25,8 @@ pyphantom = "pyphantom.__main__:main"
 [tool.setuptools.packages.find]
 include = ["pyphantom*", "radiolab*"]
 
+[tool.setuptools.package-data]
+radiolab = ["assets/*", "assets/images/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests", "tests_radiolab"]
