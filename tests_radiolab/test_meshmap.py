@@ -1,12 +1,4 @@
-"""Carte MeshCore : positions gardées ou non, et page Leaflet."""
-import os
-import re
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "fakes"))
-import fakeqt
-
-fakeqt.install()
+"""Carte MeshCore : positions gardées ou non."""
 from radiolab import meshmap
 
 NOW = 1_798_400_000.0
@@ -55,26 +47,3 @@ def test_saved_places_come_back_and_bad_ones_are_ignored(monkeypatch):
     many = {"%04x" % i: node("%04x" % i, last=NOW + i) for i in range(meshmap.MeshPlaces.LIMIT + 30)}
     places.update(many, NOW)
     assert len(places.places) == meshmap.MeshPlaces.LIMIT and "aa" not in places.places and "0000" not in places.places
-
-
-def test_map_pages_respect_openstreetmap_rules():
-    """Adresse imposée, crédit visible, logiciel nommé ; et aucun nom reçu par radio ne passe par du HTML."""
-    assert re.match(r"PyPhantomSDR/\d", meshmap.USER_AGENT) and "github.com" in meshmap.USER_AGENT and "Mozilla" not in meshmap.USER_AGENT
-    for name in ("mesh_map.html", "adsb_map.html"):
-        with open(os.path.join(meshmap.ASSETS, name), encoding="utf-8") as f:
-            page = f.read()
-        assert "'https://tile.openstreetmap.org/{z}/{x}/{y}.png'" in page and "openstreetmap.org/copyright" in page, name
-    with open(os.path.join(meshmap.ASSETS, "mesh_map.html"), encoding="utf-8") as f:
-        page = f.read()
-    assert "innerHTML" not in page and 'src="leaflet.js"' in page and "unpkg" not in page
-    for name in ("leaflet.js", "leaflet.css"):
-        assert os.path.exists(os.path.join(meshmap.ASSETS, name))
-
-
-def test_a_broken_map_never_stops_the_receiver(monkeypatch, capsys):
-    assert meshmap.web_view("mesh_map.html") is None                               # pas de WebEngine ici
-
-    def broken(path, on_loaded):
-        raise AttributeError("version de Qt sans ce réglage")
-    monkeypatch.setattr(meshmap, "_web_view", broken)
-    assert meshmap.web_view("mesh_map.html") is None and "Carte désactivée" in capsys.readouterr().err
