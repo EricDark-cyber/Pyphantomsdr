@@ -6,9 +6,16 @@ VÉRIFIER, avec la clé publique contenue dans l'annonce elle-même.  Aucune cl�
 Arithmétique : la courbe −x² + y² = 1 + d·x²·y² sur les entiers modulo p = 2²⁵⁵ − 19, points en coordonnées
 étendues (X, Y, Z, T) avec x = X/Z, y = Y/Z, x·y = T/Z.  Une vérification demande deux multiplications d'un
 point par un nombre de 253 bits : quelques millisecondes, faites une seule fois par annonce.
+
+Plus strict que la RFC, exprès.  La courbe a 8 × ORDER points ; toute vraie clé est dans le sous-groupe d'ordre ORDER.
+Huit points n'y sont pas ou n'ont pas de clé secrète (ordre 1, 2, 4, 8) : l'un d'eux donné comme clé publique fait
+passer des signatures fabriquées sans rien connaître.  Les bibliothèques courantes les acceptent ; ici une clé hors du
+sous-groupe est refusée, ce qu'aucun vrai nœud ne peut remarquer.  Les deux équations admises par la RFC, avec ou
+sans le facteur 8, donnent alors la même réponse : on garde la seconde, celle du firmware MeshCore.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 
 P = 2 ** 255 - 19
@@ -70,14 +77,27 @@ def _bytes(point):
 BASE = _point((4 * pow(5, P - 2, P) % P).to_bytes(32, "little"))
 
 
+@functools.lru_cache(maxsize=512)
+def _public(data):
+    """Le point d'une clé publique, ou None si elle est mal écrite ou hors du sous-groupe d'ordre premier.  Ce contrôle
+    coûte une troisième multiplication : le résultat est gardé, les mêmes nœuds s'annoncent sans cesse."""
+    point = _point(data)
+    if point is None or _same(point, ZERO) or not _same(_mul(ORDER, point), ZERO):
+        return None
+    return point
+
+
 def verify(public_key, message, signature):
     """Vrai si `signature` (64 octets) est celle de `message` par la clé publique donnée (32 octets)."""
     public_key, message, signature = bytes(public_key), bytes(message), bytes(signature)
     if len(public_key) != 32 or len(signature) != 64:
         return False
-    key, r = _point(public_key), _point(signature[:32])
     s = int.from_bytes(signature[32:], "little")
-    if key is None or r is None or s >= ORDER:
+    if s >= ORDER:
+        return False
+    key, r = _public(public_key), _point(signature[:32])
+    if key is None or r is None or _same(r, ZERO):
         return False
     h = int.from_bytes(hashlib.sha512(signature[:32] + public_key + message).digest(), "little") % ORDER
+    # La clé et BASE étant dans le sous-groupe, un R qui n'y serait pas ne peut pas satisfaire l'égalité.
     return _same(_mul(s, BASE), _add(r, _mul(h, key)))

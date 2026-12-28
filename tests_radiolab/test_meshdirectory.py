@@ -65,3 +65,11 @@ def test_contact_link_or_plain_name():
                 "meshcore://channel/add?name=x&public_key=" + key, "meshcore://contact/remove?name=x&public_key=" + key, "meshcore://?name=x&public_key=" + key):
         with pytest.raises(ValueError):
             md.read_contact(bad)
+
+
+def test_distance_since_the_list_was_read():
+    toulon, paris = {"lat": 43.146, "lon": 6.042}, {"lat": 48.85, "lon": 2.35}
+    assert md.moved_km(toulon, toulon) == 0 and md.moved_km(toulon, {"lat": 43.12, "lon": 5.93, "note": ""}) < 10 < md.MOVED_KM < md.moved_km(toulon, paris)
+    for unknown in (None, {}, {"lat": "x", "lon": 1}, {"lat": 43.0}):                  # inconnu : pas une raison de l'écarter
+        assert md.moved_km(unknown, paris) == 0
+    assert md.moved_km(toulon, None) == 0

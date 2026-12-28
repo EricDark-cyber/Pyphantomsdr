@@ -230,26 +230,89 @@ def test_reset_tetra_preserves_voice_and_manual_timeslot():
     rx.tetra_voice_pipeline.close()
 
 
-def test_audio_gaps_are_counted_only_when_sound_stops():
-    """Un mode sans son (LoRa, VDL2...) ne fournit rien à la carte son : ce silence n'est pas un « trou audio »."""
+def _card():
+    """La sortie audio sans carte son : la file, le compteur, et un appel de 480 échantillons comme en fait la carte."""
     from radiolab.audio import AudioOutput
     import collections, threading
-    out = AudioOutput.__new__(AudioOutput)                     # sans carte son : seuls la file et le compteur sont essayés
+    out = AudioOutput.__new__(AudioOutput)
     out.rate, out.max_samples, out.queue, out.count, out.lock, out.underruns, out.playing = 48000, 28800, collections.deque(), 0, threading.Lock(), 0, False
     buffer = np.zeros((480, 2), dtype=np.float32)
-    for _ in range(50):                                        # rien à jouer depuis le début : pas un défaut
-        out._callback(buffer, 480, None, None)
+
+    def play(times=1):
+        for _ in range(times):
+            buffer[:] = 9.0                                    # un appel doit tout écrire, son ou silence
+            out._callback(buffer, 480, None, None)
+        return buffer
+    return out, play
+
+
+def _sound(n):
+    return np.full(n, 0.5, dtype=np.float32)
+
+
+def _silence(n):
+    return np.zeros(n, dtype=np.float32)
+
+
+def test_audio_gap_when_sound_stops():
+    out, play = _card()
+    assert not play(50).any() and out.underruns == 0           # rien à jouer depuis le début : pas un défaut
+    out.write(_sound(1000))
+    assert (play(2) == 0.5).all() and out.underruns == 0
+    last = play()                                              # il restait 40 échantillons : le son s'interrompt, un trou
+    assert out.underruns == 1 and last[39, 1] == 0.5 and last[40, 0] == 0.0
+    play(50)
+    assert out.underruns == 1                                  # le silence qui suit n'en ajoute pas
+    out.write(_sound(100)); play()
+    assert out.underruns == 2 and out.count == 0
+
+
+def test_audio_gap_at_the_exact_end_of_a_call():
+    """Paquets de 9600 échantillons, appels de 480 : la file se vide toujours juste à la fin d'un appel.  Le trou est
+    alors entier dans l'appel suivant, où la file est vide dès le début : il s'entend, il compte."""
+    out, play = _card()
+    out.write(_sound(9600)); play(20)
+    assert out.underruns == 0 and out.count == 0
+    out.write(_sound(9600)); play(20)                          # paquet suivant arrivé à temps
     assert out.underruns == 0
-    out.write(np.ones(1000, dtype=np.float32))
-    out._callback(buffer, 480, None, None); out._callback(buffer, 480, None, None)
-    assert out.underruns == 0 and buffer[0, 0] == 1.0
-    out._callback(buffer, 480, None, None)                     # il restait 40 échantillons : le son s'interrompt, un trou
-    assert out.underruns == 1 and buffer[39, 1] == 1.0 and buffer[40, 0] == 0.0
-    for _ in range(50):                                        # le silence qui suit n'en ajoute pas
-        out._callback(buffer, 480, None, None)
+    play(3)                                                    # celui d'après est en retard de 30 ms
     assert out.underruns == 1
-    out.write(np.ones(100, dtype=np.float32)); out._callback(buffer, 480, None, None)
-    assert out.underruns == 2
+    out.write(_sound(9600)); play(20)
+    assert out.underruns == 1
+
+
+def test_missing_silence_is_not_an_audio_gap():
+    out, play = _card()
+    for _ in range(5):                                         # LoRa, VDL2, squelch fermé : des zéros, parfois en retard
+        out.write(_silence(960)); play(4)
+    assert out.underruns == 0
+    out.write(_silence(480)); out.write(_sound(960)); play(3)  # silence, puis son
+    assert out.underruns == 0
+    out.write(_silence(960)); play(2)                          # le son finit par du silence : rien ne manque
+    play(10)
+    assert out.underruns == 0
+    out.write(_sound(480)); out.write(_silence(480)); out.write(_sound(480)); play(3)      # silence au milieu du son
+    assert out.underruns == 0
+    play()
+    assert out.underruns == 1                                  # et là, du son manque vraiment
+    out.write(np.full(480, 1e-6, dtype=np.float32)); play(3)   # moins d'un pas de 16 bits : du silence
+    assert out.underruns == 1
+
+
+def test_too_much_audio_drops_the_oldest():
+    out, play = _card()
+    for k in range(5):
+        out.write(np.full(9600, 0.1 * (k + 1), dtype=np.float32))
+    assert out.count == 28800 and len(out.queue) == 3 and abs(play()[0, 0] - 0.3) < 1e-6
+
+
+def test_modes_without_sound_keep_feeding_silence():
+    """Ne rien envoyer couperait le second récepteur (mélangé au premier) et trouerait l'enregistrement audio."""
+    x = (np.random.default_rng(1).standard_normal(100_000).astype(np.float32) * 1e-3).view(np.complex64)
+    for mode in ("LORA_MESH", "VDL2"):
+        rx = Receiver(250_000.0); rx.set_mode(mode)
+        audio = rx.process(x)
+        assert len(audio) > 9000 and not audio.any()
 
 
 def test_airspy_headroom_before_saturation(monkeypatch):

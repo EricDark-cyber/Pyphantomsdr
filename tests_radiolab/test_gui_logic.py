@@ -1501,7 +1501,7 @@ def test_meshcore_table_functions():
     assert order(4) == ["aa", "cc", "bb"] and order(5) == ["cc", "bb", "aa"] and order(6) == ["bb", "cc", "aa"]
     assert order(8) == ["bb", "cc", "aa"] and order(99) == ["cc", "bb", "aa"]
     rows = gui.mesh_rows(entries, 0, False, now=1400.0)
-    assert rows[0] == ("alpha", "répéteur", "", "2 relais", "1", "il y a 5 min", "43.1000, 5.9000", "bb", "vérifiée")
+    assert rows[0] == ("alpha", "répéteur", "", "2 relais", "1", "il y a 5 min", "43.1000, 5.9000", "bb", "annonce vérifiée")
     assert rows[1][5] == "il y a 3 min" and rows[1][8] == "" and len(rows[0]) == len(gui.MESH_COLUMNS)
     assert len(gui.mesh_rows({str(i): node(str(i)) for i in range(150)})) == 100
     # messages
@@ -1518,7 +1518,10 @@ def test_meshcore_table_functions():
                                      ("#emergency", "F4XYZ", "exercice", "via 5066, -5 dB", "")]
     assert len(rows[0]) == len(gui.CHAT_COLUMNS) and [r[2] for r in gui.chat_rows(log.entries, "#emergency")] == ["F4XYZ"]
     details = gui.chat_details(log.entries[b"a"]).splitlines()
-    assert len(details) == 4 and details[0].startswith("Émis à") and "en direct, +17 dB" in details[1] and "relayé par 1234 > 5066, -6 dB" in details[3]
+    assert len(details) == 5 and "chemin non authentifié" in details[4]
+    direct = dict(log.entries[b"a"], receptions=log.entries[b"a"]["receptions"][:1])
+    assert "authentifié" not in gui.chat_details(direct)                          # reçu en direct : pas de chemin à commenter
+    assert details[0].startswith("Émis à") and "en direct, +17 dB" in details[1] and "relayé par 1234 > 5066, -6 dB" in details[3]
     assert gui.chat_color("#test") == gui.chat_color("#test") and gui.chat_color("#test") in gui.CHAT_COLORS
     names = gui.alert_names("#Emergency; meteo ,")
     assert names == {"emergency", "meteo"} and gui.is_alert("#emergency", names) and gui.is_alert("#METEO", names)
@@ -1812,3 +1815,33 @@ def test_one_position_for_ft8_and_meshcore(window):
     assert where("") == "" and "Aucune" in win.my_place_info.text_
     assert where("chez moi") == "" and "Non comprise" in win.my_place_info.text_
     assert gui.locator_distance(None, {"lat": 43.1, "lon": 6.0}) == ""
+
+
+def test_directory_is_set_aside_far_from_where_it_was_read(window, monkeypatch):
+    """Ailleurs, le même code désigne un autre relais : l'annuaire d'ici y donnerait de faux noms."""
+    win = window
+    monkeypatch.setattr(gui, "save_config", lambda cfg: None)
+    cards = [{"id": "5066" + "0" * 60, "name": "Relais Faron", "type": "répéteur", "lat": 43.149, "lon": 5.938}]
+    monkeypatch.setattr(gui.meshdirectory, "download", lambda here: cards)
+    go = lambda text: (win.my_place.setText(text), win.on_my_place())
+    go("JN33ad"); win.on_mesh_lookup()
+    for _ in range(500):
+        if win._mesh_job["done"]: break
+        time.sleep(0.01)
+    win._mesh_lookup_done()
+    assert win.mesh_places.label("5066") == "Relais Faron" and set(win.cfg["mesh_directory"]["here"]) == {"lat", "lon"}
+    before = win.mesh_places.changes
+    go("43.12, 5.93")                                          # quelques kilomètres : la même liste convient, rien n'est refait
+    assert win.mesh_places.label("5066") == "Relais Faron" and win.mesh_places.changes == before
+    win.mesh_places.update({}, codes={"5066": time.time()}); assert len(win.mesh_places.points()) == 1
+    go("JN18eu")
+    assert win.mesh_places.label("5066") == "5066" and win.mesh_places.points() == []
+    assert "mis de côté" in win.mesh_directory_info.text_ and win.cfg["mesh_directory"]["nodes"] == cards
+    go("nulle part"); assert win.mesh_places.label("5066") == "5066"              # position incomprise : rien ne change
+    go("JN33ad")                                 # de retour : il resert sans être relu
+    assert win.mesh_places.label("5066") == "Relais Faron" and "1 relais proches" in win.mesh_directory_info.text_
+    # lu par une version qui ne notait pas où : c'était ici
+    win.cfg["mesh_directory"] = {"date": time.time(), "nodes": cards}; win._use_mesh_directory()
+    assert abs(win.cfg["mesh_directory"]["here"]["lat"] - 43.146) < 0.01
+    go(""); assert win.mesh_places.label("5066") == "Relais Faron"
+    go("JN18eu"); assert win.mesh_places.label("5066") == "5066"

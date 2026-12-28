@@ -194,6 +194,64 @@ def test_sf7_and_sf8_at_the_same_time():
     assert sum("SF7" in m for m in out) == 2 and not any("SF8" in m for m in out)
 
 
+def _torsion():
+    """Un point d'ordre 8 : un point quelconque de la courbe, multiplié par l'ordre premier."""
+    for y in range(2, 200):
+        point = ed25519._point(y.to_bytes(32, "little"))
+        if point is not None:
+            t = ed25519._mul(ed25519.ORDER, point)
+            if not ed25519._same(ed25519._mul(4, t), ed25519.ZERO):
+                return t
+
+
+def _challenge(r, public, message):
+    return int.from_bytes(hashlib.sha512(r + public + message).digest(), "little") % ed25519.ORDER
+
+
+def test_keys_that_nobody_owns_sign_nothing():
+    """Les 8 points d'ordre petit, donnés comme clé publique, laissaient passer des signatures fabriquées sans secret :
+    toujours pour l'identité, une fois sur 2 à 8 pour les autres."""
+    t = _torsion()
+    small = [ed25519._bytes(ed25519._mul(k, t)) for k in range(8)]
+    assert len(set(small)) == 8 and small[0] == b"\x01" + bytes(31)
+    for public in small:
+        for n in range(1, 25):
+            message, r = b"annonce %d" % n, ed25519._bytes(ed25519._mul(n, ed25519.BASE))
+            assert not ed25519.verify(public, message, r + n.to_bytes(32, "little"))
+            assert not any(ed25519.verify(public, message, point + bytes(32)) for point in small[:3])
+
+
+def test_keys_and_points_outside_the_prime_subgroup_are_refused():
+    t, add, mul, write, base = _torsion(), ed25519._add, ed25519._mul, ed25519._bytes, ed25519.BASE
+    a, r, message = 123456789, 987654321, b"annonce"
+    scalar = lambda k: ((r + k * a) % ed25519.ORDER).to_bytes(32, "little")
+    clean, point = write(mul(a, base)), write(mul(r, base))
+    assert ed25519.verify(clean, message, point + scalar(_challenge(point, clean, message)))
+    # clé juste, plus un point d'ordre 8 : passait une fois sur huit
+    mixed = write(add(mul(a, base), t))
+    for n in range(24):
+        text = b"annonce %d" % n
+        assert not ed25519.verify(mixed, text, point + scalar(_challenge(point, mixed, text)))
+    # R décalé de même : l'équation « avec facteur 8 » l'accepterait, celle-ci non, comme le firmware
+    shifted = write(add(mul(r, base), t))
+    assert not ed25519.verify(clean, message, shifted + scalar(_challenge(shifted, clean, message)))
+    # R nul : aucun signataire normal ne le produit (il livrerait sa clé secrète)
+    zero = write(ed25519.ZERO)
+    assert not ed25519.verify(clean, message, zero + (_challenge(zero, clean, message) * a % ed25519.ORDER).to_bytes(32, "little"))
+
+
+def test_only_one_way_to_write_a_signature():
+    public, signature = sign(SEED, b"annonce")
+    assert ed25519.verify(public, b"annonce", signature) and not ed25519.verify(public, b"annonce.", signature)
+    s = int.from_bytes(signature[32:], "little")
+    assert not ed25519.verify(public, b"annonce", signature[:32] + (s + ed25519.ORDER).to_bytes(32, "little"))      # même nombre, écrit autrement
+    assert ed25519._point((ed25519.P + 1).to_bytes(32, "little")) is None                                          # y au-delà de p
+    assert ed25519._point((1 | 1 << 255).to_bytes(32, "little")) is None                                           # « moins zéro »
+    assert ed25519._point((2).to_bytes(32, "little")) is None                                                      # hors de la courbe
+    for bad in ((ed25519.P + 1).to_bytes(32, "little"), (2).to_bytes(32, "little"), b"\xff" * 32):
+        assert not ed25519.verify(bad, b"annonce", signature) and not ed25519.verify(public, b"annonce", bad + signature[32:])
+
+
 def test_ed25519_official_vectors():
     """RFC 8032, section 7.1 : clé secrète, clé publique, message, signature."""
     vectors = (
