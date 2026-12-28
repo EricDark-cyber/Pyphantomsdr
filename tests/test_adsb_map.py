@@ -35,16 +35,18 @@ def test_adsb_map_html_guards_leaflet():
     assert "window.updateAircraft = updateAircraft;" in html
 
 
-def test_gui_runjavascript_calls_are_guarded():
-    with open(os.path.join(REPO, "radiolab", "gui.py"), encoding="utf-8") as f:
-        gui = f.read()
-    assert "runJavaScript" in gui
-    # chaque appel runJavaScript est protege par un test sur self.adsb_map
-    assert gui.count("self.adsb_map and") >= 1 or "if self.adsb_map" in gui
-    assert 'web_view("adsb_map.html"' in gui
-    with open(os.path.join(REPO, "radiolab", "meshmap.py"), encoding="utf-8") as f:
-        meshmap = f.read()
-    assert "from PySide6.QtWebEngineWidgets import QWebEngineView" in meshmap and "except ImportError" in meshmap  # carte optionnelle
+def test_no_browser_engine_next_to_the_opengl_plots():
+    """Qt WebEngine et les tracés OpenGL dans un même programme : spectre et cascade noirs dès qu'une carte s'ouvre.
+    Les cartes vivent donc dans leur processus ; WebEngine n'est chargé nulle part ailleurs."""
+    folder = os.path.join(REPO, "radiolab")
+    for root, _, files in os.walk(folder):
+        for name in files:
+            if name.endswith(".py") and name != "mapwindow.py":
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    code = f.read()
+                assert "import QWebEngine" not in code and "import QtWebEngine" not in code, name
+    with open(os.path.join(folder, "gui.py"), encoding="utf-8") as f:
+        assert 'MapWindow("adsb_map.html")' in f.read()
 
 
 def test_adsb_map_shows_radio_text_as_text():

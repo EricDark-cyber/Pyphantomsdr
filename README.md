@@ -245,7 +245,7 @@ simples et doubles, et corrige les échos des ondes courtes. Son générateur de
 La table des stations est la version 52 ; les fréquences changent parfois.
 
 **Carte.** La position annoncée par un avion (compte rendu de performances) est placée sur la
-carte du panneau ADS-B, ainsi que la station au sol quand c'est elle qu'on entend.
+carte commune (bouton du panneau ADS-B), ainsi que la station au sol quand c'est elle qu'on entend.
 
 ## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
 
@@ -524,10 +524,15 @@ PSK31) pour ne pas écrire de déchets quand l'émission s'arrête. Mesuré sur 
 0 caractère (avant : jusqu'à 89). En dessous d'environ 5 dB de rapport signal/bruit dans la bande
 du signal, le squelch reste fermé : un texte de toute façon illisible n'est plus affiché.
 
-**Carte commune.** Avions (ADS-B, HFDL), navires (AIS) et stations APRS partagent la carte du
-panneau ADS-B. Chaque point reste affiché tant qu'on a de ses nouvelles (5 minutes pour un avion
+**Carte commune.** Avions (ADS-B, HFDL), navires (AIS) et stations APRS partagent une carte,
+ouverte dans sa fenêtre par le bouton du panneau **ADS-B**. Chaque point reste affiché tant qu'on a de ses nouvelles (5 minutes pour un avion
 ADS-B, une heure pour les autres) ; auparavant chaque nouvel avion effaçait les précédents. Les
 noms reçus par radio sont affichés comme du texte brut, jamais interprétés par la page.
+
+**Cartes et carte graphique.** Chaque carte (celle-ci et celle de MeshCore) tourne dans son propre processus
+(`radiolab/mapwindow.py`). Qt WebEngine, qui les affiche, et le spectre se servent tous deux de la carte
+graphique : dans un même programme, ouvrir une carte rendait le spectre et la cascade noirs. Ne pas remettre de
+`QWebEngineView` dans la fenêtre principale.
 
 En NFM, cochez dans le panneau de droite : **CTCSS** (tonalité sous-audible affichée),
 **DCS** (code numérique, avec correction Golay), **POCSAG** (radiomessagerie 512/1200/2400

@@ -1258,22 +1258,21 @@ def test_ais_acars_multicanal_in_gui(window):
 
 
 
+class FakeMap:
+    """Fenêtre de carte sans processus : note ce qu'on lui envoie."""
+    def __init__(self): self.sent, self.opened, self.why = [], False, None
+    def is_open(self): return self.opened
+    def show(self): self.opened = True; return True
+    def send(self, function, value): self.sent.append((function, value))
+    def close(self): self.opened = False
+    def failure(self): why, self.why = self.why, None; return why
+
+
 def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
     """La carte reçoit toujours la liste entière des points : un avion n'efface plus les autres ; les stations APRS
     et les avions HFDL s'y ajoutent ; un point sans nouvelle finit par disparaître."""
-    import json
     win = window
     r = win.radio
-    sent = []
-
-    class Page:
-        def runJavaScript(self, js):
-            sent.append(js)
-
-    class Map:
-        def page(self):
-            return Page()
-
     class DummySource:
         kind = "file"
         sample_rate = 250_000.0
@@ -1284,13 +1283,17 @@ def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
         def close(self): pass
 
     def points():
-        assert sent[-1].startswith("updateAircraft(") and sent[-1].endswith(");")
-        return {p["icao"]: p for p in json.loads(sent[-1][len("updateAircraft("):-2])}
+        assert sent[-1][0] == "updateAircraft"
+        return {p["icao"]: p for p in sent[-1][1]}
 
-    win.adsb_map = Map()
+    win.adsb_map = FakeMap()
+    sent = win.adsb_map.sent
     win._map_points.clear()
     win._map_flush()
-    assert sent == []                                         # rien à montrer : rien n'est envoyé
+    assert sent == []                                         # carte fermée : rien n'est envoyé
+    win.open_common_map()
+    assert sent == [("updateAircraft", [])]                   # à l'ouverture, elle reçoit tout (ici : rien)
+    sent.clear()
     win._show_adsb({"icao": "4D2023", "callsign": "AMC421", "lat": 48.1, "lon": 2.2, "altitude": 36000, "df_name": "ADS-B"})
     win._show_adsb({"icao": "3944E8", "callsign": "AFR066", "lat": 49.4, "lon": 0.0, "altitude": 12000, "df_name": "ADS-B"})
     win._map_flush()
@@ -1330,11 +1333,13 @@ def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
     win._map_flush()
     assert points() == {} and win._map_points == {}
 
-    # sans carte (PySide6-WebEngine absent) : rien ne casse
-    win.adsb_map = None
+    # carte fermée : les points s'accumulent, et arrivent tous à la réouverture
+    win.adsb_map.close()
     win._show_adsb({"icao": "4D2023", "callsign": "AMC421", "lat": 48.1, "lon": 2.2, "altitude": 36000, "df_name": "ADS-B"})
     win._map_flush()
     assert len(sent) == 5
+    win.open_common_map()
+    assert len(sent) == 6 and set(points()) == {"adsb:4D2023"}
 
 
 def test_psk_status_tells_whether_a_signal_is_recognised(window):
@@ -1595,20 +1600,21 @@ def test_meshcore_messages_alert_journal_and_network(window, tmp_path, monkeypat
     win.on_mesh_sort(2); assert win._mesh_sort == (2, False) and [n["id"] for n in win._mesh_nodes] == ["5066", "00010203"]
     opened = []
     monkeypatch.setattr(gui.QtGui, "QDesktopServices", type("Services", (), {"openUrl": staticmethod(opened.append)}), raising=False)
-    assert win.mesh_map_button.text_ == "Carte (1)" and win.mesh_map is None      # la fenêtre n'est créée qu'à l'ouverture
+    assert win.mesh_map_button.text_ == "Carte (1)" and not win.mesh_map.is_open()
     win.on_mesh_node_click(1)                                    # poste sans Qt WebEngine : la position s'ouvre dans le navigateur
-    assert "Position de Relais" in win._note[0] and len(opened) == 1 and win.mesh_map.view is None
-    scripts = []
-    win.mesh_map.view = fakeqt.Any()
-    win.mesh_map.view.page = lambda: type("Page", (), {"runJavaScript": staticmethod(scripts.append)})
+    assert "Position de Relais" in win._note[0] and len(opened) == 1 and not win.mesh_map.is_open()
+    win.mesh_map = FakeMap()
+    win.update_info(); assert win.mesh_map.sent == []            # carte fermée : rien n'est envoyé
     win.on_mesh_node_click(1)
-    assert scripts == [] and len(opened) == 1                    # la page n'est pas encore chargée : rien n'est perdu
-    win.mesh_map.on_loaded(True)
-    assert scripts[0].startswith("setNodes([") and '"Relais"' in scripts[0] and "5066" not in scripts[0]
-    assert scripts[1:] == ['focusOn("00010203");']
-    win.update_info(); assert len(scripts) == 2                  # rien de neuf : rien n'est renvoyé
+    assert len(opened) == 1 and [name for name, _ in win.mesh_map.sent] == ["setNodes", "focusOn"]
+    assert [n["name"] for n in win.mesh_map.sent[0][1]] == ["Relais"] and win.mesh_map.sent[1][1] == "00010203"
+    win.update_info(); assert len(win.mesh_map.sent) == 2        # rien de neuf : rien n'est renvoyé
     d.book.entries["00010203"]["lat"] = 43.13; d.book.changes += 1
-    win.update_info(); assert len(scripts) == 3 and "43.13" in scripts[2]
+    win.update_info(); assert len(win.mesh_map.sent) == 3 and win.mesh_map.sent[2][1][0]["lat"] == 43.13
+    win.mesh_map.opened = False                                  # fermée puis rouverte : tout lui est redit
+    win.update_info(); win.open_mesh_map()
+    assert len(win.mesh_map.sent) == 4 and win.mesh_map.sent[3][0] == "setNodes"
+    win.mesh_map.why = "essai"; win.update_info(); assert win._note[0] == "Carte impossible : essai"
     assert win.cfg["mesh_keep"] is True
     assert [p["id"] for p in win.mesh_places.saved()] == ["00010203"]
     win.cfg["mesh_places"] = win.mesh_places.saved()

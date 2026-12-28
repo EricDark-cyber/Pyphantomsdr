@@ -18,7 +18,8 @@ from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
 from .dsp.spectrum import WINDOWS, DEFAULT_WINDOW, TraceMemory
 from .dsp.meshcore import RADIO_PRESETS, radio_preset
-from .meshmap import MeshMapWindow, MeshPlaces, web_view
+from .mapwindow import MapWindow
+from .meshmap import MeshPlaces
 from .dsp.meshcore_channels import GUIDE_HASHTAGS, parse_channels, parse_regions
 from .dsp.cascade import Cascade, FineMemory, memory_bins
 from .dsp.pictures import write_png
@@ -597,7 +598,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_map_button.clicked.connect(lambda *_: self.open_mesh_map())
         self.mesh_tabs.setCornerWidget(self.mesh_map_button)
         self.mesh_places = MeshPlaces(cfg.get("mesh_places"))  # dernières positions annoncées
-        self.mesh_map = None                                   # fenêtre de la carte, créée à la première ouverture
+        self.mesh_map = MapWindow("mesh_map.html")             # fenêtre de la carte (processus à part : voir mapwindow.py)
+        self._mesh_map_sent = None                             # version des positions déjà envoyée à la carte
         self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
         if self.mesh_places.places:
             self.mesh_map_button.setText("Carte (%d)" % len(self.mesh_places.places))
@@ -1280,13 +1282,10 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(self.adsb_on)
         lay.addWidget(self.adsb_list)
         lay.addWidget(self.adsb_clear)
-        # Carte (si WebEngine disponible)
-        self.adsb_map = web_view("adsb_map.html", self._map_loaded)
-        if self.adsb_map is not None:
-            self.adsb_map.setMinimumHeight(300)
-            lay.addWidget(self.adsb_map)
-        else:
-            lay.addWidget(QtWidgets.QLabel("(Carte OpenStreetMap : pip install PySide6-Addons)"))
+        self.adsb_map = MapWindow("adsb_map.html")             # fenêtre à part : jamais de WebEngine à côté des tracés OpenGL
+        self.adsb_map_button = QtWidgets.QPushButton("Ouvrir la carte (avions, navires, stations)")
+        self.adsb_map_button.clicked.connect(lambda *_: self.open_common_map())
+        lay.addWidget(self.adsb_map_button)
 
         # ---- ACARS
         box = Section("ACARS (131.825 MHz)"); lay = QtWidgets.QVBoxLayout(box); dec_tab.addWidget(box)
@@ -3608,17 +3607,26 @@ class MainWindow(QtWidgets.QMainWindow):
             self._map_dirty = True
         return [point for _, point, _ in self._map_points.values()]
 
-    def _map_loaded(self, *_):
-        """Page de la carte prête : les points envoyés avant sont perdus, on les renvoie."""
-        self._map_dirty = bool(self._map_points)
+    def open_common_map(self):
+        """Ouvre la carte commune (avions, navires, stations APRS et HFDL) dans sa fenêtre."""
+        if not self.adsb_map.show():
+            self.note("Carte impossible : il manque Qt WebEngine (pip install PySide6-Addons)", 10.0)
+            return
+        self._map_dirty = True
+        self._map_flush()
 
     def _map_flush(self):
-        """Envoie la carte si elle a changé (appelé quelques fois par seconde)."""
+        """Envoie la carte si elle est ouverte et a changé (appelé quelques fois par seconde)."""
         points = self._map_list()
-        if self.adsb_map and self._map_dirty:
-            import json
-            self.adsb_map.page().runJavaScript("updateAircraft(" + json.dumps(points) + ");")
-        self._map_dirty = False
+        if self._map_dirty and self.adsb_map.is_open():
+            self.adsb_map.send("updateAircraft", points)
+            self._map_dirty = False
+        self._map_failure(self.adsb_map)
+
+    def _map_failure(self, window):
+        why = window.failure()
+        if why:
+            self.note("Carte impossible : %s" % why, 10.0)
 
     def _show_positions(self, kind):
         """APRS, packet, HFDL et MeshCore : reporte sur la carte les positions lues dans les messages."""
@@ -3701,12 +3709,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_mesh_map(self, ident=None):
         """Ouvre la fenêtre de la carte MeshCore, centrée sur un nœud si on en donne un.  Faux si elle est impossible."""
-        if self.mesh_map is None:
-            self.mesh_map = MeshMapWindow(self.mesh_places, self)
-        if self.mesh_map.view is None:
+        if not self.mesh_map.show():
             self.note("Carte impossible : il manque Qt WebEngine (pip install PySide6-Addons)", 10.0)
             return False
-        self.mesh_map.show_on(ident)
+        self._mesh_map_sent = None                             # fenêtre peut-être neuve : tout lui (re)dire
+        self._mesh_map_update(self.radio.rx.digi if self.ready() else None)
+        if ident is not None:
+            self.mesh_map.send("focusOn", ident)
         return True
 
     def _mesh_map_update(self, digi):
@@ -3717,8 +3726,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.mesh_places.update(book.entries)
             n = len(self.mesh_places.places)
             self.mesh_map_button.setText("Carte (%d)" % n if n else "Carte")
-        if self.mesh_map is not None:
-            self.mesh_map.sync()
+        if self._mesh_map_sent != self.mesh_places.changes and self.mesh_map.is_open():
+            self._mesh_map_sent = self.mesh_places.changes
+            self.mesh_map.send("setNodes", self.mesh_places.points())
+        self._map_failure(self.mesh_map)
 
     def _fill_mesh_chat(self, digi):
         """Liste des messages MeshCore ; un NOUVEAU message sur un canal d'alerte fait sonner."""
@@ -3897,8 +3908,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cascade.memory.close()
         self.cfg["vfo_hz"] = self.freq.value()
         self.cfg["mesh_places"] = self.mesh_places.saved() if self.cfg.get("mesh_keep", True) else []
-        if self.mesh_map is not None:
-            self.mesh_map.close()
+        self.mesh_map.close()
+        self.adsb_map.close()
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()
         except Exception:
@@ -3920,10 +3931,6 @@ def main(argv=None):
         from .audio import AudioOutput
         return AudioOutput(device=cfg.get("audio_device") or None)
 
-    try:                                                       # Qt demande que WebEngine (cartes) soit chargé AVANT l'application
-        from PySide6 import QtWebEngineWidgets                 # noqa: F401
-    except Exception:
-        pass                                                   # absent : le logiciel marche sans carte
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)

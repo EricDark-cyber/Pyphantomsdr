@@ -16,6 +16,10 @@ import sys
 
 def main() -> int:
     argv = sys.argv[1:]
+    if argv[:1] == ["--carte"]:                       # fenêtre de carte lancée par PyPhantom.exe lui-même
+        from radiolab.mapwindow import run
+
+        return run("".join(argv[1:2]))
     ui, rest = "radiolab", []
     i = 0
     while i < len(argv):
