@@ -40,6 +40,19 @@ def test_pyinstaller_embeds_openacelp_adapter():
     assert "libopenacelp_adapter.dll" in spec
 
 
+def test_pyinstaller_embeds_openacelp_adapter_from_repo_root(tmp_path, monkeypatch):
+    names = ("openacelp_adapter.dll", "libopenacelp_adapter.dll")
+    for name in names:
+        (tmp_path / name).touch()
+    spec = _read("PyPhantom.spec").split("\na = Analysis(", 1)[0]
+    spec = spec.replace("from PyInstaller.utils.hooks import collect_all", "")
+    namespace = {"collect_all": lambda _package: ([], [], [])}
+    monkeypatch.chdir(tmp_path)
+    exec(compile(spec, "PyPhantom.spec", "exec"), namespace)
+    for name in names:
+        assert (name, ".") in namespace["binaries"]
+
+
 def test_pyphantom_bat_launcher():
     bat = _read("PyPhantom.bat")
     assert "%~dp0" in bat                      # se lance depuis n'importe quel dossier

@@ -19,6 +19,9 @@ for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll",
         binaries.append((dll, "."))
 
 cpp_modules = {}
+for library in ("openacelp_adapter.dll", "libopenacelp_adapter.dll"):
+    if os.path.isfile(library):
+        cpp_modules.setdefault(library, library)
 for folder in (os.path.join("cpp_dsp", "build", "Release"), os.path.join("cpp_dsp", "build")):
     for pattern in ("*.pyd", "openacelp_adapter.dll", "libopenacelp_adapter.dll",
                     "libopenacelp_adapter.so", "openacelp_adapter.so", "libopenacelp_adapter.dylib"):
