@@ -6,7 +6,9 @@ bien assez pour des signaux de quelques dizaines de hertz de large.
 """
 import collections
 import numpy as np
-from .filters import StreamFIR, lowpass_taps, taps_for_transition
+from .baseband import Baseband
+from .cw import MORSE, CWDecoder  # noqa: F401  (MORSE : repris par pyphantom et les tests)
+from .filters import StreamFIR
 
 # Varicode du PSK31 (spécification de G3PLX), caractères ASCII 0 à 127
 VARICODE = """1010101011 1011011011 1011101101 1101110111 1011101011 1101011111 1011101111 1011111101
@@ -26,36 +28,6 @@ _VARICODE = {code: chr(i) for i, code in enumerate(VARICODE)}
 # Baudot / ITA2 : l'indice est la valeur des 5 bits, premier bit émis = poids faible
 _LETTERS = "\x00E\nA SIU\rDRJNFCKTZLWHYPQOBG\x0eMXV\x0f"
 _FIGURES = "\x003\n- '87\r\x054\x07,!:(5+)2#6019?&\x0e./=\x0f"
-
-MORSE = {".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F", "--.": "G", "....": "H",
-         "..": "I", ".---": "J", "-.-": "K", ".-..": "L", "--": "M", "-.": "N", "---": "O", ".--.": "P",
-         "--.-": "Q", ".-.": "R", "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
-         "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2", "...--": "3", "....-": "4",
-         ".....": "5", "-....": "6", "--...": "7", "---..": "8", "----.": "9", ".-.-.-": ".", "--..--": ",",
-         "..--..": "?", "-..-.": "/", "-...-": "=", ".-.-.": "+", "-....-": "-", ".--.-.": "@", "---...": ":",
-         ".----.": "'", "-.--.": "(", "-.--.-": ")", "...-.-": "<SK>", "-.-.-": "<KA>", ".-...": "<AS>"}
-
-
-class Baseband:
-    """Ramène la fréquence audio `center` à 0 Hz et réduit le débit en gardant une résolution suffisante."""
-
-    def __init__(self, fs, center, cutoff, transition, min_fs_out=None):
-        self.fs = fs
-        self.D = max(int(round(fs / 500.0)), 1)
-        if min_fs_out is not None:
-            self.D = min(self.D, max(1, int(fs / float(min_fs_out))))
-        self.fs_out = fs / self.D
-        self.center = float(center)
-        self.phi = 0.0
-        self.fir = StreamFIR(lowpass_taps(cutoff, fs, taps_for_transition(fs, transition)), self.D)
-
-    def process(self, audio):
-        w = 2 * np.pi * self.center / self.fs
-        n = len(audio)
-        lo = np.exp(-1j * (self.phi + w * np.arange(n))).astype(np.complex64)
-        self.phi = float((self.phi + w * n) % (2 * np.pi))
-        # on garde le complexe : jeter la partie imaginaire ici (astype float32) casserait le signal
-        return self.fir.process(np.asarray(audio) * lo)
 
 
 class PSKDecoder:
@@ -326,9 +298,6 @@ class RTTYDecoder:
                 self.figures = False                                       # retour aux lettres après une espace
             if ch >= " " or ch in "\r\n":
                 self.emit(ch)
-
-
-from .cw import CWDecoder  # noqa: E402  (il a besoin de MORSE et de Baseband, définis plus haut)
 
 
 KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
