@@ -569,6 +569,25 @@ PSK31) pour ne pas écrire de déchets quand l'émission s'arrête. Mesuré sur 
 0 caractère (avant : jusqu'à 89). En dessous d'environ 5 dB de rapport signal/bruit dans la bande
 du signal, le squelch reste fermé : un texte de toute façon illisible n'est plus affiché.
 
+**Morse (CW).** `radiolab/dsp/cw.py` ne compare pas l'enveloppe à un seuil : il cherche la suite de points, de traits et
+de silences la plus vraisemblable, à 15 vitesses en parallèle (5 à 60 mots par minute), et suit la note jusqu'à 50 Hz de
+la fréquence réglée. Le texte sort avec une à deux secondes de retard, premier signe compris. Mesures sur signaux
+fabriqués, part du texte juste, niveau donné touche enfoncée dans 2,5 kHz de bruit :
+
+| Signal | 10 dB | 0 dB | -3 dB | -6 dB | -8 dB | Ancien décodeur, à 0 dB |
+|---|---|---|---|---|---|---|
+| 20 mots/min | 100 % | 100 % | 100 % | 99 % | 86 % | 27 % |
+| 12 mots/min | 100 % | 100 % | 100 % | 100 % | 98 % | 22 % |
+| 45 mots/min | 100 % | 100 % | 99 % | 84 % | 65 % | 37 % |
+| à la main, durées irrégulières de 20 % | 97 % | 97 % | 86 % | 84 % | 75 % | 28 % |
+| évanouissements de 15 dB (7 s) | 99 % | 73 % | 69 % | 57 % | 43 % | 34 % |
+
+Sur 30 minutes de bruit, de porteuse, de claquements ou de souffle variable, rien n'est écrit (ancien décodeur :
+800 caractères sur les claquements, 2000 sur le souffle variable). Une voix découpée très régulièrement peut encore donner
+quelques lettres (36 par demi-heure sur une voix de synthèse, 378 avant). Avec un **seuil manuel**,
+la touche compte comme enfoncée quand l'enveloppe tracée dépasse la ligne : à réserver aux signaux nettement au-dessus du
+bruit. Aucune émission réelle n'a encore servi à la mesure.
+
 **Carte commune.** Avions (ADS-B, HFDL), navires (AIS) et stations APRS partagent une carte,
 ouverte dans sa fenêtre par le bouton du panneau **ADS-B**. Chaque point reste affiché tant qu'on a de ses nouvelles (5 minutes pour un avion
 ADS-B, une heure pour les autres) ; auparavant chaque nouvel avion effaçait les précédents. Les
