@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -55,12 +56,18 @@ def _library_candidates(explicit: Optional[str]) -> list[str]:
         "openacelp_adapter.so",
         "libopenacelp_adapter.dylib",
     )
-    candidates = []
-    for directory in (
+    directories = [
         root / "cpp_dsp" / "build",
         root / "cpp_dsp" / "build" / "Release",
         root / "cpp_dsp" / "build" / "Debug",
-    ):
+    ]
+    if getattr(sys, "frozen", False):
+        directories.insert(0, Path(sys.executable).resolve().parent)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        directories.insert(0, Path(bundle))
+    candidates = []
+    for directory in directories:
         candidates.extend(str(directory / name) for name in names)
     candidates.extend(names)
     return candidates

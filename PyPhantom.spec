@@ -20,10 +20,12 @@ for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll",
 
 cpp_modules = {}
 for folder in (os.path.join("cpp_dsp", "build", "Release"), os.path.join("cpp_dsp", "build")):
-    for pyd in glob.glob(os.path.join(folder, "*.pyd")):
-        cpp_modules.setdefault(os.path.basename(pyd), pyd)
-for pyd in cpp_modules.values():
-    binaries.append((pyd, "."))
+    for pattern in ("*.pyd", "openacelp_adapter.dll", "libopenacelp_adapter.dll",
+                    "libopenacelp_adapter.so", "openacelp_adapter.so", "libopenacelp_adapter.dylib"):
+        for library in glob.glob(os.path.join(folder, pattern)):
+            cpp_modules.setdefault(os.path.basename(library), library)
+for library in cpp_modules.values():
+    binaries.append((library, "."))
 
 a = Analysis(
     ["run_pyphantom.py"],
