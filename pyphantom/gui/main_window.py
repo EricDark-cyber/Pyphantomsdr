@@ -55,7 +55,7 @@ DIGI_ITEMS = [
     ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
     ("JS8Call Turbo", "JS8TURBO"), ("JS8Call Slow", "JS8SLOW"), ("JS8Call Ultra", "JS8ULTRA"),
     ("JT65 (signaux faibles)", "JT65"),
-    ("Olivia 16/1500", "OLIVIA"), ("Contestia 16/1500", "CONTESTIA"),
+    ("Olivia (format automatique)", "OLIVIA"), ("Contestia (format automatique)", "CONTESTIA"),
     # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
     ("M17 4-FSK (paquets et LSF, en NFM)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
     ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),

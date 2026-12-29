@@ -1194,6 +1194,37 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     assert win.digi_status.text_ == "Passer en NFM"
 
 
+def test_olivia_format_in_gui(window):
+    """Le format Olivia / Contestia choisi arrive au décodeur ; « automatique » cherche les formats usuels."""
+    from radiolab.dsp.olivia import FORMATS, USUAL
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        center_hz = 14_072_500.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(250_000.0)
+    r.center_hz = r.vfo_hz = 14_072_500.0
+    r.rx.set_mode("USB")
+    formats = [it[1] for it in win.digi_format.items]
+    assert formats == ["auto"] + list(FORMATS)
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("OLIVIA"))
+    assert win.digi_center.value() == 1500 and [k.name for k in r.rx.digi.seekers] == list(USUAL)
+    win.update_info()
+    assert win.digi_status.text_ == "Olivia format automatique : recherche"
+    win.digi_format.setCurrentIndex(formats.index("8/250"))
+    assert r.rx.digi.status() == "Olivia 8/250 : recherche"
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("CONTESTIA"))
+    assert r.rx.digi.status() == "Contestia 8/250 : recherche"
+
+
 def test_ais_acars_multicanal_in_gui(window):
     """AIS ou ACARS choisi : tous les canaux connus de la bande reçue sont écoutés à la fois, quel que soit le mode."""
     import test_channels as tc

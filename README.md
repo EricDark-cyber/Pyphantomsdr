@@ -389,9 +389,9 @@ de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent).
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
 RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
-FAX météo, SSTV, WSPR, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
-`radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR et les modes
-JS8Call, 1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour
+FAX météo, SSTV, WSPR, JT65, Olivia, Contestia, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
+`radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR, Olivia, Contestia
+et les modes JS8Call, 1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour
 ACARS, USB pour HFDL, CW pour le morse). FT8/FT4 restent dans leur panneau dédié avec réglage de
 l'offset.
 Les modes étiquetés **« ébauche »** (voir ci-dessous) y figurent pour mémoire : ils ne décodent rien.
@@ -524,14 +524,35 @@ L'ancienne version ne pouvait lire aucune trame réelle : elle ignorait le mot d
 de rampe et le vrai codage ; ses tests passaient parce que son émetteur d'essai avait les mêmes erreurs.
 Les tests comparent maintenant les symboles à ceux relevés sur de vrais émetteurs.
 
-**Ébauches — rien n'est décodé.** Olivia, Contestia, JT65, M17, D-STAR, C4FM, DMR, FLEX,
-Sub-GHz OOK, Golay, et les boutons de mode VDL2 et ADS-B 978 MHz sont des modes *prévus* :
+**Ébauches — rien n'est décodé.** D-STAR, C4FM, DMR, FLEX, Sub-GHz OOK, Golay, et les boutons de mode
+VDL2 et ADS-B 978 MHz sont des modes *prévus* :
 aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
 une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient
 « préambule détecté » dès qu'il y avait du niveau, même sur du bruit.) Liste : `hfdigi.DRAFTS`.
 Règle du projet, vérifiée par `tests/test_decoder_audit.py` : **sur du bruit, un silence ou une
 porteuse, aucun décodeur n'affiche de message** ; un nouveau décodeur n'entre dans les menus
 qu'après avoir lu un signal de référence.
+
+**Olivia et Contestia.** `radiolab/dsp/olivia.py` lit les formats 4/125, 4/250, 8/250, 8/500, 16/500, 16/1000, 32/1000,
+4/500, 8/1000 et 64/2000 (tonalités/largeur). Réglage : USB, *Fréquence audio* au milieu du signal (à 100 Hz près). Le
+format **automatique** cherche ensemble les sept premiers, les plus employés. Le texte s'affiche par blocs de 2 secondes
+(1 seconde pour les formats deux fois plus rapides), depuis le début de l'émission. L'ancien décodeur ne connaissait que
+16/1500, un format que personne n'émet, et ne lisait que si l'émission commençait en même temps que l'écoute.
+
+Part du texte juste sur signaux fabriqués, niveau moyen dans 2,5 kHz de bruit (en gras : le plus faible niveau annoncé par
+MultiPSK pour ce format) :
+
+| Olivia | -10 dB | -11 dB | -12 dB | -13 dB | -14 dB | -15 dB | -16 dB |
+|---|---|---|---|---|---|---|---|
+| 8/250 | | | 100 % | | **100 %** | 97 % | 77 % |
+| 16/500 | | 100 % | | **100 %** | 99 % | 85 % | 32 % |
+| 32/1000 | 100 % | | **100 %** | 100 % | 92 % | 57 % | 2 % |
+| 8/500 | | **99 %** | 94 % | 75 % | 18 % | 0 % | |
+
+Contestia, deux fois plus rapide, demande environ 1,5 dB de plus. Une porteuse 10 dB plus forte au milieu des tonalités ne
+gêne presque pas ; avec des évanouissements lents, compter 4 à 6 dB de plus. Bruit, porteuse, claquements, souffle variable,
+voix, RTTY, morse, autre mode à 16 tonalités : rien n'est écrit. Charge : 1 % d'un cœur par format, 5 % en automatique.
+Aucune émission réelle n'a encore servi à la mesure.
 
 **Licence JS8Call.** Les décodeurs JS8Call et leur table de décompression JSC sont adaptés du
 projet JS8Call, distribué sous GNU GPL version 3 ou version ultérieure. Les notices et le texte
