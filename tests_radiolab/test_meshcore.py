@@ -144,7 +144,7 @@ def test_relayed_copies_and_nodes():
     assert "réception du même paquet" not in out[0] and "(3e réception du même paquet)" in out[2] and "aa>bb" in out[2]
     nodes = decoder.nodes
     assert set(nodes) == {NODE, "aa", "bb"} and nodes[NODE]["name"] == "Relais d'essai" and nodes[NODE]["signed"] is True
-    assert nodes[NODE]["count"] == 3 and nodes[NODE]["hops"] == 2 and nodes["aa"]["type"] == nodes["bb"]["type"] == "relais"
+    assert nodes[NODE]["count"] == 3 and nodes[NODE]["hops"] == 0 and nodes[NODE]["snr"] is not None and nodes["aa"]["type"] == nodes["bb"]["type"] == "relais"
     assert "signature vérifiée" in out[0] and len(decoder.signatures) == 1      # vérifiée une fois, pas à chaque copie
 
 
@@ -164,7 +164,7 @@ def test_node_book():
     book.hear(parse_packet(_packet(payload_type=4, path=b"\x12\x34", hash_size=2, payload=data)), 5.0, 104.0)
     assert set(book.entries) == {key.hex(), "1234"}
     node = book.entries[key.hex()]
-    assert (node["name"], node["type"], node["hops"], node["snr"], node["count"]) == ("Relais du Faron", "répéteur", 1, -6.0, 3)
+    assert (node["name"], node["type"], node["hops"], node["snr"], node["count"]) == ("Relais du Faron", "répéteur", 0, -6.0, 3)      # entendu en direct, bien que son annonce soit venue par un autre
     book.hear(text(b"\x50\x66"), -3.0, 105.0)                    # désormais reconnu par son nom
     assert set(book.entries) == {key.hex(), "1234"} and node is not None
     assert book.entries[key.hex()]["snr"] == -3.0 and book.entries[key.hex()]["hops"] == 0
@@ -379,3 +379,18 @@ def test_a_key_made_to_look_like_another_does_not_replace_it():
     book.hear(_advert_packet(real, name="Vrai", lat=43.1), 1.0, 100.0)
     book.hear(_advert_packet(twin, name="Faux", lat=48.8), 1.0, 101.0)
     assert book.entries[real.hex()]["name"] == "Vrai" and abs(book.entries[real.hex()]["lat"] - 43.1) < 1e-6 and len(book.entries) == 2
+
+
+def test_level_and_distance_describe_the_same_reception():
+    """Un T-Echo entendu en direct à +17 dB, puis répété par un relais : « +17 dB, en direct », et non « +17 dB, 1 relais »."""
+    book, key = NodeBook(), b"\xca\xeb" * 16
+    shown = lambda: tuple(book.entries[key.hex()][k] for k in ("snr", "hops"))
+    book.hear(_advert_packet(key), 17.0, 1000.0)
+    book.hear(_advert_packet(key, b"\x50\x66"), -2.0, 1001.3)
+    assert shown() == (17.0, 0) and book.entries["5066"]["snr"] == -2.0 and book.entries[key.hex()]["last"] == 1001.3
+    book.hear(_advert_packet(key, b"\x50\x66"), -2.0, 1001.3 + NodeBook.NEAR)            # il s'est éloigné : l'ancien niveau ne vaut plus
+    assert shown() == (None, 1)
+    book.hear(_advert_packet(key, b"\x12\x34\x50\x66"), -3.0, 5000.0)
+    assert shown() == (None, 1)                                                          # une copie plus longue ne compte pas
+    book.hear(_advert_packet(key), 12.0, 5001.0)
+    assert shown() == (12.0, 0)
