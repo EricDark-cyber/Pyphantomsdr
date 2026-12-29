@@ -314,12 +314,18 @@ class _Format:
 class OliviaDecoder:
     """Lit Olivia (ou Contestia) dans l'audio, autour de `center`.
 
-    `tones` et `bandwidth` donnent le format ; `formats` en donne plusieurs, cherchés ensemble.  `emit` reçoit le texte ;
-    sans lui, `process` rend la liste des textes lus."""
+    Sans autre précision, les formats usuels sont cherchés ensemble.  `formats` en donne la liste ("8/250"...) ; `tones` et
+    `bandwidth`, ensemble, donnent un format unique, même hors norme.  `emit` reçoit le texte ; sans lui, `process` rend la
+    liste des textes lus."""
     contestia = False
 
-    def __init__(self, fs=8000, center=1500.0, emit=None, tones=16, bandwidth=1500, formats=None):
-        wanted = [(int(tones), float(bandwidth))] if formats is None else [tuple(map(float, f.split("/"))) for f in formats]
+    def __init__(self, fs=8000, center=1500.0, emit=None, tones=None, bandwidth=None, formats=None):
+        if tones is None and bandwidth is None:
+            wanted = [tuple(map(float, f.split("/"))) for f in (USUAL if formats is None else formats)]
+        elif tones is None or bandwidth is None or formats is not None:
+            raise ValueError("give tones and bandwidth together, or formats alone")
+        else:
+            wanted = [(tones, bandwidth)]
         for m, width in wanted:
             if m < 2 or m > 256 or m != int(m) or int(m) & (int(m) - 1):
                 raise ValueError("tones must be a power of two between 2 and 256")
@@ -329,7 +335,6 @@ class OliviaDecoder:
             raise ValueError("fs must be positive")
         self.fs, self.center, self.emit = float(fs), float(center), emit
         self.wanted = [(int(m), float(width)) for m, width in wanted]
-        self.baud = self.wanted[0][1] / self.wanted[0][0]     # symboles par seconde (du premier format)
         self.messages = []
         self.history = collections.deque(maxlen=1500)         # niveau (dB), 100 points par seconde
         self.thr_db = None

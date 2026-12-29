@@ -197,8 +197,20 @@ def test_line_ends_and_returned_text():
     assert "".join(s for i in range(0, len(x), 1250) for s in d.process(x[i:i + 1250])) == "CQ F4TEST"
 
 
+@pytest.mark.parametrize("cls,kind", [(OliviaDecoder, "OLIVIA"), (ContestiaDecoder, "CONTESTIA")])
+def test_same_default_everywhere(cls, kind):
+    """Constructeur, `make_decoder` et récepteur : les formats usuels, sauf demande contraire."""
+    rx = Receiver(250_000.0)
+    rx.set_mode("USB"); rx.set_digi(kind, 1500.0)
+    for d in (cls(), cls(FS, 1500.0), make_decoder(kind, FS, 1500.0, print), rx.digi):
+        assert [s.name for s in d.seekers] == list(USUAL)
+    assert [s.name for s in cls(tones=16, bandwidth=1500).seekers] == ["16/1500"]                 # hors norme, mais possible
+
+
 def test_rejects_impossible_formats():
+    for options in (dict(tones=15, bandwidth=500), dict(tones=8, bandwidth=0), dict(tones=8), dict(bandwidth=500), dict(tones=8, bandwidth=250, formats=("8/500",))):
+        for cls in (OliviaDecoder, ContestiaDecoder):
+            with pytest.raises(ValueError):
+                cls(**options)
     with pytest.raises(ValueError):
-        OliviaDecoder(tones=15)
-    with pytest.raises(ValueError):
-        ContestiaDecoder(bandwidth=0)
+        OliviaDecoder(fs=0)
