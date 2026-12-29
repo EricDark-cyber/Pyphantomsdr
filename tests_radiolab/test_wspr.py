@@ -145,3 +145,15 @@ def test_wiring_and_thread():
     d.wait()
     lines += d.process(np.zeros(100))
     assert len(out) == 1 and [out[0].strip()] == lines == d.messages and "calcul en cours" not in d.status()
+
+
+def test_every_suffix_and_the_impossible_ones():
+    """Suffixes du protocole : un signe, ou 10 à 99.  Les codes 60026 à 60035 sont /Q à /Z, pas /00 à /09."""
+    for suffix in list("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ") + ["%d" % n for n in range(10, 100)]:
+        call = "F4ABC/" + suffix
+        assert wspr.unpack(wspr.pack(call, "", 23)) == (call, "", 23)
+    for prefix in ("3", "F", "TK", "9A", "EA8", "ZZZ"):
+        assert wspr.unpack(wspr.pack(prefix + "/K1A", "", 37)) == (prefix + "/K1A", "", 37)
+    for call in ["F4ABC/%02d" % n for n in range(10)] + ["F4ABC/AB", "F4ABC/1P", "F4ABC/-1", "F4ABC/", "/F4ABC", "ABCD/F4ABC", "F4ABC/123", "A/B/C"]:
+        with pytest.raises(ValueError):
+            wspr.pack(call, "", 23)

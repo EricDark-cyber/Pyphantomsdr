@@ -147,13 +147,14 @@ def pack(call, loc, dbm):
             raise ValueError("locator invalide : %r" % loc)
         n, m = _pack_call(loc[1:] + loc[0]), call_hash(call.strip("<>")) * 128 + 64 - (dbm + 1)
     elif "/" in call:
-        left, right = call.split("/")
-        if len(right) <= 2 and len(left) > 2:                                    # suffixe
-            if len(right) == 1:
-                value = 60000 + _ALNUM.index(right)
-            else:
-                value = 60000 + 26 + int(right)
+        # le protocole ne connaît que ces suffixes : un signe, ou un nombre de 10 à 99.  /00 à /09 n'existent pas : leurs
+        # codes seraient ceux de /Q à /Z, que le récepteur doit lire comme tels
+        left, _, right = call.partition("/")
+        if len(left) > 2 and re.fullmatch(r"[0-9A-Z]|[1-9][0-9]", right):
+            value = 60000 + (_ALNUM.index(right) if len(right) == 1 else 26 + int(right))
             base = left
+        elif not re.fullmatch(r"[0-9A-Z]{1,3}", left) or len(right) < 3:
+            raise ValueError("préfixe ou suffixe impossible en WSPR : %r" % call)
         else:                                                                    # préfixe de 1 à 3 signes
             value = 0
             for c in left.rjust(3):
