@@ -27,7 +27,6 @@ set(SDR_DSP_SOURCES
     src/ais_decoder.cpp
     src/packet_decoder.cpp
     src/acars_decoder.cpp
-    src/wspr_decoder.cpp
     src/audio_fx.cpp
     src/wmbus.cpp
     src/hfdl.cpp
@@ -49,7 +48,6 @@ set(SDR_DSP_HEADERS
     include/ais_decoder.h
     include/packet_decoder.h
     include/acars_decoder.h
-    include/wspr_decoder.h
     include/audio_fx.h
     include/wmbus.h
     include/hfdl.h
@@ -90,8 +88,6 @@ target_link_libraries(sdr_dsp_packet PRIVATE sdr_dsp_core)
 pybind11_add_module(sdr_dsp_acars bindings/acars_bindings.cpp)
 target_link_libraries(sdr_dsp_acars PRIVATE sdr_dsp_core)
 
-pybind11_add_module(sdr_dsp_wspr bindings/wspr_bindings.cpp)
-target_link_libraries(sdr_dsp_wspr PRIVATE sdr_dsp_core)
 
 pybind11_add_module(sdr_dsp_audiofx bindings/audio_fx_bindings.cpp)
 target_link_libraries(sdr_dsp_audiofx PRIVATE sdr_dsp_core)
@@ -163,7 +159,7 @@ if(OPENACELP_ENABLE)
 endif()
 
 # Installation
-install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_wspr sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_pictures sdr_dsp_cascade sdr_dsp_spectrum sdr_dsp_lora sdr_dsp_wmbus_decoder sdr_dsp_hfdl_decoder sdr_dsp_ft8_decoder sdr_dsp_core
+install(TARGETS sdr_dsp_poly sdr_dsp_ldpc sdr_dsp_tetra sdr_dsp_adsb sdr_dsp_ais sdr_dsp_packet sdr_dsp_acars sdr_dsp_audiofx sdr_dsp_wmbus sdr_dsp_hfdl sdr_dsp_ft8 sdr_dsp_pictures sdr_dsp_cascade sdr_dsp_spectrum sdr_dsp_lora sdr_dsp_wmbus_decoder sdr_dsp_hfdl_decoder sdr_dsp_ft8_decoder sdr_dsp_core
     LIBRARY DESTINATION lib
     ARCHIVE DESTINATION lib
 )
