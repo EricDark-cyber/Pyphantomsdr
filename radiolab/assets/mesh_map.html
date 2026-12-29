@@ -25,6 +25,7 @@
   .card b { display: block; font-size: 14px; margin-bottom: 4px; overflow-wrap: anywhere; }
   .card table { border-collapse: collapse; } .card td { padding: 1px 8px 1px 0; vertical-align: top; }
   .card td:first-child { color: #5b6573; }
+  .unproved { color: #8a4b00; font-size: 12px; margin-top: 4px; }
   .panel { background: rgba(255,255,255,.94); color: #1a202c; border-radius: 5px; padding: 8px 10px; box-shadow: 0 1px 5px rgba(0,0,0,.4); }
   .panel .row { display: flex; align-items: center; gap: 7px; margin: 2px 0; }
   .panel .node { width: 18px; height: 18px; line-height: 14px; font-size: 10px; box-shadow: none; flex: none; }
@@ -93,6 +94,7 @@ function card(n) {
   row('Position', n.lat.toFixed(5) + ', ' + n.lon.toFixed(5));
   row('Identifiant', n.id.slice(0, 8));                // le debut de la cle suffit a l'ecran
   box.appendChild(table);
+  if (listed) box.appendChild(el('div', 'unproved', 'Relais vu dans un paquet reçu — chemin non authentifié'));
   return box;
 }
 
@@ -119,6 +121,8 @@ function showRoute(r) {
   var box = document.getElementById('route'), at = [], drawn = 0;
   box.textContent = '';
   box.appendChild(el('b', '', r.title));
+  if (r.paths.some(function(p) { return !p.direct; }))      // MeshCore ne signe pas les chemins : chaque relais y ajoute son code
+    box.appendChild(el('div', 'unproved', 'Relais vus dans les paquets reçus — chemin non authentifié'));
   r.paths.forEach(function(path, i) {
     var color = LINES[i % LINES.length], last = null, gap = false, missing = [], row = el('div', 'row');
     path.stops.forEach(function(s) {

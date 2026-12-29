@@ -159,7 +159,7 @@ def mesh_rows(entries, sort=None, reverse=False, now=None):
                      "" if e["hops"] is None else ("en direct" if e["hops"] == 0 else "%d relais" % e["hops"]),
                      str(e["count"]), ago(now - e["last"]),
                      "" if e["lat"] is None else "%.4f, %.4f" % (e["lat"], e["lon"]), e["id"][:8],
-                     NAME_ORIGINS.get(e.get("origin"), "") if signed is None else ("vérifiée" if signed else "fausse")))
+                     NAME_ORIGINS.get(e.get("origin"), "") if signed is None else ("annonce vérifiée" if signed else "annonce fausse")))
     return rows
 
 
@@ -209,6 +209,8 @@ def chat_details(entry, label=str):
         how = "en direct" if not r["hops"] else "relayé par " + " > ".join(label(h) for h in r["hops"])
         lines.append("%s  %s%s" % (time.strftime("%H:%M:%S", time.localtime(r["time"])), how,
                                   "" if r["snr"] is None else ", %+.0f dB" % r["snr"]))
+    if any(r["hops"] for r in entry["receptions"]):
+        lines.append("Relais vus dans les paquets reçus — chemin non authentifié")
     return "\n".join(lines)
 
 
@@ -693,6 +695,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                    "Clic sur un titre de colonne : tri (un second clic l'inverse).  Clic sur un nœud : la carte s'ouvre, centrée sur lui.\n"
                                    "Niveau : seulement quand le nœud est entendu directement (en dB par rapport au bruit du canal).\n"
                                    "Signature : l'annonce est bien signée par la clé du nœud.  Un relais n'a de nom qu'après son annonce.\n"
+                                   "Elle ne dit rien des chemins : MeshCore ne les signe pas, un relais cité par un paquet n'est pas une preuve.\n"
                                    "La liste n'est pas enregistrée.")
         self.mesh_tabs = QtWidgets.QTabWidget()
         self.mesh_tabs.addTab(chat_page, "Messages")
@@ -723,9 +726,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_map_button.setToolTip("Ouvre une fenêtre avec la position des nœuds qui l'annoncent, sur fond OpenStreetMap.")
         self.mesh_map_button.clicked.connect(lambda *_: self.open_mesh_map())
         self.mesh_tabs.setCornerWidget(self.mesh_map_button)
-        directory = cfg.get("mesh_directory") if isinstance(cfg.get("mesh_directory"), dict) else {}
-        self.mesh_places = MeshPlaces(cfg.get("mesh_places"), directory.get("nodes"), cfg.get("mesh_names"))      # noms et positions connus
-        self._show_mesh_directory()
+        self.mesh_places = MeshPlaces(cfg.get("mesh_places"), None, cfg.get("mesh_names"))      # noms et positions connus
+        self._mesh_directory_seen = None                       # (fiches, en service ou non) : dernier état de l'annuaire
         self.mesh_map = MapWindow("mesh_map.html")             # fenêtre de la carte (processus à part : voir mapwindow.py)
         self._mesh_map_sent = None                             # version des positions déjà envoyée à la carte
         self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
@@ -3078,8 +3080,8 @@ class MainWindow(QtWidgets.QMainWindow):
             msg += "  |  blocs perdus : %d (ordinateur trop lent)" % r.lost_blocks
         if getattr(r.source, "dropped", 0):
             msg += "  |  échantillons perdus (USB) : %d" % r.source.dropped
-        if r.audio is not None and r.audio.underruns and r.rx.mode not in ("LORA", "LORA_MESH", "VDL2", "ADSB978"):
-            msg += "  |  trous audio : %d" % r.audio.underruns       # (modes sans son : rien à signaler)
+        if r.audio is not None and r.audio.underruns and (r.rx2 is not None or r.rx.mode not in ("LORA", "LORA_MESH", "VDL2", "ADSB978")):
+            msg += "  |  trous audio : %d" % r.audio.underruns       # (mode sans son, seul : ceux d'avant n'intéressent plus)
         if r.error:
             msg += "  |  ERREUR : %s" % r.error
         if time.monotonic() < self._note[1]:                   # annonce passagère (alerte MeshCore, carte...) : en tête
@@ -3808,7 +3810,8 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.my_place_info.setText("Non comprise : écris « 43.12, 5.93 » ou un locator.  En attendant, aucune distance." if text
                                        else "Aucune : les distances ne sont pas affichées.")
-        if hasattr(self, "mesh_map") and self.mesh_map.is_open():
+        self._use_mesh_directory()
+        if self.mesh_map.is_open():
             self.mesh_map.send("setHere", here)
 
     def on_mesh_channels(self, *_):
@@ -3931,7 +3934,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for n, row in enumerate(rows):
             for col, text in enumerate(row):
                 item = QtWidgets.QTableWidgetItem(text)
-                if col == 8 and text == "vérifiée":
+                if col == 8 and text == "annonce vérifiée":
                     item.setForeground(QtGui.QColor("#68d391"))
                 self.mesh_table.setItem(n, col, item)
         bar.setValue(where)
@@ -3986,17 +3989,29 @@ class MainWindow(QtWidgets.QMainWindow):
         if job["error"] is not None:
             self.mesh_directory_info.setText("Carte MeshCore illisible : %s" % job["error"][:150])
             return
-        self.cfg["mesh_directory"] = {"date": time.time(), "nodes": job["nodes"]}
-        self.mesh_places.set_directory(job["nodes"])
-        self._mesh_map_seen = None                             # les relais déjà vus passer sont à revoir
-        self._show_mesh_directory()
+        self.cfg["mesh_directory"] = {"date": time.time(), "nodes": job["nodes"], "here": {k: job["here"][k] for k in ("lat", "lon")}}
+        self._use_mesh_directory()
         save_config(self.cfg)
 
-    def _show_mesh_directory(self):
+    def _use_mesh_directory(self):
+        """Met l'annuaire en service, ou de côté si « Ma position » n'est plus dans la région où il a été lu : un même code
+        y désigne d'autres relais, et les noms affichés seraient faux.  De retour, il resert sans être relu."""
         saved = self.cfg.get("mesh_directory")
-        if isinstance(saved, dict) and saved.get("date"):
-            self.mesh_directory_info.setText("Annuaire : %d relais proches, lu le %s" % (
-                len(self.mesh_places.directory), time.strftime("%d/%m/%Y", time.localtime(saved["date"]))))
+        if not isinstance(saved, dict) or not saved.get("date"):
+            return
+        if self._my_place is None and (self._mesh_directory_seen or (0,))[0] == id(saved):
+            return                                             # position effacée ou mal écrite : on ne sait pas, rien ne change
+        if not isinstance(saved.get("here"), dict) and self._my_place is not None:      # lu par une version qui ne le notait pas
+            saved["here"] = {k: self._my_place[k] for k in ("lat", "lon")}
+        away = meshdirectory.moved_km(saved.get("here"), self._my_place)
+        near = away <= meshdirectory.MOVED_KM
+        if self._mesh_directory_seen != (id(saved), near):
+            self._mesh_directory_seen = (id(saved), near)
+            self.mesh_places.set_directory(saved.get("nodes") if near else None)
+            self._mesh_map_seen = None                         # les relais déjà vus passer sont à revoir
+        day = time.strftime("%d/%m/%Y", time.localtime(saved["date"]))
+        self.mesh_directory_info.setText("Annuaire : %d relais proches, lu le %s" % (len(self.mesh_places.directory), day) if near else
+                                         "Annuaire mis de côté : lu le %s à %.0f km d'ici.  « Chercher les noms » pour cet endroit." % (day, away))
 
     def on_mesh_rename(self):
         """Donne un nom au relais sélectionné ; accepte aussi un lien de contact MeshCore (QR code de l'application)."""

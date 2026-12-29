@@ -431,12 +431,17 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
   [map.meshcore.io](https://map.meshcore.io) et garde les répéteurs, salons et capteurs à moins de 200 km de *Ma
   position* (`radiolab/meshdirectory.py`). Leurs noms remplacent les codes ; ceux par lesquels un paquet est passé depuis
   moins de 30 jours sont placés sur la carte, avec la mention « carte publique », y compris ceux qui s'annoncent sans
-  donner leur position. Un relais que personne n'y a inscrit garde son code. **Nommer le relais…** donne un nom à la main
+  donner leur position. Un relais que personne n'y a inscrit garde son code. La liste vaut pour l'endroit où elle a été
+  lue : à plus de 50 km de là, elle est mise de côté (un même code y désigne d'autres relais) jusqu'à une nouvelle lecture
+  ou jusqu'au retour. **Nommer le relais…** donne un nom à la main
   au relais cliqué, ou d'après un lien `meshcore://contact/…` (QR code de l'application). La colonne *Signature* dit d'où
   vient le nom ; une annonce reçue l'emporte sur l'annuaire, et un nom donné à la main sur tout.
 - **Annonces falsifiées** : une annonce mal signée est écartée en entier, chemin compris, et comptée dans la ligne d'état du décodeur.
-  Un nœud est reconnu à sa clé publique entière, pas à ses premiers octets. En revanche MeshCore ne signe pas le chemin
-  des paquets : un émetteur malveillant peut toujours y inscrire un relais qui n'a rien relayé.
+  Un nœud est reconnu à sa clé publique entière, pas à ses premiers octets.
+- **Chemins non authentifiés** : chaque relais ajoute lui-même son code au chemin d'un paquet, et rien dans MeshCore ne le
+  protège (ni la signature des annonces, ni le code de contrôle des messages, ni celui des régions). Un émetteur
+  malveillant peut donc y inscrire un relais qui n'a rien relayé. La carte, les trajets et l'infobulle des messages le
+  disent ; « annonce vérifiée », dans la colonne *Signature*, ne vaut que pour l'annonce du nœud.
 - **Trajet d'un message** : double-clic sur un message (ou clic, carte ouverte). La carte trace chaque réception, de
   relais en relais jusqu'à *Ma position*.
   Un pointillé passe par-dessus un relais dont la position est inconnue. L'émetteur n'est pas placé : le message ne
@@ -460,7 +465,9 @@ Boutons de mode **LORA** (SF7, 125 kHz par défaut) et **LORA MeshCore** (869,61
   deux aient le même SF.
 - **Annonces vérifiées** : la signature Ed25519 de chaque annonce est contrôlée avec la clé qu'elle annonce
   (`dsp/ed25519.py`, vérification seule). Une annonce à la signature fausse est signalée et n'entre ni dans
-  la liste des nœuds ni sur la carte. (Une annonce authentique *réémise* telle quelle reste valide.)
+  la liste des nœuds ni sur la carte. (Une annonce authentique *réémise* telle quelle reste valide.) Les clés que
+  personne ne possède, avec lesquelles on peut fabriquer des signatures, sont refusées : c'est plus strict que la
+  RFC 8032 et que les bibliothèques courantes, sans effet sur un vrai nœud.
 - **Traces, recherches de voisins, accusés** : une trace de route montre les relais demandés et le niveau
   noté par chacun ; les recherches de répéteurs voisins et leurs réponses sont lues ; un accusé de réception
   n'affiche que son code (il renvoie à un message privé, qui n'est pas lu).

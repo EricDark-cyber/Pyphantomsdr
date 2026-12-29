@@ -18,7 +18,14 @@ class AudioOutput:
     propre rythme.  Entre les deux, une file d'attente absorbe les irrégularités.
     Si elle dépasse `max_seconds` (les horloges du récepteur et de la carte son
     ne sont jamais parfaitement égales), on jette le plus ancien.
+
+    `underruns` compte les trous qui s'entendent : la file est vide alors que le dernier son joué n'était pas un
+    silence.  Les modes sans son (LoRa, VDL2...) et le squelch fermé fournissent des zéros : s'ils manquent, rien ne
+    s'entend.  Un trou est compté une fois, au moment où il commence, y compris quand la file se vide juste à la fin
+    d'un appel : c'est le cas courant, les paquets du récepteur étant souvent un multiple de ceux de la carte son.
     """
+
+    AUDIBLE = 1.0 / 32768                             # un pas de 16 bits : en dessous, c'est du silence
 
     def __init__(self, rate=48000, max_seconds=0.6, device=None):
         import sounddevice as sd                      # importé ici : le reste fonctionne sans carte son
@@ -26,8 +33,8 @@ class AudioOutput:
         self.queue = collections.deque()
         self.count = 0
         self.lock = threading.Lock()
-        self.underruns = 0                            # trous : le son a manqué ALORS QU'IL Y EN AVAIT À JOUER
-        self.playing = False                          # du son a été fourni et n'est pas encore épuisé
+        self.underruns = 0                            # trous qui s'entendent
+        self.playing = False                          # le dernier paquet joué n'était pas un silence
         self.stream = sd.OutputStream(samplerate=rate, channels=2, dtype="float32",
                                       callback=self._callback, device=device, latency="high")
         self.stream.start()
@@ -36,31 +43,29 @@ class AudioOutput:
         if len(audio) == 0:
             return
         audio = as_stereo(audio)
+        heard = bool(np.max(np.abs(audio)) > self.AUDIBLE)
         with self.lock:
-            self.queue.append(audio)
+            self.queue.append((audio, heard))
             self.count += len(audio)
-            self.playing = True
             while self.count > self.max_samples and len(self.queue) > 1:
-                self.count -= len(self.queue.popleft())
+                self.count -= len(self.queue.popleft()[0])
 
     def _callback(self, outdata, frames, time_info, status):
         out = outdata
         filled = 0
         with self.lock:
             while filled < frames and self.queue:
-                chunk = self.queue[0]
+                chunk, self.playing = self.queue[0]
                 n = min(len(chunk), frames - filled)
                 out[filled:filled + n] = chunk[:n]
                 filled += n
                 if n == len(chunk):
                     self.queue.popleft()
                 else:
-                    self.queue[0] = chunk[n:]
+                    self.queue[0] = (chunk[n:], self.playing)
                 self.count -= n
         if filled < frames:
             out[filled:] = 0.0
-            # Un trou n'est compté qu'au moment où le son s'interrompt.  Un mode sans son (LoRa, VDL2...) ne fournit
-            # rien : ce silence-là n'est pas un défaut, et ne fait plus grimper le compteur.
             if self.playing:
                 self.underruns += 1
                 self.playing = False

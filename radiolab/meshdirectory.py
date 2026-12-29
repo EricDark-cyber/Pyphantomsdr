@@ -20,6 +20,7 @@ URLS = ("https://map.meshcore.io/api/v1/nodes", "https://map.meshcore.dev/api/v1
 USER_AGENT = "PyPhantomSDR/1.0 (+https://github.com/EricDark-cyber/Pyphantomsdr)"
 MAX_BYTES = 120 * 1024 * 1024
 RADIUS_KM = 200.0
+MOVED_KM = 50.0                                              # au-delà, la liste lue ne couvre plus assez les alentours
 TYPES = {2: "répéteur", 3: "serveur de salon", 4: "capteur"}
 
 
@@ -27,6 +28,14 @@ def distance_km(lat1, lon1, lat2, lon2):
     a, b = math.radians(lat1), math.radians(lat2)
     h = math.sin((b - a) / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 12742.0 * math.asin(math.sqrt(min(h, 1.0)))
+
+
+def moved_km(there, here):
+    """Distance entre l'endroit où l'annuaire a été lu et ma position ; 0 si l'un des deux n'est pas connu."""
+    try:
+        return distance_km(float(there["lat"]), float(there["lon"]), here["lat"], here["lon"])
+    except (KeyError, TypeError, ValueError):
+        return 0.0
 
 
 def _first(node, *names):
