@@ -252,6 +252,7 @@ class NodeBook:
     ignoré en entier.  Cela ne protège pas les chemins : MeshCore ne les signe dans aucun paquet."""
 
     LIMIT = 500
+    NEAR = 3600.0                                            # une réception proche reste celle du tableau pendant une heure
 
     def __init__(self):
         self.entries = {}                                    # identifiant -> dictionnaire
@@ -262,7 +263,7 @@ class NodeBook:
 
     def _touch(self, ident, now, **values):
         entry = self.entries.pop(ident, None) or {"id": ident, "name": ident, "type": "relais", "lat": None, "lon": None,
-                                                  "snr": None, "hops": None, "count": 0, "last": now, "signed": None}
+                                                  "snr": None, "hops": None, "near": now, "count": 0, "last": now, "signed": None}
         entry.update(values, last=now, count=entry["count"] + 1)
         self.entries[ident] = entry                          # remis à la fin : le plus récent est le dernier
         while len(self.entries) > self.LIMIT:
@@ -290,20 +291,22 @@ class NodeBook:
             self.codes.pop(next(iter(self.codes)))
         if advert:
             ident = advert["key"].hex()
-            values = {"name": advert["name"] or ident[:8], "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"], "hops": len(hops),
+            values = {"name": advert["name"] or ident[:8], "type": advert["type_name"], "lat": advert["lat"], "lon": advert["lon"],
                       "signed": advert.get("signed")}
-            if not hops:
-                values["snr"] = snr_db
             for short in [i for i, e in self.entries.items() if e["type"] == "relais" and len(i) >= 4 and ident.startswith(i)]:
                 old = self.entries.pop(short)                # relais déjà entendu : on connaît maintenant son nom
-                values.setdefault("snr", old["snr"])
                 self.entries.setdefault(ident, dict(old, id=ident))
+            # Niveau et distance décrivent la même réception : la plus proche de la dernière heure.  Un nœud entendu en
+            # direct l'est encore une seconde plus tard, quand un relais répète son annonce.
+            known = self.entries.get(ident)
+            if known is None or known["hops"] is None or len(hops) <= known["hops"] or now - known["near"] > self.NEAR:
+                values.update(hops=len(hops), snr=None if hops else snr_db, near=now)
             self._touch(ident, now, **values)
             if not hops:
                 self._level(now, ident, snr_db)
         if hops:
             relay = self._relay(hops[-1])
-            self._touch(relay, now, snr=snr_db, hops=0)
+            self._touch(relay, now, snr=snr_db, hops=0, near=now)
             self._level(now, relay, snr_db)
 
     def _level(self, now, ident, snr_db):
