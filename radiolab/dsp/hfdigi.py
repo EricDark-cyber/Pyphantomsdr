@@ -6,7 +6,9 @@ bien assez pour des signaux de quelques dizaines de hertz de large.
 """
 import collections
 import numpy as np
-from .filters import StreamFIR, lowpass_taps, taps_for_transition
+from .baseband import Baseband
+from .cw import MORSE, CWDecoder  # noqa: F401  (MORSE : repris par pyphantom et les tests)
+from .filters import StreamFIR
 
 # Varicode du PSK31 (spécification de G3PLX), caractères ASCII 0 à 127
 VARICODE = """1010101011 1011011011 1011101101 1101110111 1011101011 1101011111 1011101111 1011111101
@@ -26,36 +28,6 @@ _VARICODE = {code: chr(i) for i, code in enumerate(VARICODE)}
 # Baudot / ITA2 : l'indice est la valeur des 5 bits, premier bit émis = poids faible
 _LETTERS = "\x00E\nA SIU\rDRJNFCKTZLWHYPQOBG\x0eMXV\x0f"
 _FIGURES = "\x003\n- '87\r\x054\x07,!:(5+)2#6019?&\x0e./=\x0f"
-
-MORSE = {".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F", "--.": "G", "....": "H",
-         "..": "I", ".---": "J", "-.-": "K", ".-..": "L", "--": "M", "-.": "N", "---": "O", ".--.": "P",
-         "--.-": "Q", ".-.": "R", "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
-         "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2", "...--": "3", "....-": "4",
-         ".....": "5", "-....": "6", "--...": "7", "---..": "8", "----.": "9", ".-.-.-": ".", "--..--": ",",
-         "..--..": "?", "-..-.": "/", "-...-": "=", ".-.-.": "+", "-....-": "-", ".--.-.": "@", "---...": ":",
-         ".----.": "'", "-.--.": "(", "-.--.-": ")", "...-.-": "<SK>", "-.-.-": "<KA>", ".-...": "<AS>"}
-
-
-class Baseband:
-    """Ramène la fréquence audio `center` à 0 Hz et réduit le débit en gardant une résolution suffisante."""
-
-    def __init__(self, fs, center, cutoff, transition, min_fs_out=None):
-        self.fs = fs
-        self.D = max(int(round(fs / 500.0)), 1)
-        if min_fs_out is not None:
-            self.D = min(self.D, max(1, int(fs / float(min_fs_out))))
-        self.fs_out = fs / self.D
-        self.center = float(center)
-        self.phi = 0.0
-        self.fir = StreamFIR(lowpass_taps(cutoff, fs, taps_for_transition(fs, transition)), self.D)
-
-    def process(self, audio):
-        w = 2 * np.pi * self.center / self.fs
-        n = len(audio)
-        lo = np.exp(-1j * (self.phi + w * np.arange(n))).astype(np.complex64)
-        self.phi = float((self.phi + w * n) % (2 * np.pi))
-        # on garde le complexe : jeter la partie imaginaire ici (astype float32) casserait le signal
-        return self.fir.process(np.asarray(audio) * lo)
 
 
 class PSKDecoder:
@@ -326,106 +298,6 @@ class RTTYDecoder:
                 self.figures = False                                       # retour aux lettres après une espace
             if ch >= " " or ch in "\r\n":
                 self.emit(ch)
-
-
-class CWDecoder:
-    """Morse : mesure la durée des signaux et des silences, et s'adapte à la vitesse de l'opérateur."""
-
-    def __init__(self, fs, center, emit):
-        self.emit = emit
-        self.bb = Baseband(fs, center, 60.0, 120.0)
-        self.dt = 1000.0 / self.bb.fs_out                                  # millisecondes par échantillon
-        self.smooth = StreamFIR(np.ones(4) / 4)
-        self.peak, self.floor = 0.0, None
-        self.warm = []
-        self.key = False
-        self.run = 0.0                                                     # durée de l'état courant (ms)
-        self.dot = 60.0                                                    # durée d'un point (60 ms = 20 mots/min)
-        self.recent = collections.deque(maxlen=16)
-        self.marks = []
-        self.spaced = True
-        self.auto_speed = True
-        self.manual_thr = None                                             # seuil imposé (amplitude), ou None = automatique
-        self.history = collections.deque(maxlen=1500)                      # enveloppe en dB (100 points par seconde)
-        self.thr_db = None                                                 # seuil en vigueur, pour l'affichage
-        self._count = 0
-
-    def set_speed(self, wpm):
-        """Vitesse imposée en mots par minute, ou None pour l'estimation automatique."""
-        self.auto_speed = wpm is None
-        if wpm is not None:
-            self.dot = 1200.0 / float(wpm)
-
-    def set_threshold_db(self, db):
-        """Seuil imposé (dB, même échelle que le tracé), ou None pour le seuil automatique."""
-        self.manual_thr = None if db is None else 10.0 ** (db / 20.0)
-
-    def wpm(self):
-        return 1200.0 / self.dot
-
-    def process(self, audio):
-        env = np.abs(self.smooth.process(self.bb.process(audio)))
-        for v in env:
-            # niveau du bruit : quartile inférieur de l'enveloppe, suivi pas à pas (le manipulateur est
-            # levé plus de la moitié du temps, ce quartile tombe donc toujours dans les silences)
-            self.peak = max(self.peak * 0.9995, v)
-            if self.floor is None:                                         # mise en route : première estimation
-                self.warm.append(float(v))
-                if len(self.warm) < 300:
-                    continue
-                self.floor = float(np.percentile(self.warm[50:], 25)) + 1e-30
-            self.floor *= (1 - 0.003) if v < self.floor else (1 + 0.001)
-            self._count += 1
-            if self._count % 5 == 0:
-                self.history.append(20 * np.log10(v + 1e-12))
-            if self.manual_thr is not None:
-                thr = self.manual_thr
-                on = v > thr * (1.0 if not self.key else 0.85)
-            else:
-                # le seuil suit le signal le plus fort récent, mais ne descend jamais dans le bruit :
-                # entre deux émissions, les pointes du bruit ne doivent pas être prises pour des points
-                thr = max(self.floor + 0.45 * (self.peak - self.floor), 8.0 * self.floor)   # au moins 18 dB au-dessus du bruit
-                on = v > thr * (1.0 if not self.key else 0.75)
-            self.thr_db = 20 * np.log10(thr + 1e-12)
-            self.run += self.dt
-            if on != self.key:
-                if self.key:
-                    if self.run >= 12.0:                                   # fin d'un signal
-                        self.marks.append(self.run)
-                        self.recent.append(self.run)
-                        self._update_speed()
-                else:
-                    if self.run > 2.0 * self.dot:                          # silence long : le caractère est fini
-                        self._flush(self.run)
-                self.key, self.run = on, 0.0
-            elif not self.key and self.marks and self.run > 5.0 * self.dot:
-                self._flush(self.run)
-            elif not self.key and not self.spaced and self.run > 5.0 * self.dot:
-                self.emit(" ")
-                self.spaced = True
-
-    def _update_speed(self):
-        s = sorted(self.recent)
-        if len(s) < 3 or not self.auto_speed:
-            return
-        ratios = [s[i + 1] / s[i] for i in range(len(s) - 1)]
-        i = int(np.argmax(ratios))
-        if ratios[i] >= 1.7:                                               # deux familles : points et traits
-            dot = float(np.mean(s[:i + 1]))
-        else:                                                              # une seule famille : laquelle ?
-            mean = float(np.mean(s))
-            dot = mean / 3.0 if 2.0 * self.dot < mean < 4.5 * self.dot else mean
-        self.dot = float(np.clip(0.5 * self.dot + 0.5 * dot, 20.0, 240.0))  # 5 à 60 mots par minute
-
-    def _flush(self, gap):
-        if self.marks:
-            code = "".join("-" if d > 2.0 * self.dot else "." for d in self.marks)
-            self.emit(MORSE.get(code, "?"))
-            self.marks = []
-            self.spaced = False
-        if gap > 5.0 * self.dot and not self.spaced:
-            self.emit(" ")
-            self.spaced = True
 
 
 KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)

@@ -51,6 +51,13 @@ def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0, fs=FS, offset=
     return 0.02 * np.exp(1j * phase)
 
 
+def cw_noise(x, snr_db, seed=0):
+    """Bruit réglé sur le niveau touche enfoncée, et non sur la moyenne : les silences ne comptent pas."""
+    r = np.random.default_rng(seed)
+    sigma = 0.02 * np.sqrt(10 ** (-snr_db / 10) * FS / 2500.0 / 2)
+    return (x + sigma * (r.standard_normal(len(x)) + 1j * r.standard_normal(len(x)))).astype(np.complex64)
+
+
 def cw_signal(text, wpm, f_rf):
     inv = {v: k for k, v in MORSE.items()}
     dot = int(FS * 1.2 / wpm)
@@ -61,7 +68,7 @@ def cw_signal(text, wpm, f_rf):
                 key += [1] * (dot if el == "." else 3 * dot) + [0] * dot
             key += [0] * (2 * dot)
         key += [0] * (4 * dot)
-    key = np.array(key + [0] * (10 * dot), dtype=np.float64)
+    key = np.array(key + [0] * int(1.6 * FS), dtype=np.float64)      # le décodeur juge un signe avec ce qui le suit : une seconde environ
     k = np.hanning(int(FS * 0.005)); key = np.convolve(key, k / k.sum(), "same")   # fronts adoucis (5 ms)
     return 0.02 * key * np.exp(2j * np.pi * f_rf * np.arange(len(key)) / FS)
 
@@ -174,11 +181,12 @@ def test_rtty_polarity():
     assert text in decode(add_noise(lsb, 20), "LSB", "RTTY45")
 
 
-@pytest.mark.parametrize("wpm,snr", [(20, 30), (12, 15), (30, 12), (20, 6)])
+@pytest.mark.parametrize("wpm,snr", [(20, 30), (12, 15), (30, 12), (40, 12), (20, 6), (20, -3), (12, -6), (30, -3)])
 def test_cw(wpm, snr):
+    """À -3 dB dans 2,5 kHz (l'ancien décodeur demandait +3 dB), premier signe compris."""
     text = "CQ CQ DE F4TEST F4TEST K"
-    out = decode(add_noise(cw_signal(text, wpm, OFF), snr, seed=wpm), "CW", "CW")      # mode CW : note de 700 Hz
-    assert "DE F4TEST F4TEST K" in out, repr(out)                                      # les premiers signes servent au réglage de vitesse
+    out = decode(cw_noise(cw_signal(text, wpm, OFF), snr, seed=wpm), "CW", "CW")       # mode CW : note de 700 Hz
+    assert out.strip() == text, repr(out)
 
 
 def test_cw_in_usb_and_speed():
@@ -291,3 +299,94 @@ def test_psk_squelch(kind, baud, block):
     seen = len("".join(out))
     feed(sigma * rng.standard_normal(int(120 * fs)))
     assert not d.open and len("".join(out)) - seen <= 3, "".join(out)[seen:]      # au plus la fin de la dernière lettre
+
+
+# --------------------------------------------------------------------------------------------- morse, directement sur le son
+CW_FS = 12500.0
+
+
+def cw_audio(text, wpm, f=1000.0, hand=0.0, ratio=3.0, fade_db=0.0, seed=0, tail=2.0):
+    """Son d'un manipulateur : `hand` = irrégularité (0,1 = 10 %), `ratio` = longueur d'un trait en points."""
+    r = np.random.default_rng(seed)
+    dot, inv = 1.2 / wpm, {v: k for k, v in MORSE.items()}
+    uneven = lambda d: d * np.exp(hand * r.standard_normal())
+    parts = [(0, 1.0)]
+    for word in text.split(" "):
+        for ch in word:
+            for el in inv[ch]:
+                parts += [(1, uneven(dot if el == "." else ratio * dot)), (0, uneven(dot))]
+            parts.append((0, uneven(2 * dot)))
+        parts.append((0, uneven(4 * dot)))
+    parts.append((0, tail))
+    key = np.concatenate([np.full(int(d * CW_FS), k, dtype=np.float64) for k, d in parts])
+    k = np.hanning(64); key = np.convolve(key, k / k.sum(), "same")
+    t = np.arange(len(key)) / CW_FS
+    return key * 10 ** (-fade_db / 20 * (0.5 - 0.5 * np.cos(2 * np.pi * t / 7.0))) * np.cos(2 * np.pi * f * t)
+
+
+def cw_read(x, snr_db=None, seed=0, block=1250, wpm=None, threshold_db=None):
+    x = np.asarray(x, dtype=np.float64)
+    if snr_db is not None:
+        x = x + np.sqrt(0.5 * 10 ** (-snr_db / 10) * (CW_FS / 2) / 2500.0) * np.random.default_rng(seed).standard_normal(len(x))
+    out = []
+    d = make_decoder("CW", CW_FS, 1000.0, out.append)
+    d.set_speed(wpm); d.set_threshold_db(threshold_db)
+    for i in range(0, len(x), block):
+        d.process((0.05 * x[i:i + block]).astype(np.float32))
+    return "".join(out), d
+
+
+@pytest.mark.parametrize("name,options,snr", [
+    ("traits longs", dict(wpm=20, ratio=4.0), 3), ("traits courts", dict(wpm=20, ratio=2.5), 3), ("très lent", dict(wpm=7), 0),
+    ("à la main", dict(wpm=18, hand=0.1), 5), ("mal calé de 30 Hz", dict(wpm=20, f=1030.0), 0), ("évanouissement de 15 dB", dict(wpm=20, fade_db=15.0), 12)])
+def test_cw_as_people_send_it(name, options, snr):
+    text = "CQ CQ DE F4TEST F4TEST PSE K"
+    out, d = cw_read(cw_audio(text, **options), snr, seed=1)
+    assert out.strip() == text, (name, out)
+    assert abs(d.wpm() - options["wpm"]) < 0.25 * options["wpm"]
+
+
+def test_cw_two_stations_answering_each_other():
+    """Deux vitesses, deux notes, deux forces : chaque réponse est relue depuis son premier signe."""
+    a = cw_audio("CQ DE F4ABC F4ABC K", 18, 1000.0, hand=0.05, seed=1)
+    b = 0.5 * cw_audio("F4ABC DE G3XYZ G3XYZ K", 28, 1018.0, seed=2)
+    out, _ = cw_read(np.concatenate([a, b]), 8, seed=1)
+    assert "CQ DE F4ABC F4ABC K" in out and "F4ABC DE G3XYZ G3XYZ K" in out.split("K", 1)[1], out
+
+
+def test_cw_with_another_signal_close_by():
+    a, b = cw_audio("CQ CQ DE F4TEST F4TEST PSE K", 22), 0.5 * cw_audio("QRL DE DL1AA DL1AA", 26, 1040.0, seed=4)
+    a[:len(b)] += b[:len(a)]
+    out, _ = cw_read(a, 5, seed=2)
+    assert out.strip() == "CQ CQ DE F4TEST F4TEST PSE K", out
+
+
+def test_cw_writes_nothing_without_morse():
+    n = int(60 * CW_FS); t = np.arange(n) / CW_FS
+    r = np.random.default_rng(3)
+    white = r.standard_normal(n)
+    clicks = white.copy()
+    for i in r.integers(0, n - 200, 60):
+        clicks[i:i + 60] *= r.uniform(5, 60)
+    swell = white * 10 ** (0.5 * np.sin(2 * np.pi * t / 5))
+    voice = 0.02 * white + sum(np.cos(2 * np.pi * np.cumsum(h * (140 + 30 * np.sin(2 * np.pi * 0.7 * t))) / CW_FS) / h
+                               for h in range(1, 15)) * (np.sin(2 * np.pi * 2.3 * t) > -0.3)
+    for name, x in (("bruit", white), ("claquements", clicks), ("souffle variable", swell), ("voix", voice),
+                    ("porteuse", white + 0.5 * np.cos(2 * np.pi * 1003 * t)), ("silence", np.zeros(n))):
+        out, _ = cw_read(x)
+        assert len(out.replace(" ", "")) <= 2, (name, out)
+
+
+def test_cw_does_not_depend_on_block_size():
+    x = cw_audio("CQ DE F4TEST K", 20)
+    texts = {cw_read(x, 5, seed=5, block=b)[0] for b in (300, 1250, 12500)}
+    assert texts == {"CQ DE F4TEST K "}
+
+
+def test_cw_manual_settings():
+    x = cw_audio("CQ CQ DE F4TEST F4TEST K", 20)
+    out, d = cw_read(x, 15, wpm=20)
+    assert out.strip() == "CQ CQ DE F4TEST F4TEST K" and d.wpm() == 20
+    out, d = cw_read(x, 15, threshold_db=-38.0)                      # la note est à -32 dB : seuil 6 dB plus bas
+    assert out.strip() == "CQ CQ DE F4TEST F4TEST K" and d.thr_db == pytest.approx(-38.0, abs=0.01)
+    assert cw_read(x, 15, threshold_db=0.0)[0] == ""
