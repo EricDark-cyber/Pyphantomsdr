@@ -168,6 +168,7 @@ class Receiver:
         self.notches, self.bass_db, self.treble_db = [], 0.0, 0.0
         self.digi_kind, self.digi_center, self.digi_reverse = None, 1000.0, False
         self.digi_shift = 170.0
+        self.digi_format = "auto"        # Olivia, Contestia : "8/250"... ou recherche automatique
         self.lora_config = {
             "LORA": {"bandwidth": 125000.0, "spreading_factor": 7, "cr": 4, "preamble": 8, "meshcore": False},
             "LORA_MESH": {"bandwidth": float(MESH_CORE_RADIO_PRESET["bandwidth"]),
@@ -265,8 +266,9 @@ class Receiver:
             self.anf_enabled = bool(enabled)
             self._apply_audio_options()
 
-    def set_digi(self, kind, center=None, reverse=None, shift=None):
-        """Décodeur HF : None, "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal, `shift` = écartement RTTY."""
+    def set_digi(self, kind, center=None, reverse=None, shift=None, fmt=None):
+        """Décodeur HF : None, "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal, `shift` = écartement RTTY,
+        `fmt` = format Olivia ou Contestia."""
         with self.lock:
             self.digi_kind = kind
             if center is not None:
@@ -275,6 +277,8 @@ class Receiver:
                 self.digi_reverse = bool(reverse)
             if shift is not None:
                 self.digi_shift = float(shift)
+            if fmt is not None:
+                self.digi_format = str(fmt)
             self._make_digi()
 
     def set_tetra_voice(self, enabled):
@@ -398,7 +402,7 @@ class Receiver:
             mark_high = (self.mode != "LSB") != self.digi_reverse
             fs = self.fs1 if self.digi_kind in ("AIS", "M17") else self.fs2
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),
-                                     self.digi_text.append, mark_high, shift=self.digi_shift)
+                                     self.digi_text.append, mark_high, shift=self.digi_shift, fmt=self.digi_format)
             if self.digi is not None and self.digi_kind == "M17":
                 self.digi.input_scale = 800.0
             if self.digi is not None and self.digi_kind == "CW":

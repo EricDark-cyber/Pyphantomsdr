@@ -484,7 +484,8 @@ def _audio_decoder(dec, emit):
     return dec
 
 
-def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
+def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0, fmt="auto"):
+    """Décodeur du mode `kind`.  `fmt` : format Olivia ou Contestia ("8/250"...), ou "auto" pour chercher les formats usuels."""
     if kind == "PSK31":
         return PSKDecoder(fs, center, 31.25, emit)
     if kind == "PSK63":
@@ -540,9 +541,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
         from .m17 import M17Decoder
         return M17Decoder(fs, center=center, emit=emit)
     if kind in ("OLIVIA", "CONTESTIA"):
-        from .olivia import ContestiaDecoder, OliviaDecoder
+        from .olivia import USUAL, ContestiaDecoder, OliviaDecoder
         cls = ContestiaDecoder if kind == "CONTESTIA" else OliviaDecoder
-        return cls(fs=fs, center=center, emit=emit, tones=16, bandwidth=1500)
+        return cls(fs=fs, center=center, emit=emit, formats=USUAL if fmt in (None, "", "auto") else (fmt,))
     if kind == "JT65":
         from .jt65 import JT65Decoder
         return JT65Decoder(fs, center, emit)

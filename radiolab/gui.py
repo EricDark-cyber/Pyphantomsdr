@@ -18,6 +18,7 @@ pg.setConfigOptions(antialias=False, useOpenGL=True)
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
 from .dsp.receiver import IQ_ANALYSIS_MODES
 from .dsp.hfdigi import DRAFTS, JS8_SUBMODES
+from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -1591,8 +1592,8 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
                            ("JS8Call Turbo", "JS8TURBO"), ("JS8Call Slow", "JS8SLOW"), ("JS8Call Ultra", "JS8ULTRA"),
                            ("Heure : DCF77 (77,5 kHz)", "DCF77"), ("Heure : Allouis (162 kHz)", "ALS162"),
-                           ("Olivia 16/1500", "OLIVIA"),
-                           ("Contestia 16/1500", "CONTESTIA"),
+                           ("Olivia (textes en signal faible, en USB)", "OLIVIA"),
+                           ("Contestia (Olivia, deux fois plus rapide)", "CONTESTIA"),
                            # Ébauches : ces modes ne sont pas encore décodés (voir radiolab/dsp/hfdigi.py, DRAFTS).
                            # Ils restent visibles pour mémoire, mais n'affichent rien d'inventé.
                            ("JT65 (signaux faibles)", "JT65"),
@@ -1612,6 +1613,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_shift = QtWidgets.QSpinBox(); self.digi_shift.setRange(50, 2000); self.digi_shift.setSuffix(" Hz")
         self.digi_shift.setSingleStep(10); self.digi_shift.setValue(170); self.digi_shift.setKeyboardTracking(False)
         self.digi_shift.valueChanged.connect(self.on_decoders)
+        self.digi_format = QtWidgets.QComboBox()
+        self.digi_format.addItem("Automatique (formats usuels)", "auto")
+        for name in OLIVIA_FORMATS:
+            self.digi_format.addItem("%s : %s tonalités, %s Hz" % ((name,) + tuple(name.split("/"))), name)
+        self.digi_format.setToolTip("Automatique : 4/125, 4/250, 8/250, 8/500, 16/500, 16/1000 et 32/1000 sont cherchés ensemble.\n"
+                                    "La fréquence audio est le milieu du signal, à 100 Hz près.")
+        self.digi_format.currentIndexChanged.connect(self.on_decoders)
         self.digi_rev = QtWidgets.QCheckBox("Inverser mark / space (RTTY)"); self.digi_rev.toggled.connect(self.on_decoders)
         self.cw_auto_speed = QtWidgets.QCheckBox("CW : vitesse automatique"); self.cw_auto_speed.setChecked(True)
         self.cw_wpm = QtWidgets.QSpinBox(); self.cw_wpm.setRange(5, 60); self.cw_wpm.setValue(20)
@@ -1627,7 +1635,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                 "(fax, SSTV) sous la cascade. Fax et SSTV : en USB, cliquer au milieu du signal.")
         hint.setWordWrap(True)
         form.addRow("Mode", self.digi_kind); form.addRow("Fréquence audio", self.digi_center)
-        form.addRow("Shift RTTY", self.digi_shift)
+        form.addRow("Shift RTTY", self.digi_shift); form.addRow("Format Olivia, Contestia", self.digi_format)
         form.addRow(self.digi_rev)
         form.addRow(self.cw_auto_speed); form.addRow("Vitesse", self.cw_wpm)
         self.digi_clear2 = QtWidgets.QPushButton("Effacer le texte décodé")
@@ -2416,7 +2424,8 @@ class MainWindow(QtWidgets.QMainWindow):
             rx = self.radio.rx
             rx.set_pocsag(self.pocsag.isChecked())
             rx.set_raw_output(self.raw.isChecked())
-            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), self.digi_rev.isChecked(), self.digi_shift.value())
+            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), self.digi_rev.isChecked(), self.digi_shift.value(),
+                        self.digi_format.currentData())
             rx.set_cw_options(None if self.cw_auto_speed.isChecked() else self.cw_wpm.value(),
                               None if self.cw_auto_thr.isChecked() else float(self.cw_thr.value()))
         tetra = self.current_mode() == "TETRA"
