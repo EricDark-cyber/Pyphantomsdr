@@ -531,10 +531,7 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0):
         from .timesignals import ALS162Decoder
         return ALS162Decoder(fs, center, emit)
     if kind == "WSPR":                            # balises de faible puissance, autour de 1500 Hz audio
-        try:
-            from cpp_dsp.python_wrapper import WSPRDecoder
-        except ImportError:
-            from .wspr import WSPRDecoder
+        from .wspr import WSPRDecoder
         return WSPRDecoder(fs, emit)              # le décodeur WSPR émet directement via le callback
     if kind == "M17":
         from .m17 import M17Decoder

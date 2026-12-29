@@ -228,6 +228,35 @@ et s'il change au plus 36 bits reçus sur 174. Mesuré : sur une réception rée
 (21 décembre 2026, 2 min 40 s), 20 messages au lieu de 18, dont le seul que WSJT-X lisait et pas
 RadioLab ; rien d'inventé sur 30 minutes de bruit.
 
+## WSPR : les balises de quelques milliwatts
+
+Des milliers de radioamateurs émettent toutes les quelques minutes leur indicatif, leur locator et leur puissance :
+la liste reçue montre où la propagation porte.
+
+1. Mode **USB**, filtre par défaut, sur l'une de ces fréquences : 3,5686 ; 5,2872 ; 7,0386 ; 10,1387 ; **14,0956** ;
+   18,1046 ; 21,0946 ; 24,9246 ; 28,1246 MHz. Les balises sont alors entre 1400 et 1600 Hz dans le son.
+2. Panneau « Décodeurs » → **WSPR**. L'horloge de l'ordinateur doit être juste à deux secondes près.
+3. Les émissions durent 1 min 51 s et commencent aux minutes paires ; les lignes arrivent juste après la minute paire
+   suivante : `14:32  -21 dB  1487.3 Hz  F4ABC  JN18 23 dBm` (heure UTC, niveau, fréquence audio, message).
+
+Le décodeur (`radiolab/dsp/wspr.py`) suit le protocole de K1JT : le message d'exemple du guide officiel est codé à
+l'identique (paquet de 50 bits, début des symboles, polynômes, entrelacement). Sont lus aussi les indicatifs composés
+(`EA8/F4ABC`) et les locators à 6 signes ; `<...>` remplace un indicatif qui n'a pas encore été entendu en clair.
+
+| Mesure (signaux de synthèse) | |
+|---|---|
+| Une balise sur deux lue à | -31 dB dans 2500 Hz (le chiffre annoncé par WSJT-X) |
+| Avec un évanouissement lent (0,1 Hz) | 19 sur 24 à -29 dB |
+| 16 balises à 11,5 Hz l'une de l'autre, à -26 dB | 16 lues |
+| 25 heures de bruit, de porteuses et de signaux abîmés | aucun faux message |
+| Calcul | 2 à 6 s toutes les 2 minutes, dans un fil à part |
+
+WSPR n'a pas de contrôle d'erreur : une ligne n'est affichée que si le signal ressemble assez au message relu.
+
+**Avant décembre 2026, ce décodeur ne pouvait lire aucune vraie balise** : son code, sa synchronisation et ses
+indicatifs étaient inventés, et ses essais passaient parce que son émetteur d'essai avait les mêmes erreurs. La version
+C++, copie du même protocole, a été retirée.
+
 ## HFDL : les avions en ondes courtes
 
 Au-dessus des océans, les avions échangent avec une quinzaine de stations au sol : connexions,
