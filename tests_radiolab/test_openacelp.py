@@ -5,6 +5,7 @@ import tempfile
 import numpy as np
 import pytest
 
+from radiolab.dsp import openacelp
 from radiolab.dsp.openacelp import OpenACELPDecoder, serial_frame
 from radiolab.dsp.tetra_voice import TetraVoiceDecoder
 
@@ -23,6 +24,26 @@ def test_serial_frame_validates_length_and_binary_values():
         serial_frame(np.zeros(136, dtype=np.uint8))
     with pytest.raises(ValueError):
         serial_frame(np.full(137, 2, dtype=np.uint8))
+
+
+def test_library_candidates_include_pyinstaller_locations(monkeypatch, tmp_path):
+    bundle = tmp_path / "_internal"
+    executable = tmp_path / "PyPhantom.exe"
+    monkeypatch.setattr(openacelp.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(openacelp.sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setattr(openacelp.sys, "executable", str(executable), raising=False)
+
+    candidates = openacelp._library_candidates(None)
+    bundled = str(bundle / "openacelp_adapter.dll")
+    beside_executable = str(tmp_path / "openacelp_adapter.dll")
+    assert bundled in candidates and beside_executable in candidates
+    assert candidates.index(bundled) < candidates.index(beside_executable)
+
+
+def test_library_candidates_keep_explicit_overrides(monkeypatch):
+    monkeypatch.setenv("OPENACELP_ADAPTER", "environment.dll")
+    assert openacelp._library_candidates(None) == ["environment.dll"]
+    assert openacelp._library_candidates("explicit.dll") == ["explicit.dll"]
 
 
 def test_openacelp_c_adapter_matches_cli():

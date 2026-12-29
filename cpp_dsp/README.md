@@ -120,6 +120,8 @@ cmake --build . --target openacelp_adapter
 
 The resulting library is `libopenacelp_adapter.so`, `openacelp_adapter.dll`, or the platform equivalent in `build/`. Set `OPENACELP_ADAPTER` to its full path if it is not in the default build directory.
 
+For a Windows executable, configure `OPENACELP_ENABLE=ON` before running `fabriquer_exe.bat`. When the adapter is present, `PyPhantom.spec` includes it in the PyInstaller bundle. Frozen applications search `sys._MEIPASS` and the executable directory, so the target PC does not need the source `cpp_dsp/build` tree.
+
 ```python
 from radiolab.dsp.openacelp import OpenACELPDecoder
 

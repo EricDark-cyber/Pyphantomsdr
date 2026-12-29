@@ -34,6 +34,12 @@ def test_pyinstaller_hiddenimports_cover_radiolab_gui():
         assert mod in spec, mod
 
 
+def test_pyinstaller_embeds_openacelp_adapter():
+    spec = _read("PyPhantom.spec")
+    assert "openacelp_adapter.dll" in spec
+    assert "libopenacelp_adapter.dll" in spec
+
+
 def test_pyphantom_bat_launcher():
     bat = _read("PyPhantom.bat")
     assert "%~dp0" in bat                      # se lance depuis n'importe quel dossier
