@@ -235,7 +235,7 @@ la liste reçue montre où la propagation porte.
 
 1. Mode **USB**, filtre par défaut, sur l'une de ces fréquences : 3,5686 ; 5,2872 ; 7,0386 ; 10,1387 ; **14,0956** ;
    18,1046 ; 21,0946 ; 24,9246 ; 28,1246 MHz. Les balises sont alors entre 1400 et 1600 Hz dans le son.
-2. Panneau « Décodeurs » → **WSPR**. L'horloge de l'ordinateur doit être juste à deux secondes près.
+2. Panneau « Décodeurs » → **WSPR**. L'horloge de l'ordinateur doit être juste à deux ou trois secondes près.
 3. Les émissions durent 1 min 51 s et commencent aux minutes paires ; les lignes arrivent juste après la minute paire
    suivante : `14:32  -21 dB  1487.3 Hz  F4ABC  JN18 23 dBm` (heure UTC, niveau, fréquence audio, message).
 
@@ -250,6 +250,10 @@ l'identique (paquet de 50 bits, début des symboles, polynômes, entrelacement).
 | 16 balises à 11,5 Hz l'une de l'autre, à -26 dB | 16 lues |
 | 25 heures de bruit, de porteuses et de signaux abîmés | aucun faux message |
 | Calcul | 2 à 6 s toutes les 2 minutes, dans un fil à part |
+
+**Première réception réelle** (KiwiSDR de F6ABJ, 7,0386 MHz, 30 décembre 2026, périodes de 15:40 et 15:42 UTC) : 36 lignes
+lues, dont les 10 que le KiwiSDR affichait au moment de la capture. Mêmes fréquences à 1 Hz près, niveaux 1 à 2 dB plus bas.
+Rien n'est lu quand on inverse le même enregistrement en fréquence ou en temps.
 
 WSPR n'a pas de contrôle d'erreur : une ligne n'est affichée que si le signal ressemble assez au message relu.
 
