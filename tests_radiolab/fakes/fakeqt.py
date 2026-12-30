@@ -166,6 +166,16 @@ class TextEdit(Widget):
     def clear(self): self.text_ = ""
 
 
+class ListItem:
+    """Ligne de liste : son texte et ses données, pour que les tests lisent ce qui est vraiment affiché."""
+    def __init__(self, text="", *a): self._text, self._data, self.tip = text, {}, ""
+    def text(self): return self._text
+    def setData(self, role, value): self._data["donnée"] = value
+    def data(self, role): return self._data.get("donnée")
+    def setToolTip(self, tip): self.tip = tip
+    def setForeground(self, color): pass
+
+
 class ListWidget(Widget):
     def __init__(self, *a, **k):
         self.rows, self._row = [], -1
@@ -173,6 +183,8 @@ class ListWidget(Widget):
     def count(self): return len(self.rows)
     def clear(self): self.rows = []
     def addItem(self, s): self.rows.append(s)
+    def item(self, i): return self.rows[i] if 0 <= i < len(self.rows) else None
+    def takeItem(self, i): return self.rows.pop(i)
     def currentRow(self): return self._row
     def row(self, item): return item
 
@@ -235,7 +247,7 @@ class InputDialog:
 def install():
     qtw = types.SimpleNamespace(
         QMainWindow=MainWindowBase, QSpinBox=Valued, QDoubleSpinBox=DoubleValued, QSlider=Valued, QPushButton=Button, QCheckBox=Button,
-        QComboBox=Combo, QListWidget=ListWidget, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QTextEdit=TextEdit, QLineEdit=LineEdit,
+        QComboBox=Combo, QListWidget=ListWidget, QListWidgetItem=ListItem, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QTextEdit=TextEdit, QLineEdit=LineEdit,
         QFileDialog=FileDialog, QMessageBox=MessageBox,
         QInputDialog=InputDialog, QTabWidget=TabWidget, QLCDNumber=Lcd, QFrame=Widget, QProgressBar=Valued)
     qtw_mod = types.ModuleType("PySide6.QtWidgets")

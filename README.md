@@ -238,6 +238,7 @@ la liste reçue montre où la propagation porte.
 2. Panneau « Décodeurs » → **WSPR**. L'horloge de l'ordinateur doit être juste à deux ou trois secondes près.
 3. Les émissions durent 1 min 51 s et commencent aux minutes paires ; les lignes arrivent juste après la minute paire
    suivante : `14:32  -21 dB  1487.3 Hz  F4ABC  JN18 23 dBm` (heure UTC, niveau, fréquence audio, message).
+   Si « Ma position » est renseignée, la distance s'ajoute (`[JN18 640 km]`) ; un clic sur la ligne ouvre la carte du locator.
 
 Le décodeur (`radiolab/dsp/wspr.py`) suit le protocole de K1JT : le message d'exemple du guide officiel est codé à
 l'identique (paquet de 50 bits, début des symboles, polynômes, entrelacement). Sont lus aussi les indicatifs composés
