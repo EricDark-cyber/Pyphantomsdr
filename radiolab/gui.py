@@ -1597,7 +1597,8 @@ class MainWindow(QtWidgets.QMainWindow):
         box = Section("Décodage numérique (RTTY, PSK, CW, packet)"); form = QtWidgets.QFormLayout(box)
         dec_tab.addWidget(box)
         self.digi_kind = QtWidgets.QComboBox()
-        for label, key in (("Aucun", None), ("RTTY 45,45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"),
+        for label, key in (("Aucun", None), ("RTTY automatique (vitesse et écart trouvés)", "RTTY"),
+                           ("RTTY 45,45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"),
                            ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("CW (morse)", "CW"),
                            ("Packet HF 300 bauds (AX.25)", "PACKET300"),
                            ("APRS / packet VHF 1200 bauds (en NFM)", "APRS1200"),
@@ -1632,6 +1633,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_shift = QtWidgets.QSpinBox(); self.digi_shift.setRange(50, 2000); self.digi_shift.setSuffix(" Hz")
         self.digi_shift.setSingleStep(10); self.digi_shift.setValue(170); self.digi_shift.setKeyboardTracking(False)
         self.digi_shift.valueChanged.connect(self.on_decoders)
+        self.digi_shift.setToolTip("Écart entre les deux fréquences : 170 Hz chez les amateurs, 450 Hz pour la météo du DWD,\n"
+                                   "85 Hz pour DDH47 (147,3 kHz).  « RTTY automatique » essaie aussi 170, 450 et 850 Hz.\n"
+                                   "Le sens (normal ou inversé) est toujours trouvé tout seul, et la fréquence à 100 Hz près.")
         self.digi_format = QtWidgets.QComboBox()
         self.digi_format.addItem("Automatique (formats usuels)", "auto")
         for name in OLIVIA_FORMATS:
@@ -1639,7 +1643,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_format.setToolTip("Automatique : 4/125, 4/250, 8/250, 8/500, 16/500, 16/1000 et 32/1000 sont cherchés ensemble.\n"
                                     "La fréquence audio est le milieu du signal, à 100 Hz près.")
         self.digi_format.currentIndexChanged.connect(self.on_decoders)
-        self.digi_rev = QtWidgets.QCheckBox("Inverser mark / space (RTTY)"); self.digi_rev.toggled.connect(self.on_decoders)
         self.cw_auto_speed = QtWidgets.QCheckBox("CW : vitesse automatique"); self.cw_auto_speed.setChecked(True)
         self.cw_wpm = QtWidgets.QSpinBox(); self.cw_wpm.setRange(5, 60); self.cw_wpm.setValue(20)
         self.cw_wpm.setSuffix(" mots/min"); self.cw_wpm.setEnabled(False)
@@ -1655,7 +1658,6 @@ class MainWindow(QtWidgets.QMainWindow):
         hint.setWordWrap(True)
         form.addRow("Mode", self.digi_kind); form.addRow("Fréquence audio", self.digi_center)
         form.addRow("Shift RTTY", self.digi_shift); form.addRow("Format Olivia, Contestia", self.digi_format)
-        form.addRow(self.digi_rev)
         form.addRow(self.cw_auto_speed); form.addRow("Vitesse", self.cw_wpm)
         self.digi_clear2 = QtWidgets.QPushButton("Effacer le texte décodé")
         self.digi_clear2.clicked.connect(lambda *_: self.on_digi_clear())
@@ -2444,7 +2446,7 @@ class MainWindow(QtWidgets.QMainWindow):
             rx = self.radio.rx
             rx.set_pocsag(self.pocsag.isChecked())
             rx.set_raw_output(self.raw.isChecked())
-            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), self.digi_rev.isChecked(), self.digi_shift.value(),
+            rx.set_digi(self.digi_kind.currentData(), self.digi_center.value(), None, self.digi_shift.value(),
                         self.digi_format.currentData())
             rx.set_cw_options(None if self.cw_auto_speed.isChecked() else self.cw_wpm.value(),
                               None if self.cw_auto_thr.isChecked() else float(self.cw_thr.value()))

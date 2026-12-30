@@ -323,7 +323,7 @@ def test_gui_hf_digital(window, tmp_path):
     w = WavWriter(str(p), int(HFS), iq=True); w.write(add_noise(psk_signal("CQ CQ de F4TEST pse k", 31.25, 1000.0), 20) * 10); w.close()
     FileDialog.path = str(p)
     win = window
-    win.digi_kind.setCurrentIndex(3)                           # PSK31 choisi avant d'ouvrir la source
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("PSK31"))      # PSK31 choisi avant d'ouvrir la source
     win.open_file()
     r = win.radio
     win.mode_buttons["USB"].clicked.emit(False)
@@ -337,7 +337,7 @@ def test_gui_hf_digital(window, tmp_path):
     assert "CQ CQ de F4TEST pse k" in win.digi_out.text_ and "PSK" in win.digi_status.text_ and "qualité" in win.digi_status.text_
     win.digi_center.setValue(1500); assert r.rx.digi_center == 1500 and win.signal_to_vfo(signal_hz) == signal_hz - 1500
     win.mode_buttons["LSB"].clicked.emit(False); assert win.signal_to_vfo(signal_hz) == signal_hz + 1500
-    win.digi_kind.setCurrentIndex(5); win.mode_buttons["CW"].clicked.emit(False)
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("CW")); win.mode_buttons["CW"].clicked.emit(False)
     assert r.rx.digi_kind == "CW" and r.rx.digi_audio_center() == 700.0 and win.signal_to_vfo(signal_hz) is None
     win.mode_buttons["NFM"].clicked.emit(False); win.update_info()
     assert r.rx.digi is None and "USB" in win.digi_status.text_

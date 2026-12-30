@@ -9,6 +9,7 @@ import numpy as np
 from .baseband import Baseband
 from .cw import MORSE, CWDecoder  # noqa: F401  (MORSE : repris par pyphantom et les tests)
 from .filters import StreamFIR
+from .rtty import FIGURES as _FIGURES, LETTERS as _LETTERS, RTTYDecoder  # noqa: F401  (tables : reprises par les tests)
 
 # Varicode du PSK31 (spécification de G3PLX), caractères ASCII 0 à 127
 VARICODE = """1010101011 1011011011 1011101101 1101110111 1011101011 1101011111 1011101111 1011111101
@@ -25,9 +26,6 @@ VARICODE = """1010101011 1011011011 1011101101 1101110111 1011101011 1101011111 
 1010110111 110111011 1010110101 1011010111 1110110101""".split()
 _VARICODE = {code: chr(i) for i, code in enumerate(VARICODE)}
 
-# Baudot / ITA2 : l'indice est la valeur des 5 bits, premier bit émis = poids faible
-_LETTERS = "\x00E\nA SIU\rDRJNFCKTZLWHYPQOBG\x0eMXV\x0f"
-_FIGURES = "\x003\n- '87\r\x054\x07,!:(5+)2#6019?&\x0e./=\x0f"
 
 
 class PSKDecoder:
@@ -135,172 +133,8 @@ class PSKDecoder:
                 self.code = ""
 
 
-class RTTYDecoder:
-    """RTTY : démodulation FSK et synchronisation UART sur une grille de trames."""
-
-    def __init__(self, fs, center, baud, emit, mark_high=True, shift=170.0):
-        self.emit = emit
-        self.shift = float(shift)
-        if not np.isfinite(self.shift) or self.shift <= 0:
-            raise ValueError("RTTY shift must be a positive finite frequency")
-        self.bb = Baseband(fs, center, self.shift / 2 + 1.2 * baud, 150.0,
-                           min_fs_out=max(500.0, 2.0 * self.shift, 20.0 * baud))
-        fs_d = self.bb.fs_out
-        self.bit = fs_d / baud                                             # échantillons par bit
-        k = int(round(self.bit))
-        tone = np.exp(2j * np.pi * (self.shift / 2) / fs_d * np.arange(k)) / k
-        sign = 1 if mark_high else -1
-        self.f_mark = StreamFIR(tone if sign > 0 else np.conj(tone))       # filtre mark
-        self.f_space = StreamFIR(np.conj(tone) if sign > 0 else tone)      # filtre space
-        self.figures = False
-        self.q = 0.5
-        self.history = collections.deque(maxlen=1500)
-        self.thr_db = None
-        self._frame_buf = np.zeros(0, dtype=np.float32)
-        self._frame_locked = False
-        self._frame_next = 0.0
-        self._frame_period = 7.5 * self.bit
-        self._frame_bad = 0
-        self._frame_wait = 0
-        self._frame_edge_offset = 0.0
-        self._frame_lock_frames = 16
-        self._frame_threshold = 0.45
-        self._frame_lock_ratio = 0.70
-
-    def _start_edge(self, base):
-        if base < 0 or len(self._frame_buf) < 2:
-            return None
-        center = int(round(base))
-        radius = max(1, int(round(0.45 * self.bit)))
-        lo = max(0, center - radius)
-        hi = min(len(self._frame_buf) - 1, center + radius)
-        if hi - lo < 1:
-            return None
-        crossings = np.flatnonzero(
-            (self._frame_buf[lo:hi] > 0) & (self._frame_buf[lo + 1:hi + 1] <= 0)
-        ) + lo + 1
-        if not len(crossings):
-            return None
-        edge = int(crossings[np.argmin(np.abs(crossings - base))])
-        return edge if abs(edge - base) <= 0.45 * self.bit else None
-
-    def _track_frame_phase(self):
-        target = self._frame_next + self._frame_edge_offset
-        edge = self._start_edge(target)
-        if edge is None:
-            return
-        error = edge - target
-        if abs(error) > 0.1 * self.bit:
-            self._frame_next += 0.1 * error
-
-    def _frame_info(self, base):
-        if base < 0:
-            return None
-        pos = [int(round(base + (1.5 + k) * self.bit)) for k in range(5)]
-        stop_index = int(round(base + 6.5 * self.bit))
-        if max(pos + [stop_index]) >= len(self._frame_buf):
-            return None
-        start = self._frame_buf[int(round(base + 0.5 * self.bit))] <= 0
-        stop = self._frame_buf[stop_index] > 0
-        q = float(np.mean(np.abs(self._frame_buf[pos])))
-        code = sum(int(self._frame_buf[p] > 0) << j for j, p in enumerate(pos))
-        return start and stop and q > self._frame_threshold, code, q
-
-    def _find_frame_phase(self):
-        best = None
-        n = self._frame_lock_frames
-        for period in (7.5 * self.bit, 8.0 * self.bit):
-            if len(self._frame_buf) < (n + 1) * period:
-                continue
-            phases = np.arange(0, period, 1.0)
-            bases = phases[:, None] + np.arange(n)[None, :] * period
-            start_indices = np.rint(bases + 0.5 * self.bit).astype(int)
-            data_indices = np.rint(
-                bases[..., None] + (1.5 + np.arange(5))[None, None, :] * self.bit
-            ).astype(int)
-            stop_indices = np.rint(bases + 6.5 * self.bit).astype(int)
-            if stop_indices.max() >= len(self._frame_buf):
-                continue
-            start = self._frame_buf[start_indices] <= 0
-            stop = self._frame_buf[stop_indices] > 0
-            quality = np.mean(np.abs(self._frame_buf[data_indices]), axis=-1)
-            valid = start & stop & (quality > self._frame_threshold)
-            ratios = valid.mean(axis=1)
-            mean_quality = quality.mean(axis=1)
-            index = np.lexsort((mean_quality, ratios))[-1]
-            candidate = (float(ratios[index]), float(mean_quality[index]),
-                         float(phases[index]), float(period))
-            if best is None or candidate[:2] > best[:2]:
-                best = candidate
-        if best is None or best[0] < self._frame_lock_ratio:
-            self._frame_wait = max(1, int(7.5 * self.bit))
-            return False
-        self._frame_next = best[2]
-        edge = self._start_edge(self._frame_next)
-        self._frame_edge_offset = edge - self._frame_next if edge is not None else 0.0
-        self._frame_period = best[3]
-        self._frame_locked = True
-        self._frame_bad = 0
-        return True
-
-    def _drain_frames(self):
-        if not self._frame_locked and not self._find_frame_phase():
-            return
-        while self._frame_next + 6.5 * self.bit < len(self._frame_buf):
-            self._track_frame_phase()
-            info = self._frame_info(self._frame_next)
-            if info is None:
-                break
-            ok, code, q = info
-            self.q = 0.9 * self.q + 0.1 * q
-            if ok:
-                self._frame_bad = 0
-                self._char(code)
-            else:
-                self._frame_bad += 1
-            self._frame_next += self._frame_period
-            if self._frame_bad >= 8:
-                self._frame_locked = False
-                self._frame_wait = 0
-                self.figures = False
-                required = int((self._frame_lock_frames + 2) * 8.0 * self.bit)
-                self._frame_buf = self._frame_buf[-required:]
-                return
-        cut = min(max(0, int(self._frame_next - self.bit)), len(self._frame_buf))
-        if cut:
-            self._frame_buf = self._frame_buf[cut:]
-            self._frame_next -= cut
-
-    def process(self, audio):
-        z = self.bb.process(audio)
-        if len(z) == 0:
-            return
-        m, s = np.abs(self.f_mark.process(z)), np.abs(self.f_space.process(z))
-        self.history.extend(20 * np.log10(np.maximum(m, s)[::5] + 1e-12))
-        x = (m - s) / (m + s + 1e-30)                                      # +1 = mark, -1 = space
-        self._frame_buf = np.concatenate([self._frame_buf, x.astype(np.float32, copy=False)])
-        if not self._frame_locked and self._frame_wait > 0:
-            self._frame_wait -= len(x)
-        else:
-            self._drain_frames()
-        required = int((self._frame_lock_frames + 2) * 8.0 * self.bit)
-        if not self._frame_locked and len(self._frame_buf) > required:
-            self._frame_buf = self._frame_buf[-required:]
-
-    def _char(self, code):
-        if code == 27:
-            self.figures = True
-        elif code == 31:
-            self.figures = False
-        else:
-            ch = (_FIGURES if self.figures else _LETTERS)[code]
-            if ch == " ":
-                self.figures = False                                       # retour aux lettres après une espace
-            if ch >= " " or ch in "\r\n":
-                self.emit(ch)
-
-
-KINDS = ("RTTY45", "RTTY50", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+KINDS = ("RTTY", "RTTY45", "RTTY50", "RTTY75", "PSK31", "PSK63", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "SUBGHZ")      # FLEX, SUBGHZ, GOLAY : ébauches (voir DRAFTS)
+RTTY_BAUDS, RTTY_SHIFTS = (45.45, 50.0, 75.0), (170.0, 450.0, 850.0)
 JS8_SUBMODES = {"JS8": "Normal", "JS8FAST": "Fast", "JS8TURBO": "Turbo", "JS8SLOW": "Slow", "JS8ULTRA": "Ultra"}
 
 
@@ -362,10 +196,10 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0, fmt="auto"
         return PSKDecoder(fs, center, 31.25, emit)
     if kind == "PSK63":
         return PSKDecoder(fs, center, 62.5, emit)
-    if kind == "RTTY45":
-        return RTTYDecoder(fs, center, 45.45, emit, mark_high, shift=shift)
-    if kind == "RTTY50":
-        return RTTYDecoder(fs, center, 50.0, emit, mark_high, shift=shift)
+    if kind == "RTTY":                            # tout trouver : vitesses et écarts usuels
+        return RTTYDecoder(fs, center, RTTY_BAUDS, emit, mark_high, shift=tuple(dict.fromkeys((float(shift),) + RTTY_SHIFTS)))
+    if kind in ("RTTY45", "RTTY50", "RTTY75"):
+        return RTTYDecoder(fs, center, {"RTTY45": 45.45, "RTTY50": 50.0, "RTTY75": 75.0}[kind], emit, mark_high, shift=shift)
     if kind == "CW":
         return CWDecoder(fs, center, emit)
     if kind == "AIS":                             # navires : signal pris en sortie du démodulateur FM

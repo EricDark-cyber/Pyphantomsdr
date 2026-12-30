@@ -423,7 +423,7 @@ pas encore décodées nativement. Lancer l'analyse TETRA demande un débit d'au 
 de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent).
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
-RTTY 45/50, PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
+RTTY (automatique, 45, 50, 75 bauds), PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
 FAX météo, SSTV, WSPR, JT65, Olivia, Contestia, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
 `radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR, Olivia, Contestia
 et les modes JS8Call, 1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour
@@ -436,8 +436,7 @@ Les modes étiquetés **« ébauche »** (voir ci-dessous) y figurent pour mémo
 Le combo **Décodeurs** couvre les modes audio de `radiolab/dsp/hfdigi.py` : RTTY, PSK, CW,
 packet, APRS, AIS, ACARS, HFDL, NAVTEX, FAX, SSTV, Hell, WSPR, FT8/FT4, JS8Call Normal/Fast/Turbo/Slow/Ultra, DCF77, Allouis. Le bouton
 de mode **TETRA** envoie le flux I/Q au décodeur TETRA (`receiver.py`, `IQ_ANALYSIS_MODES`).
-Pour RTTY, le **shift est configurable** (170 Hz par défaut) ; il peut être réglé sur 425/450 Hz
-pour les émissions qui utilisent ces valeurs. Pour JS8Call, le panneau affiche le sous-mode, la
+Pour RTTY, voir plus bas. Pour JS8Call, le panneau affiche le sous-mode, la
 durée du symbole, le débit, le cycle, le type Costas, le centre audio et l’état actif/inactif.
 
 ### Saturation de l'Airspy
@@ -588,6 +587,28 @@ Contestia, deux fois plus rapide, demande environ 1,5 dB de plus. Une porteuse 1
 gêne presque pas ; avec des évanouissements lents, compter 4 à 6 dB de plus. Bruit, porteuse, claquements, souffle variable,
 voix, RTTY, morse, autre mode à 16 tonalités : rien n'est écrit. Charge : 1 % d'un cœur par format, 5 % en automatique.
 Aucune émission réelle n'a encore servi à la mesure.
+
+**RTTY.** `radiolab/dsp/rtty.py`. Réglage : USB, *Fréquence audio* au milieu des deux fréquences ; le décodeur cherche à
+100 Hz près et trouve seul le sens (normal ou inversé). **RTTY automatique** trouve aussi la vitesse (45,45, 50 ou 75 bauds)
+et l'écart (170, 450 ou 850 Hz, plus celui du champ *Shift RTTY*). Chaque caractère est écrit 0,6 s après sa réception :
+le décodeur attend les quatre suivants pour le juger. Pour essayer : la météo marine allemande (DWD), émise jour et nuit sur
+4583, 7646 et 10100,8 kHz (50 bauds, 450 Hz) ; avec *Fréquence audio* à 1000 Hz, régler le récepteur 1 kHz plus bas.
+
+Part du texte juste sur signaux fabriqués, niveau dans 2,5 kHz de bruit :
+
+| RTTY 45 bauds, 170 Hz | ancien décodeur | nouveau |
+|---|---|---|
+| texte continu, 0 / -4 / -6 / -8 dB | 99 / 93 / 81 / 66 % | 100 / 100 / 99 / 93 % |
+| tapé au clavier, 10 dB | 0 % | 100 % |
+| un seul bit de repos, 10 dB | 0 % | 100 % |
+| deux bits de repos, 10 dB | 86 % | 100 % |
+| signal décalé de 40 Hz ou sens inversé, 10 dB | 0 à 7 % | 100 % |
+| évanouissements sélectifs, 5 dB | 86 % | 98 % |
+
+Bruit, voix, morse, porteuse, PSK et enregistrements réels de FT8 et de WSPR : rien n'est écrit. Une transmission synchrone
+(souvent chiffrée) est abandonnée après une quarantaine de caractères sans suite, et la ligne d'état le dit. En mode
+automatique, le motif d'attente d'un NAVTEX peut encore donner quelques lettres. Charge : 1 à 2 % d'un cœur en lecture ; en
+recherche, 7 % au plus. Aucune émission réelle n'a encore servi à la mesure.
 
 **Licence JS8Call.** Les décodeurs JS8Call et leur table de décompression JSC sont adaptés du
 projet JS8Call, distribué sous GNU GPL version 3 ou version ultérieure. Les notices et le texte
