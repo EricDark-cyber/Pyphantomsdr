@@ -4,6 +4,7 @@ Les rapports METAR sont souvent transmis en texte clair sur HF (RTTY, PSK, CW…
 ou via d'autres modes. Ce module extrait les messages valides du flux de texte
 et les formate de façon lisible.
 """
+import collections
 import re
 import datetime
 
@@ -16,7 +17,9 @@ _METAR_RE = re.compile(
 )
 
 _WIND_RE = re.compile(r'(\d{3}|VRB)(\d{2,3})(G(\d{2,3}))?(KT|MPS)')
-_VIS_RE = re.compile(r'(\d{4}|CAVOK|\d+SM)')
+_VIS_RE = re.compile(
+    r'(?<!\S)(CAVOK|\d{4}|M?\d+/\d+SM|(?:\d+\s+)?\d+/\d+SM|P?\d+SM)(?!\S)'
+)
 _TEMP_RE = re.compile(r'(M?\d{2})/(M?\d{2})')
 _QNH_RE = re.compile(r'(Q|A)(\d{4})')
 
@@ -104,6 +107,7 @@ class MetarCollector:
         self.messages = []
         self.maxlen = maxlen
         self._buffer = ""
+        self._seen = collections.deque(maxlen=max(100, maxlen * 4))
 
     def feed(self, text):
         """Ajoute du texte décodé et extrait les nouveaux METAR."""
@@ -116,13 +120,17 @@ class MetarCollector:
         for m in _METAR_RE.finditer(self._buffer):
             raw = m.group(0)
             parsed = parse_metar(raw)
-            if parsed and parsed not in self.messages[-5:]:  # éviter les doublons proches
-                self.messages.append(parsed)
-                found.append(parsed)
-                if len(self.messages) > self.maxlen:
-                    self.messages.pop(0)
+            key = " ".join(raw.upper().split())
+            if not parsed or key in self._seen:
+                continue
+            self._seen.append(key)
+            self.messages.append(parsed)
+            found.append(parsed)
+            if len(self.messages) > self.maxlen:
+                self.messages.pop(0)
         return found
 
     def clear(self):
         self.messages.clear()
         self._buffer = ""
+        self._seen.clear()
