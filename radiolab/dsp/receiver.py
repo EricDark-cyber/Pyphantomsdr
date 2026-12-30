@@ -267,7 +267,7 @@ class Receiver:
             self._apply_audio_options()
 
     def set_digi(self, kind, center=None, reverse=None, shift=None, fmt=None):
-        """Décodeur HF : None, "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal, `shift` = écartement RTTY,
+        """Décodeur HF : None, "RTTY" (automatique), "RTTY45", "RTTY50", "PSK31", "PSK63" ou "CW" ; `center` = fréquence audio du signal, `shift` = écartement RTTY,
         `fmt` = format Olivia ou Contestia."""
         with self.lock:
             self.digi_kind = kind
@@ -398,7 +398,8 @@ class Receiver:
         elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
             self.digi = DraftDecoder(self.digi_kind, self.digi_text.append)
         elif self.digi_kind and self.mode in wanted:
-            # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse
+            # en RTTY la fréquence de repos (mark) est la plus haute à l'antenne : en BLI elle devient la plus basse.
+            # Le décodeur trouve le sens tout seul ; ceci lui sert à dire s'il est inversé.
             mark_high = (self.mode != "LSB") != self.digi_reverse
             fs = self.fs1 if self.digi_kind in ("AIS", "M17") else self.fs2
             self.digi = make_decoder(self.digi_kind, fs, self.digi_audio_center(),

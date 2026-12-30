@@ -32,6 +32,7 @@ def psk_signal(text, baud, f_audio):
 
 
 def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0, fs=FS, offset=OFF):
+    """La fréquence de repos dure une seconde après le texte : le décodeur juge une lettre avec les quatre qui la suivent."""
     bits = [1] * 30
     figs = False
     for ch in text:
@@ -43,7 +44,7 @@ def rtty_signal(text, baud, f_audio, mark_high=True, shift=170.0, fs=FS, offset=
             code = FIGURES[ch]
         if ch == " ": figs = False
         bits += [0] + [(code >> i) & 1 for i in range(5)] + [1, 1]            # départ, 5 bits, arrêt (2 bits)
-    bits += [1] * 20
+    bits += [1] * int(1.2 * baud)
     n = int(len(bits) * fs / baud)
     b = np.array(bits)[np.minimum((np.arange(n) * baud / fs).astype(np.int64), len(bits) - 1)]
     dev = (shift / 2) * (2 * b - 1) * (1 if mark_high else -1)
@@ -144,39 +145,128 @@ def test_rtty_shift_validation():
         make_decoder("RTTY50", 8000, 808.0, lambda _: None, shift=0)
 
 
-@pytest.mark.parametrize("stop_bits,period", [(1.5, 150.0), (2.0, 160.0)])
-def test_rtty_frame_grid_supports_uart_frame_periods(stop_bits, period):
-    text = "RYRYRYRY CQ DE TEST "
-    samples = []
+def rtty_audio(text, baud=45.45, shift=170.0, center=1000.0, stop=1.5, pause=0.0, mark_high=True, unshift=True, fs=12500.0, seed=0):
+    """Note audio RTTY.  `stop` : repos après chaque lettre, en bits ; `pause` : hésitation moyenne de l'opérateur, en bits ;
+    `unshift` : l'espace ramène aux lettres (usage amateur) ou non (stations météo)."""
+    rng = np.random.default_rng(seed)
+    out, figs = [(1, 12)], False
+
+    def put(code, idle=0.0):
+        out.append((0, 1))
+        out.extend(((code >> k) & 1, 1) for k in range(5))
+        out.append((1, stop + idle))
     for ch in text:
-        code = LETTERS[ch]
-        samples += [-1.0] * 20
-        samples += [1.0 if (code >> i) & 1 else -1.0 for i in range(5) for _ in range(20)]
-        samples += [1.0] * int(stop_bits * 20)
-    dec = make_decoder("RTTY50", 1000.0, 808.0, lambda _: None, mark_high=False, shift=446.0)
-    noise = np.random.default_rng(1).uniform(-0.2, 0.2, 37).astype(np.float32)
-    dec._frame_buf = np.concatenate([noise, np.asarray(samples, dtype=np.float32)])
-    assert dec._find_frame_phase()
-    assert dec._frame_period == period
+        idle = rng.exponential(pause) if pause else 0.0
+        if ch in LETTERS and ch not in "\x00\x0e\x0f":
+            if figs and ch != " ":
+                put(31); figs = False
+            put(LETTERS[ch], idle)
+            figs = figs and not (ch == " " and unshift)
+        else:
+            if not figs:
+                put(27); figs = True
+            put(FIGURES[ch], idle)
+    out.append((1, 1.2 * baud))
+    edges = np.cumsum([d for _, d in out]) * fs / baud
+    level = np.array([v for v, _ in out])[np.minimum(np.searchsorted(edges, np.arange(int(edges[-1])), side="right"), len(out) - 1)]
+    return np.sin(2 * np.pi * np.cumsum(center + (level - 0.5) * shift * (1 if mark_high else -1)) / fs)
+
+
+def rtty_read(x, snr_db=None, kind="RTTY45", seed=0, fs=12500.0, **options):
+    """Texte lu dans l'audio `x`, avec du bruit (rapport dans 2500 Hz)."""
+    x = np.concatenate([np.zeros(int(0.7 * fs)), x])
+    if snr_db is not None:
+        x = x + np.sqrt(0.5 * 10 ** (-snr_db / 10) * (fs / 2) / 2500.0) * np.random.default_rng(seed).standard_normal(len(x))
     out = []
-    dec.emit = out.append
-    dec._drain_frames()
-    assert "CQ DE TEST" in "".join(out)
+    dec = make_decoder(kind, fs, 1000.0, out.append, **options)
+    for i in range(0, len(x), 1250):
+        dec.process((0.1 * x[i:i + 1250]).astype(np.float32))
+    return "".join(out), dec
 
 
-def test_rtty_frame_grid_rejects_noise():
-    dec = make_decoder("RTTY50", 1000.0, 808.0, lambda _: None, mark_high=False, shift=446.0)
-    dec._frame_buf = np.random.default_rng(4).uniform(-1.0, 1.0, 30000).astype(np.float32)
-    assert not dec._find_frame_phase()
-    assert not dec._frame_locked
+QSO = "CQ CQ DE F4TEST F4TEST PSE K BONJOUR UR RST 599 599 QTH TOULON NAME ERIC HW CPY"
+
+
+@pytest.mark.parametrize("name,options", [("un bit de repos", {"stop": 1.0}), ("un bit et demi", {}), ("deux bits", {"stop": 2.0}),
+                                          ("tapé au clavier", {"pause": 4.0})])
+def test_rtty_whatever_the_pause_between_letters(name, options):
+    """L'ancien décodeur attendait une cadence fixe : rien n'était lu au clavier, ni avec un seul bit de repos."""
+    assert QSO in rtty_read(rtty_audio(QSO, **options), 5)[0], name
+
+
+def test_rtty_finds_frequency_and_direction_alone():
+    for center in (930.0, 1080.0):
+        for mark_high in (True, False):
+            text, dec = rtty_read(rtty_audio(QSO, center=center, mark_high=mark_high), 3)
+            assert QSO in text, (center, mark_high, text)
+            assert ("sens inversé" in dec.status()) == (not mark_high)
+            assert "à %.0f Hz" % center in dec.status() or abs(float(dec.status().split("à ")[1].split(" ")[0]) - center) < 4
+
+
+def test_rtty_weak_signal():
+    """À -7 dB, l'ancien décodeur laissait passer une lettre sur quatre de travers."""
+    import difflib
+    ratio = [difflib.SequenceMatcher(None, QSO, rtty_read(rtty_audio(QSO), -7, seed=k)[0], autojunk=False).ratio() for k in range(3)]
+    assert np.mean(ratio) > 0.93, ratio
+
+
+@pytest.mark.parametrize("baud,shift", [(45.45, 170.0), (50.0, 450.0), (75.0, 850.0)])
+def test_rtty_automatic(baud, shift):
+    text, dec = rtty_read(rtty_audio(QSO, baud=baud, shift=shift), 5, kind="RTTY")
+    assert QSO in text and abs(dec.lane[0] - baud) < 0.1 and ("%g bauds" % baud).replace(".", ",") in dec.status()
+
+
+def test_rtty_weather_groups_stay_in_figures():
+    """Une station météo ne répète pas « chiffres » après chaque espace ; un amateur, si.  Les deux doivent être lus."""
+    groups = "CQ DE DDH47 DDH9 SMVD01 EDZW 301800 AAXX 30181 10015 46582 72310 10056 20034 40089 GALE WARNING"
+    text = rtty_read(rtty_audio(groups, baud=50.0, shift=450.0, unshift=False, mark_high=False), 5, kind="RTTY50", shift=450.0)[0]
+    assert groups in text, text
+    assert "599 599 14 14 TU" in rtty_read(rtty_audio("CQ TEST DE F4TEST F4TEST DL1ABC 599 599 14 14 TU"), 5)[0]
+
+
+def test_rtty_writes_nothing_without_rtty():
+    """Bruit, voix, morse, porteuse, PSK : rien, à vitesse fixe comme en automatique."""
+    from audio_signals import morse, voice
+    fs = 12500.0
+    n = int(25 * fs)
+    r = np.random.default_rng(1)
+    t = np.arange(n) / fs
+    scenes = {"bruit": r.standard_normal(n), "voix": voice(25, fs, 3) + 0.05 * r.standard_normal(n),
+              "morse": morse(25, fs, 1085.0, 22, 2) + 0.1 * r.standard_normal(n),
+              "porteuse": np.sin(2 * np.pi * 1085.0 * t) + 0.3 * r.standard_normal(n),
+              "psk": psk_audio("CQ CQ DE F4TEST " * 6, 31.25, 1080.0) / 0.3}
+    scenes["psk"] = scenes["psk"] + 0.1 * r.standard_normal(len(scenes["psk"]))
+    for name, x in scenes.items():
+        for kind in ("RTTY45", "RTTY"):
+            assert rtty_read(x, kind=kind)[0] == "", (name, kind)
+
+
+def test_rtty_gives_up_on_meaningless_bits():
+    """Transmission synchrone (souvent chiffrée) : ni départ ni repos.  On ne cherche pas à la lire, et on le dit."""
+    fs = 12500.0
+    bits = np.random.default_rng(5).integers(0, 2, int(90 * 75))
+    level = bits[np.minimum((np.arange(int(90 * fs)) * 75 / fs).astype(int), len(bits) - 1)]
+    text, dec = rtty_read(np.sin(2 * np.pi * np.cumsum(1000.0 + (level - 0.5) * 850.0) / fs), 10, kind="RTTY75", shift=850.0)
+    assert len(text) < 0.25 * len(bits) / 8 and dec.delay >= 15.0
+
+
+def test_rtty_does_not_depend_on_block_size():
+    x = rtty_audio(QSO)
+    texts = []
+    for block in (300, 1250, 9000):
+        out = []
+        dec = make_decoder("RTTY45", 12500.0, 1000.0, out.append)
+        for i in range(0, len(x), block):
+            dec.process((0.1 * x[i:i + block]).astype(np.float32))
+        texts.append("".join(out))
+    assert all(QSO[:-6] in t for t in texts), texts
 
 
 def test_rtty_polarity():
+    """Le sens est trouvé tout seul ; en BLI, celui d'un amateur est annoncé comme normal."""
     text = "CQ DE F4TEST 12345"
     sig = rtty_signal("RYRY " + text, 45.45, 1000.0, mark_high=False)
-    assert text not in decode(add_noise(sig, 20), "USB", "RTTY45")
-    assert text in decode(add_noise(sig, 20), "USB", "RTTY45", reverse=True)
-    # en BLI, le sens normal est inversé automatiquement
+    assert text in decode(add_noise(sig, 20), "USB", "RTTY45")
     lsb = rtty_signal("RYRY " + text, 45.45, -1000.0)           # même émetteur (mark en haut), reçu 1 kHz sous la porteuse
     assert text in decode(add_noise(lsb, 20), "LSB", "RTTY45")
 
@@ -197,7 +287,7 @@ def test_cw_in_usb_and_speed():
     assert "PARIS PARIS PARIS" in "".join(rx.digi_text) and abs(rx.digi.wpm() - 25) < 3
 
 
-@pytest.mark.parametrize("kind", ["PSK31", "RTTY45", "CW"])
+@pytest.mark.parametrize("kind", ["PSK31", "RTTY45", "RTTY", "CW"])
 def test_silent_on_noise(kind):
     out = decode(add_noise(np.zeros(int(FS * 12), dtype=np.complex64) + 1e-9, -60), "USB", kind)
     assert len(out.replace(" ", "")) <= 3, repr(out)

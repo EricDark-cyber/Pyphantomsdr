@@ -29,7 +29,7 @@ MENU_DRAFTS = sorted(set(DRAFTS) - set(IQ_DRAFTS))            # ébauches propos
 REAL_KINDS = [k for k in KINDS if k not in DRAFTS]
 # Anciens modules d'ébauche gardés dans le dépôt comme points de départ, mais branchés nulle part
 DRAFT_MODULES = ("dmr", "c4fm", "dstar", "golay",
-                 "psk31", "rtty", "hell", "fax")
+                 "psk31", "hell", "fax")
 NOISE_CHARS_ALLOWED = {}                                      # aucune tolérance : PSK31/63 ont maintenant un squelch
 
 
