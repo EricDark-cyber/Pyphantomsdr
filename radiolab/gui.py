@@ -87,7 +87,7 @@ def locator_distance(locator, here):
 
 
 def find_locator(line):
-    """Premier carré locator (4 ou 6 caractères) d'un message FT8/FT4, ou None.
+    """Premier carré locator (4 ou 6 caractères) d'un message FT8/FT4 ou d'une balise WSPR, ou None.
     « RR73 » a la forme d'un locator mais veut dire « bien reçu, 73 » : on l'écarte."""
     for word in line.split():
         w = word.upper().strip(".,;")
@@ -2441,11 +2441,11 @@ class MainWindow(QtWidgets.QMainWindow):
         is_tetra = tetra
         show_aviation = kind in ("METAR", "SIGMET") or (kind is None and not iq_analysis)      # LoRa, TETRA... : place au texte
 
-        # FT8/FT4 : liste de messages uniquement
+        # FT8/FT4 et WSPR : liste où chaque ligne donne la distance et ouvre la carte
         if hasattr(self, "ft8_frame"):
-            self.ft8_frame.setVisible(is_ft)
-            if is_ft:
-                self.ft8_title.setText(f"{kind} Messages")
+            self.ft8_frame.setVisible(is_ft or is_wspr)
+            if is_ft or is_wspr:
+                self.ft8_title.setText("Balises WSPR (heure UTC)" if is_wspr else f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
         mesh = self.current_mode() == "LORA_MESH"
         self.digi_out.setVisible(not is_image and not tetra and not mesh)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
@@ -3183,7 +3183,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._show_positions("LORA_MESH")
             if kind in ("AIS", "ACARS") and hasattr(self, "ais_list"):
                 self._show_ais_acars(kind, new)
-            if kind in ("FT8", "FT4") and hasattr(self, "ft8_list"):
+            if kind in ("FT8", "FT4", "WSPR") and hasattr(self, "ft8_list"):
                 for ln in new.splitlines():
                     ln = ln.strip()
                     if not ln:
@@ -3195,7 +3195,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         continue
                     loc = find_locator(ln)
                     dist_str = locator_distance(loc, self._my_place)
-                    display = f"{time.strftime('%H:%M:%S')}  {kind}  {ln}{dist_str}"
+                    # une ligne WSPR commence déjà par l'heure de sa période
+                    display = f"{ln}{dist_str}" if kind == "WSPR" else f"{time.strftime('%H:%M:%S')}  {kind}  {ln}{dist_str}"
                     item = QtWidgets.QListWidgetItem(display)
                     item.setForeground(QtGui.QColor("#e2e8f0"))
                     # Stocker le locator pour le lien
@@ -3204,9 +3205,9 @@ class MainWindow(QtWidgets.QMainWindow):
                         item.setToolTip(f"Cliquer pour voir {loc} sur la carte")
                     if self.ft8_list.count() == 0 or self.ft8_list.item(self.ft8_list.count()-1).text() != item.text():
                         self.ft8_list.addItem(item)
-                        # Journal FT8/FT4
-                        self._log_ft8(ln, dist_str, mode=kind)
-                while self.ft8_list.count() > 50:
+                        if kind != "WSPR":                  # journal FT8/FT4
+                            self._log_ft8(ln, dist_str, mode=kind)
+                while self.ft8_list.count() > (300 if kind == "WSPR" else 50):      # WSPR : jusqu'à une vingtaine de lignes par période
                     self.ft8_list.takeItem(0)
                 # Défilement auto seulement si l'utilisateur est en bas
                 sb = self.ft8_list.verticalScrollBar()

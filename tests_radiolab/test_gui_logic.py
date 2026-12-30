@@ -871,6 +871,51 @@ def test_ft8_display_in_gui(window):
         assert shown().endswith(expected or "+12dB"), shown()
 
 
+def test_wspr_beacons_show_distance_and_open_the_map(window, monkeypatch):
+    """Comme en FT8 : distance depuis « Ma position », et un clic ouvre la carte du locator.  Lignes reçues par Eric le
+    30 décembre 2026."""
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = 250_000.0
+        center_hz = 7_008_600.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(250_000.0)
+    r.vfo_hz = 7_038_600.0
+    r.center_hz = 7_008_600.0
+    r.rx.set_mode("USB")
+    r.rx.set_offset(30_000.0)
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("WSPR"))
+    assert win.ft8_title.text_.startswith("Balises WSPR")
+    logged, opened = [], []
+    win._log_ft8 = lambda *a, **k: logged.append(a)
+    monkeypatch.setattr(gui.QtGui, "QDesktopServices", type("D", (), {"openUrl": staticmethod(lambda url: opened.append(url))}), raising=False)
+    monkeypatch.setattr(gui.QtCore, "QUrl", lambda url: url, raising=False)
+    win.ft8_list.verticalScrollBar = lambda: type("SB", (), {"value": lambda self: 0, "maximum": lambda self: 0})()
+    win.my_place.setText("JN33ad"); win.on_my_place()
+    r.rx.digi_text.append("17:00  -25 dB  1554.5 Hz  EA7KNK IM87 23 dBm\n")
+    r.rx.digi_text.append("17:02  -25 dB  1554.2 Hz  <EA7KNK> IM87rr 23 dBm\n")
+    r.rx.digi_text.append("17:04  -21 dB  1503.0 Hz  EA8/F4ABC      37 dBm\n")          # indicatif composé : pas de locator
+    win.update_info()
+    rows = [win.ft8_list.item(i) for i in range(win.ft8_list.count())]
+    assert [row.text() for row in rows] == [
+        "17:00  -25 dB  1554.5 Hz  EA7KNK IM87 23 dBm  [IM87 990 km]",
+        "17:02  -25 dB  1554.2 Hz  <EA7KNK> IM87rr 23 dBm  [IM87RR 943 km]",
+        "17:04  -21 dB  1503.0 Hz  EA8/F4ABC      37 dBm"]
+    for row in rows:
+        win.on_ft8_locator_click(row)
+    assert len(opened) == 2 and "Grid=IM87&" in opened[0] and "Grid=IM87RR&" in opened[1]
+    assert not logged                                                                   # pas de journal WSPR sur le bureau
+    assert "EA7KNK IM87 23 dBm" in win.digi_out.text_
+
+
 def test_js8_mode_info_in_gui(window):
     win = window
     kinds = [it[1] for it in win.digi_kind.items]
