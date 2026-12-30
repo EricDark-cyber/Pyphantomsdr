@@ -1,4 +1,5 @@
 """Interface graphique (PySide6 + pyqtgraph) : spectre, cascade et réglages."""
+import collections
 import csv
 import datetime
 import html
@@ -84,6 +85,24 @@ def locator_distance(locator, here):
     if there is None or here is None:
         return ""
     return "  [%s %.0f km]" % (locator, haversine_km(here["lat"], here["lon"], there[0], there[1]))
+
+
+def wspr_log_entry(line, distance, now, tuned):
+    """Ligne de journal d'une balise WSPR : (jour AAAAMMJJ, texte), en temps universel.
+
+    `line` commence par l'heure de sa période, mais n'arrive que deux minutes plus tard, après le calcul : la date et la
+    fréquence sont celles de la période, même si minuit est passé ou si l'on a changé de bande depuis.  `tuned` : liste des
+    (instant, fréquence) successifs du récepteur."""
+    slot, rest = line.split(None, 1)
+    minutes = int(slot[:2]) * 60 + int(slot[3:5])
+    today = time.gmtime(now)
+    begin = now - now % 60 - 60 * ((today.tm_hour * 60 + today.tm_min - minutes) % 1440)
+    hz = tuned[0][1] if tuned else 0.0
+    for at, value in tuned:
+        if at <= begin + 56:                                  # milieu de l'émission
+            hz = value
+    day = time.gmtime(begin)
+    return time.strftime("%Y%m%d", day), "%s %s  %.4f MHz  WSPR  %s%s\n" % (time.strftime("%Y-%m-%d", day), slot, hz / 1e6, rest, distance)
 
 
 def find_locator(line):
@@ -1642,6 +1661,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_clear2.clicked.connect(lambda *_: self.on_digi_clear())
         form.addRow(self.cw_auto_thr); form.addRow("Seuil", self.cw_thr); form.addRow(self.digi_clear2); form.addRow(hint)
         self._digi_buf = ""
+        self._wspr_tuned = collections.deque(maxlen=400)      # fréquences successives (instant, Hz), pour dater le journal WSPR
         self.audio_marker = pg.InfiniteLine(pos=1000, angle=90, movable=False, pen=pg.mkPen("m"))
         self.audio_plot.addItem(self.audio_marker)
         self.audio_marker.setVisible(False)
@@ -3128,6 +3148,8 @@ class MainWindow(QtWidgets.QMainWindow):
         r = self.radio
         rx = r.rx
         self.band_label.setText(band_at(r.vfo_hz))
+        if not self._wspr_tuned or self._wspr_tuned[-1][1] != r.vfo_hz:
+            self._wspr_tuned.append((time.time(), r.vfo_hz))
         if r.rx2 is not None:
             self.vfo2_line.blockSignals(True); self.vfo2_line.setValue(r.vfo2_hz); self.vfo2_line.blockSignals(False)
         if self.ts_on.isChecked():
@@ -3205,7 +3227,10 @@ class MainWindow(QtWidgets.QMainWindow):
                         item.setToolTip(f"Cliquer pour voir {loc} sur la carte")
                     if self.ft8_list.count() == 0 or self.ft8_list.item(self.ft8_list.count()-1).text() != item.text():
                         self.ft8_list.addItem(item)
-                        if kind != "WSPR":                  # journal FT8/FT4
+                        if kind == "WSPR":
+                            day, entry = wspr_log_entry(ln, dist_str, time.time(), self._wspr_tuned)
+                            self._append_log("WSPR_%s.log" % day, entry)
+                        else:                               # journal FT8/FT4
                             self._log_ft8(ln, dist_str, mode=kind)
                 while self.ft8_list.count() > (300 if kind == "WSPR" else 50):      # WSPR : jusqu'à une vingtaine de lignes par période
                     self.ft8_list.takeItem(0)

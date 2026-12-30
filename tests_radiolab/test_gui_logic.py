@@ -871,7 +871,7 @@ def test_ft8_display_in_gui(window):
         assert shown().endswith(expected or "+12dB"), shown()
 
 
-def test_wspr_beacons_show_distance_and_open_the_map(window, monkeypatch):
+def test_wspr_beacons_show_distance_and_open_the_map(window, monkeypatch, tmp_path):
     """Comme en FT8 : distance depuis « Ma position », et un clic ouvre la carte du locator.  Lignes reçues par Eric le
     30 décembre 2026."""
     win = window
@@ -894,8 +894,10 @@ def test_wspr_beacons_show_distance_and_open_the_map(window, monkeypatch):
     r.rx.set_offset(30_000.0)
     win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("WSPR"))
     assert win.ft8_title.text_.startswith("Balises WSPR")
-    logged, opened = [], []
-    win._log_ft8 = lambda *a, **k: logged.append(a)
+    opened = []
+    monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
+    (tmp_path / "Desktop").mkdir()
+    monkeypatch.setattr(gui.time, "time", lambda: 1798650305.0)                         # 30 décembre 2026, 17:05:05 UTC
     monkeypatch.setattr(gui.QtGui, "QDesktopServices", type("D", (), {"openUrl": staticmethod(lambda url: opened.append(url))}), raising=False)
     monkeypatch.setattr(gui.QtCore, "QUrl", lambda url: url, raising=False)
     win.ft8_list.verticalScrollBar = lambda: type("SB", (), {"value": lambda self: 0, "maximum": lambda self: 0})()
@@ -912,8 +914,25 @@ def test_wspr_beacons_show_distance_and_open_the_map(window, monkeypatch):
     for row in rows:
         win.on_ft8_locator_click(row)
     assert len(opened) == 2 and "Grid=IM87&" in opened[0] and "Grid=IM87RR&" in opened[1]
-    assert not logged                                                                   # pas de journal WSPR sur le bureau
     assert "EA7KNK IM87 23 dBm" in win.digi_out.text_
+    win.update_info()                                                                   # rien de nouveau : rien n'est écrit deux fois
+    assert [f.name for f in (tmp_path / "Desktop").iterdir()] == ["WSPR_20261230.log"]
+    assert (tmp_path / "Desktop" / "WSPR_20261230.log").read_text(encoding="utf-8").splitlines() == [
+        "2026-12-30 17:00  7.0386 MHz  WSPR  -25 dB  1554.5 Hz  EA7KNK IM87 23 dBm  [IM87 990 km]",
+        "2026-12-30 17:02  7.0386 MHz  WSPR  -25 dB  1554.2 Hz  <EA7KNK> IM87rr 23 dBm  [IM87RR 943 km]",
+        "2026-12-30 17:04  7.0386 MHz  WSPR  -21 dB  1503.0 Hz  EA8/F4ABC      37 dBm"]
+
+
+def test_wspr_log_uses_the_day_and_the_frequency_of_the_period():
+    """La ligne arrive après la période : minuit ou un changement de bande ont pu passer entre-temps."""
+    midnight = 1798675200.0                                                             # 31 décembre 2026, 00:00 UTC
+    line = "23:58  -17 dB  1542.1 Hz  IU0OQM JN62 37 dBm"
+    tuned = [(midnight - 3600, 7_038_600.0), (midnight - 3, 3_568_600.0)]               # passé sur 80 m trois secondes avant la fin
+    day, entry = gui.wspr_log_entry(line, "  [JN62 572 km]", midnight + 12, tuned)
+    assert day == "20261230"
+    assert entry == "2026-12-30 23:58  7.0386 MHz  WSPR  -17 dB  1542.1 Hz  IU0OQM JN62 37 dBm  [JN62 572 km]\n"
+    day, entry = gui.wspr_log_entry(line.replace("23:58", "00:00"), "", midnight + 130, tuned)
+    assert day == "20261231" and entry.startswith("2026-12-31 00:00  3.5686 MHz  WSPR  -17 dB")
 
 
 def test_js8_mode_info_in_gui(window):
