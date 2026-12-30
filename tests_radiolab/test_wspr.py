@@ -106,6 +106,33 @@ def test_weak_beacon_hidden_by_a_strong_one():
     assert "F1ABC  JN18 37 dBm" in out and "G4AB   IO91 10 dBm" in out and d.decodes == 2, out
 
 
+@pytest.mark.parametrize("count", [1, 14])
+def test_level_shown_on_a_quiet_and_on_a_crowded_band(count):
+    """Le bruit se mesure entre les balises : sur 40 m, elles occupent la moitié de la bande, et le niveau affiché était
+    6 dB trop bas (réception réelle du 30 décembre 2026)."""
+    wanted = {}
+    n = wspr.N_SLOT
+    r = np.random.default_rng(4)
+    x = r.standard_normal(n) + 1j * r.standard_normal(n)
+    unit = np.sqrt(2 * 2500.0 / wspr.FS_D)                                              # amplitude d'une balise à 0 dB dans 2,5 kHz
+    for i in range(count):
+        call, snr, f = "F4AB" + chr(65 + i), -6.0 - i % 5, -97.0 + 14.0 * i
+        sym = np.repeat(wspr.encode(call, "JN18", 23), wspr.SPS)
+        x[375:375 + len(sym)] += unit * 10 ** (snr / 20) * np.exp(2j * np.pi * np.cumsum(f + (sym - 1.5) * wspr.TONE_HZ) / wspr.FS_D)
+        wanted[call] = snr
+    got = {m["call"]: m["snr"] for m in wspr.decode_slot(x)}
+    assert set(got) == set(wanted)
+    assert all(abs(got[c] - wanted[c]) < 1.5 for c in wanted), {c: round(got[c] - wanted[c], 1) for c in wanted}
+
+
+def test_station_whose_clock_is_early():
+    """Émission commencée 2,7 s avant la période, comme DJ5MO le 30 décembre 2026 : les quatre premiers symboles manquent."""
+    x = beacon("F4ABC", "JN18", 10, 1541.0, 0.3)[int(3.0 * FS):]                       # début à -2,7 s
+    x = np.concatenate([x, np.zeros(int(3.0 * FS))]) + noise(int(120 * FS), -20, 5)
+    d, out = receive(x)
+    assert "F4ABC  JN18 10 dBm" in out and d.decodes == 1, out
+
+
 def test_periods_follow_the_clock():
     """Du bruit seul ne donne rien ; la période suivante est lue à son tour, avec son heure ; allumé en retard, on lit quand même."""
     quiet = noise(int(120 * FS), -20, 2)

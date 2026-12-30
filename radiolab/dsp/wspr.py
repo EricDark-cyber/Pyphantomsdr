@@ -47,7 +47,7 @@ N_SLOT = int(SLOT_S * FS_D)
 F_CENTER = 1500.0                      # la bande des balises (1400-1600 Hz) est ramenée autour de 0
 F_SEARCH = 110.0                       # recherche à ± 110 Hz de F_CENTER
 CANDIDATES = 60                        # pistes suivies à chaque passage
-T_SEARCH = (-1.5, 6.5)                 # début de l'émission par rapport à la période (1 s en théorie)
+T_SEARCH = (-4.0, 6.5)                 # début de l'émission par rapport à la période (1 s en théorie) : les deux horloges peuvent être fausses
 
 MIN_SYNC = 0.06                        # synchronisation d'une piste affinée : 1 si parfaite
 MIN_MATCH = 0.65                       # ressemblance entre les bits estimés et ceux du message relu (1 = parfaite)
@@ -342,6 +342,20 @@ def _subtract(x, start, f0, drift, sym):
     x[a:b] -= near.astype(np.complex64) * wave
 
 
+def _noise_density(x):
+    """Bruit de la bande des balises, en puissance par Hz.
+
+    La médiane ne convient pas : aux heures chargées, les balises occupent la moitié des 200 Hz.  On prend les fréquences
+    les plus calmes (une sur dix) du spectre moyen de l'émission, lissé sur 4 Hz."""
+    n = 512
+    window = np.hanning(n).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(x[int(2 * FS_D):int(110 * FS_D)], n)[::n // 2]
+    spec = np.mean(np.abs(np.fft.fft(frames * window, axis=1)) ** 2, axis=0) / (np.sum(window ** 2) * FS_D)
+    half = int(F_SEARCH / FS_D * n)
+    band = np.convolve(spec[np.r_[-half:half + 1]], np.ones(5) / 5, "valid")
+    return float(np.quantile(band, 0.1)) * 1.06 + 1e-30       # 1,06 : le dixième le plus calme d'un bruit uni est un peu sous sa moyenne
+
+
 def decode_slot(x, hashes=None, passes=3, stop=None):
     """Balises d'une période : `x`, 120 s à 375 Hz, autour de F_CENTER.  Liste de dictionnaires."""
     x = np.array(x, dtype=np.complex64)
@@ -354,15 +368,12 @@ def decode_slot(x, hashes=None, passes=3, stop=None):
     first, last = (int(np.floor(t * FS_D / hop)) for t in T_SEARCH)
     pad = max(-first, 0) * hop
     half = int(round((F_SEARCH + 6.0) / bin_hz))
-    noise = None
+    noise = _noise_density(x) * FS_D * SPS                    # ce que le bruit seul donne dans une corrélation d'un symbole
     for turn in range(passes):
         y = np.concatenate([np.zeros(pad, dtype=np.complex64), x, np.zeros((last + 2) * hop, dtype=np.complex64)])
         frames = np.lib.stride_tricks.sliding_window_view(y, SPS)[::hop]
         spec = np.abs(np.fft.fft(frames, nfft, axis=1)[:, np.r_[-half:half + 1]])
-        if noise is None:                                     # puissance du bruit par raie : la médiane, donnée à 2/3 par le bruit seul
-            busy = spec[pad // hop + 4:pad // hop + N_SLOT // hop - 4]
-            noise = float(np.median(busy) ** 2 / np.log(2.0)) + 1e-30
-        amp = np.sqrt(spec / (np.sqrt(noise) + 1e-30))        # racine : un éclat bref ne doit pas dominer
+        amp = np.sqrt(spec / np.sqrt(noise))                  # racine : un éclat bref ne doit pas dominer
         # force des sons impairs moins force des sons pairs, pour une balise centrée sur chaque raie
         t0, t1, t2, t3 = (amp[:, 3 + s:amp.shape[1] - 3 + s] for s in (-3, -1, 1, 3))
         diff, total = t1 + t3 - t0 - t2, t0 + t1 + t2 + t3
@@ -470,7 +481,7 @@ class WSPRDecoder:
     """Lit les balises période par période.
 
     `callback` reçoit chaque ligne ; `clock()` donne l'heure en secondes (les périodes commencent aux minutes paires :
-    l'horloge de l'ordinateur doit être juste à deux secondes près).  `process` rend les nouvelles lignes.  Le calcul,
+    l'horloge de l'ordinateur doit être juste à deux ou trois secondes près).  `process` rend les nouvelles lignes.  Le calcul,
     une à quelques secondes toutes les deux minutes, se fait dans un fil à part (`threaded`)."""
 
     def __init__(self, fs, callback=None, clock=None):
