@@ -21,6 +21,7 @@ from .dsp.receiver import IQ_ANALYSIS_MODES
 from .dsp.hfdigi import DRAFTS, JS8_SUBMODES
 from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
+from .dsp.sensors433 import SensorListener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
@@ -440,7 +441,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._meter_key = ()                                   # réglages (identité, débit, fréquence centrale) du lecteur en service
         self._meter_text = ("", "")                            # identité du compteur et commande wmbusmeters validées
         self.finder = None                                     # recherche du compteur par le signal le plus fort, ou None
-        self.bank = None                                       # AIS / ACARS : banc de canaux en service, ou None
+        self.bank = None                                       # AIS, ACARS, capteurs météo : banc de canaux en service, ou None
         self._map_points = {}                                  # carte : identifiant -> (heure, point, source)
         self._map_dirty = False                                # carte : des points ont changé depuis le dernier envoi
         self._note = ("", 0.0)                                # annonce passagère de la barre d'état : texte, heure de fin
@@ -1606,6 +1607,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("AIS : navires (les deux canaux à la fois, vers 162,000 MHz)", "AIS"),
                            ("ACARS : avions (tous les canaux de la bande reçue, vers 131,700 MHz)", "ACARS"),
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
+                           ("Capteurs météo sans fil (vers 433,920 MHz)", "METEO433"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
                            ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"),
@@ -1623,7 +1625,6 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
                            ("DMR (ébauche : ne décode pas encore)", "DMR"),
                            ("FLEX, pagers (ébauche : ne décode pas encore)", "FLEX"),
-                           ("Sub-GHz OOK 433/868 MHz (ébauche : ne décode pas encore)", "SUBGHZ"),
                            ("Golay 24,12 (ébauche : un code correcteur, pas un mode radio)", "GOLAY")):
             self.digi_kind.addItem(label, key)
         self.digi_kind.currentIndexChanged.connect(self.on_decoders)
@@ -3029,9 +3030,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._ticks % 5 == 0:
             self._map_flush()                                 # carte : avions, navires, stations APRS
         try:
-            self._bank_sync()                                 # AIS / ACARS : tous les canaux de la bande reçue à la fois
+            self._bank_sync()                                 # AIS, ACARS, capteurs météo : tous les canaux de la bande reçue à la fois
         except Exception as e:
-            self.status.showMessage("Canaux AIS/ACARS : %s" % e)
+            self.status.showMessage("Écoute de plusieurs canaux : %s" % e)
         if self.finder is not None:                           # Compteurs : recherche par le signal le plus fort
             self.update_finder()
         # Compteurs : relevés de mon compteur
@@ -3538,11 +3539,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bank = None
 
     def _bank_sync(self):
-        """AIS ou ACARS choisi : écoute, en plus de la fréquence affichée, tous les canaux connus présents
-        dans la bande reçue (radiolab/dsp/channels.py).  Recréé quand le débit ou le centre changent."""
+        """AIS, ACARS ou capteurs météo : écoute, en plus de la fréquence affichée, tous les canaux connus présents
+        dans la bande reçue (radiolab/dsp/channels.py, sensors433.py).  Recréé quand le débit ou le centre changent."""
         r = self.radio
         rx = r.rx if self.ready() else None
-        kind = rx.digi_kind if rx is not None and rx.digi_kind in CHANNEL_KINDS else None
+        kind = rx.digi_kind if rx is not None and (rx.digi_kind in CHANNEL_KINDS or rx.digi_kind == "METEO433") else None
         extra = round(r.vfo_hz, -3) if kind == "ACARS" else None
         key = (kind, r.sample_rate, r.center_hz, extra, id(rx)) if kind else None
         if key == self._bank_key:
@@ -3555,7 +3556,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 rx.set_digi(rx.digi_kind)                     # autre décodeur choisi : le récepteur reprend la main
         if kind is None:
             return
-        bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
+        if kind == "METEO433":
+            bank = SensorListener(r.sample_rate, r.center_hz, rx.digi_text.append)
+        else:
+            bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
         if not bank.channels:                                 # aucun canal connu dans la bande : écoute de la seule fréquence affichée
             rx.set_digi(kind)
             return

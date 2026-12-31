@@ -1222,9 +1222,9 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     r.rx = Receiver(250_000.0)
     r.center_hz = r.vfo_hz = 145_000_000.0
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
-    for kind in ("DSTAR", "C4FM", "DMR", "FLEX", "SUBGHZ", "GOLAY"):
+    for kind in ("DSTAR", "C4FM", "DMR", "FLEX", "GOLAY"):
         assert kind in DRAFTS and "ébauche" in labels[kind], kind
-    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17"):
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17", "METEO433"):
         assert "ébauche" not in labels[kind], kind
     assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
 
@@ -1357,6 +1357,48 @@ def test_ais_acars_multicanal_in_gui(window):
     win._bank_sync()                                          # autre décodeur : le banc s'arrête, le récepteur reprend la main
     assert win.bank is None and r.iq_taps == [] and r.rx.external_digi is None and type(r.rx.digi).__name__ != "ChannelBank"
     assert r.rx.digi is not None
+
+
+def test_capteurs_meteo_433_in_gui(window):
+    """Capteurs météo : toute la bande autour de 433,92 MHz est écoutée, quels que soient le mode et la fréquence affichée."""
+    import test_sensors433 as ts
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = ts.FS
+        sample_rates = [ts.FS]
+        center_hz = 433_500_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(ts.FS)
+    r.center_hz = r.vfo_hz = 868_000_000.0                    # loin de 433,92 MHz : l'état dit où s'accorder
+    r.rx.set_mode("NFM")
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("METEO433"))
+    win._bank_sync()
+    win.update_info()
+    assert win.bank is None and r.iq_taps == [] and "accorder vers 433,900 MHz" in win.digi_title.text_
+
+    r.center_hz, r.vfo_hz = 433_500_000.0, 433_300_000.0
+    win._bank_sync()
+    bank = win.bank
+    assert bank is not None and r.rx.digi is bank and r.iq_taps == [bank.feed]
+    z = ts.signal([(0.3, ts.wh2(), 20e3, 0.2)], 0.8)
+    for i in range(0, len(z), 32768):
+        for tap in r.iq_taps:
+            tap(z[i:i + 32768])
+        r.rx.process(z[i:i + 32768])
+        bank.wait()
+    win.update_info()
+    assert "Fine Offset n° 151 : -3,4 °C, 62 % d'humidité" in win._digi_buf and "1 capteur(s)" in win.digi_title.text_
+    win.digi_kind.setCurrentIndex(0)
+    win._bank_sync()
+    assert win.bank is None and r.iq_taps == []
 
 
 
