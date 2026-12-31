@@ -20,6 +20,10 @@ def main() -> int:
         from radiolab.mapwindow import run
 
         return run("".join(argv[1:2]))
+    if argv[:1] == ["--verifier"]:                    # PyPhantom.exe --verifier rapport.txt : que contient cet exe ?
+        from radiolab.selfcheck import main as check
+
+        return check(["--complet"] + argv[1:2])
     ui, rest = "radiolab", []
     i = 0
     while i < len(argv):

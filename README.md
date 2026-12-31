@@ -181,7 +181,12 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   PyPhantom — quittez PyPhantom, ou réinstallez le pilote d'origine avec Zadig.
 - **Audio haché** : montez la latence (Outils).
 - **.cf32 illisible** : indiquez le débit à l'ouverture (`--rate` ou boîte de dialogue).
-- **Fabriquer un .exe** : `fabriquer_exe.bat` (voir PyPhantom.spec) produit `dist\PyPhantom\`.
+- **Fabriquer un .exe** : `fabriquer_exe.bat` (voir PyPhantom.spec) produit `dist\PyPhantom\`. Il compile les modules C++ de
+  `cpp_dsp`, les charge un par un, fabrique l'exe, puis lui demande ce qu'il contient : le rapport s'affiche à la fin et reste
+  dans `dist\verification.txt`. Le dossier source `cpp_dsp` n'est pas dans l'exe : ce sont ses modules compilés (`.pyd`,
+  dans `_internal`) qui servent.
+- **Vérifier un .exe déjà fabriqué** : `PyPhantom.exe --verifier rapport.txt`. Un module C++ absent est remplacé par sa version
+  Python, plus lente, sans message pendant l'utilisation : ce rapport est le moyen de le savoir.
 - **Au lancement de `PyPhantom.exe`, erreur \u00ab Point d'entr\u00e9e introuvable : libusb_set_option
   dans `C:\Program Files\PothosSDR\bin\uhd.dll` \u00bb** : PothosSDR est install\u00e9 et son dossier `bin`
   est dans le PATH ; en important SoapySDR au d\u00e9marrage, l'ancien PyPhantom chargeait `uhd.dll`,

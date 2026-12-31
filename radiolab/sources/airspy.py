@@ -76,6 +76,18 @@ def _preload_deps(dll_dir):
                 pass
 
 
+def _runtime_hint():
+    """airspy.dll a besoin de pthreadVC2.dll, qui a besoin de msvcr100.dll : absente d'un Windows neuf."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        ctypes.WinDLL("msvcr100.dll")
+        return ""
+    except OSError:
+        return (" Il manque msvcr100.dll : installer « Microsoft Visual C++ 2010 SP1 Redistributable » (vcredist_x64.exe), "
+                "https://www.microsoft.com/en-us/download/details.aspx?id=26999")
+
+
 def load_library(dll_path=None):
     errors = []
     for name in _candidate_paths(dll_path):
@@ -85,7 +97,7 @@ def load_library(dll_path=None):
             return ctypes.CDLL(name)
         except OSError as e:
             errors.append("%s : %s" % (name, e))
-    raise AirspyError("Bibliothèque Airspy introuvable.\n" + "\n".join(errors))
+    raise AirspyError("Bibliothèque Airspy introuvable." + _runtime_hint() + "\n" + "\n".join(errors))
 
 
 class AirspySource:

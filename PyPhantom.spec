@@ -5,6 +5,8 @@ import os
 from PyInstaller.utils.hooks import collect_all
 
 datas = [(os.path.join("radiolab", "assets"), os.path.join("radiolab", "assets"))]      # pages des cartes
+# le décodeur JS8 est adapté de JS8Call (GPL v3) : sa licence accompagne le programme
+datas += [(os.path.join("radiolab", "dsp", name), os.path.join("radiolab", "dsp")) for name in ("JS8CALL-COPYING.txt", "JS8CALL-NOTICE.md")]
 binaries = []
 hiddenimports = []
 for pkg in ("pyqtgraph", "sounddevice", "PySide6"):
@@ -17,6 +19,16 @@ for pkg in ("pyqtgraph", "sounddevice", "PySide6"):
 for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll", "libwinpthread-1.dll"):
     if os.path.exists(dll):
         binaries.append((dll, "."))
+
+# Bibliothèques de Microsoft absentes d'un Windows neuf, prises sur ce PC et rangées à côté de Python :
+#  - msvcr100.dll (Visual C++ 2010) : pthreadVC2.dll en a besoin ; sans elle, l'exe s'ouvre mais ne trouve pas l'Airspy ;
+#  - les autres (Visual C++ 2015-2022) : Python et les modules C++ en ont besoin.  PyInstaller les range dans les
+#    sous-dossiers de Qt ; par précaution, une copie est mise à côté de Python.
+for name in ("msvcr100.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+    for folder in (".", os.path.join(os.environ.get("SystemRoot", ""), "System32")):
+        if os.path.isfile(os.path.join(folder, name)):
+            binaries.append((os.path.join(folder, name), "."))
+            break
 
 cpp_modules = {}
 for library in ("openacelp_adapter.dll", "libopenacelp_adapter.dll"):
