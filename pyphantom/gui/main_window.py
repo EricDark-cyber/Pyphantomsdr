@@ -50,7 +50,7 @@ DIGI_ITEMS = [
     ("RTTY automatique", "RTTY"), ("RTTY 45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"), ("PSK automatique", "PSK"), ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("PSK125", "PSK125"),
     ("Morse (CW)", "CW"), ("Packet 300 (HF)", "PACKET300"), ("APRS 1200 (VHF)", "APRS1200"),
     ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
-    ("Capteurs météo 433 MHz (dans RadioLab seulement)", "METEO433"),
+    ("Capteurs météo 433 MHz (dans RadioLab seulement)", "METEO433"), ("Radiosondes (dans RadioLab seulement)", "SONDE"),
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
     ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
     ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),

@@ -21,6 +21,7 @@ from .dsp.receiver import IQ_ANALYSIS_MODES
 from .dsp.hfdigi import DRAFTS, JS8_SUBMODES
 from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
+from .dsp.radiosonde import RadiosondeListener
 from .dsp.sensors433 import SensorListener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -1608,6 +1609,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("ACARS : avions (tous les canaux de la bande reçue, vers 131,700 MHz)", "ACARS"),
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("Capteurs météo sans fil (vers 433,920 MHz)", "METEO433"),
+                           ("Radiosondes : ballons météo (vers 403,000 MHz)", "SONDE"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
                            ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"),
@@ -3030,7 +3032,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._ticks % 5 == 0:
             self._map_flush()                                 # carte : avions, navires, stations APRS
         try:
-            self._bank_sync()                                 # AIS, ACARS, capteurs météo : tous les canaux de la bande reçue à la fois
+            self._bank_sync()                                 # AIS, ACARS, capteurs météo, radiosondes : tous les canaux de la bande reçue à la fois
         except Exception as e:
             self.status.showMessage("Écoute de plusieurs canaux : %s" % e)
         if self.finder is not None:                           # Compteurs : recherche par le signal le plus fort
@@ -3190,7 +3192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._aviation_weather()                               # messages dont la suite n'est pas venue
         if new:
             kind = self.digi_kind.currentData() or ""
-            if kind in ("APRS1200", "PACKET300", "HFDL"):
+            if kind in ("APRS1200", "PACKET300", "HFDL", "SONDE"):
                 self._show_positions(kind)
             elif rx.mode == "LORA_MESH":
                 self._show_positions("LORA_MESH")
@@ -3538,12 +3540,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bank.stop()
             self.bank = None
 
+    BANKS = {"METEO433": SensorListener, "SONDE": RadiosondeListener}      # décodeurs qui cherchent eux-mêmes leurs signaux
+
     def _bank_sync(self):
-        """AIS, ACARS ou capteurs météo : écoute, en plus de la fréquence affichée, tous les canaux connus présents
-        dans la bande reçue (radiolab/dsp/channels.py, sensors433.py).  Recréé quand le débit ou le centre changent."""
+        """AIS, ACARS, capteurs météo ou radiosondes : écoute, en plus de la fréquence affichée, tous les canaux connus présents
+        dans la bande reçue (radiolab/dsp/channels.py, sensors433.py, radiosonde.py).  Recréé quand le débit ou le centre changent."""
         r = self.radio
         rx = r.rx if self.ready() else None
-        kind = rx.digi_kind if rx is not None and (rx.digi_kind in CHANNEL_KINDS or rx.digi_kind == "METEO433") else None
+        kind = rx.digi_kind if rx is not None and (rx.digi_kind in CHANNEL_KINDS or rx.digi_kind in self.BANKS) else None
         extra = round(r.vfo_hz, -3) if kind == "ACARS" else None
         key = (kind, r.sample_rate, r.center_hz, extra, id(rx)) if kind else None
         if key == self._bank_key:
@@ -3556,8 +3560,9 @@ class MainWindow(QtWidgets.QMainWindow):
                 rx.set_digi(rx.digi_kind)                     # autre décodeur choisi : le récepteur reprend la main
         if kind is None:
             return
-        if kind == "METEO433":
-            bank = SensorListener(r.sample_rate, r.center_hz, rx.digi_text.append)
+        if kind in self.BANKS:
+            bank = self.BANKS[kind](r.sample_rate, r.center_hz, rx.digi_text.append)
+            bank.here = self._my_place
         else:
             bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
         if not bank.channels:                                 # aucun canal connu dans la bande : écoute de la seule fréquence affichée
@@ -3813,7 +3818,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.note("Carte impossible : %s" % why, 10.0)
 
     def _show_positions(self, kind):
-        """APRS, packet, HFDL et MeshCore : reporte sur la carte les positions lues dans les messages."""
+        """APRS, packet, HFDL, radiosondes et MeshCore : reporte sur la carte les positions lues dans les messages."""
         d = self.radio.rx.digi if self.ready() else None
         if d is None:
             return
@@ -3824,6 +3829,11 @@ class MainWindow(QtWidgets.QMainWindow):
             for node in list(getattr(d, "nodes", {}).values()):
                 if node["lat"] is not None:
                     self._map_put("meshcore", node["id"], "%s (MeshCore, %s)" % (node["name"], node["type"]), node["lat"], node["lon"])
+        elif kind == "SONDE":
+            d.here = self._my_place                            # distance, azimut et hauteur de la prochaine ligne
+            for m in list(getattr(d, "sondes", {}).values()):
+                if "lat" in m:
+                    self._map_put("sonde", m["serial"], "%s %s, %d m, %+.1f m/s" % (m["type"], m["serial"], m["alt"], m.get("climb", 0.0)), m["lat"], m["lon"])
         elif kind == "HFDL":
             for ac in list(getattr(d, "positions", {}).values()):
                 self._map_put("hfdl", ac["id"], "%s (HFDL %s)" % (ac.get("flight") or ac["id"], ac.get("utc", "")), ac["lat"], ac["lon"])
