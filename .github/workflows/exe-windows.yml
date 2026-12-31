@@ -68,13 +68,3 @@ jobs:
           Select-String -Path retire.txt -Pattern "MANQUE|RÉSULTAT" -Encoding utf8
           if ($p.ExitCode -eq 0) { throw "le contrôle n'a rien vu" }
           exit 0
-      - name: pour mémoire, sans les DLL de Visual C++ 2015-2022 ajoutées par PyPhantom.spec
-        shell: pwsh
-        run: |
-          Set-Location $env:RUNNER_TEMP
-          Remove-Item PyPhantom\_internal\msvcp140.dll, PyPhantom\_internal\vcruntime140.dll, PyPhantom\_internal\vcruntime140_1.dll
-          $p = Start-Process PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "sans.txt" -PassThru
-          if (-not $p.WaitForExit(60000)) { $p.Kill(); "l'exe ne démarre pas (boîte d'erreur)" }
-          elseif (Test-Path sans.txt) { Select-String -Path sans.txt -Pattern "MANQUE|RÉSULTAT" -Encoding utf8 }
-          else { "l'exe s'arrête sans rapport, code $($p.ExitCode)" }
-          exit 0

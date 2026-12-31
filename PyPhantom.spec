@@ -22,8 +22,8 @@ for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll",
 
 # Bibliothèques de Microsoft absentes d'un Windows neuf, prises sur ce PC et rangées à côté de Python :
 #  - msvcr100.dll (Visual C++ 2010) : pthreadVC2.dll en a besoin ; sans elle, l'exe s'ouvre mais ne trouve pas l'Airspy ;
-#  - les autres (Visual C++ 2015-2022) : Python et les modules C++ en ont besoin.  PyInstaller ne les range que dans les
-#    sous-dossiers de Qt, où Python ne les cherche pas.
+#  - les autres (Visual C++ 2015-2022) : Python et les modules C++ en ont besoin.  PyInstaller les range dans les
+#    sous-dossiers de Qt ; par précaution, une copie est mise à côté de Python.
 for name in ("msvcr100.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
     for folder in (".", os.path.join(os.environ.get("SystemRoot", ""), "System32")):
         if os.path.isfile(os.path.join(folder, name)):
