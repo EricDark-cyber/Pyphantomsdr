@@ -1,0 +1,2 @@
+# cmd.exe lit mal les étiquettes (goto) d'un .bat dont les lignes finissent à la mode Unix
+*.bat text eol=crlf

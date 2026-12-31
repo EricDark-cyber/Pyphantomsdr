@@ -1,0 +1,47 @@
+name: exe Windows
+
+# Fabrique PyPhantom.exe avec fabriquer_exe.bat, puis demande à l'exe ce qu'il contient.
+# L'exe n'est ni conservé ni publié : ce contrôle ne sert qu'à prouver que la fabrication est complète.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "fabriquer_exe.bat"
+      - "PyPhantom.spec"
+      - "requirements.txt"
+      - "cpp_dsp/**"
+      - "radiolab/selfcheck.py"
+      - "pyphantom/__main__.py"
+      - ".github/workflows/exe-windows.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: bibliothèques du programme
+        run: python -m pip install -r requirements.txt
+      - name: fabriquer_exe.bat, comme sur un PC
+        shell: cmd
+        run: call fabriquer_exe.bat <NUL
+      - name: contenu
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\PyPhantom -Recurse -Include sdr_dsp_*.pyd, *airspy*.dll, libusb*.dll, pthread*.dll, JS8CALL* | Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 200
+          "{0:N0} Mo" -f ((Get-ChildItem dist\PyPhantom -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+      - name: un module retiré doit être signalé
+        shell: pwsh
+        run: |
+          Remove-Item dist\PyPhantom\_internal\sdr_dsp_cascade*.pyd
+          $p = Start-Process dist\PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "retire.txt" -Wait -PassThru
+          Select-String -Path retire.txt -Pattern "MANQUE|RÉSULTAT" -Encoding utf8
+          if ($p.ExitCode -eq 0) { throw "le contrôle n'a rien vu" }
+          exit 0
