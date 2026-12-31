@@ -63,3 +63,15 @@ def test_build_script_checks_everything():
         assert venv + "\\Scripts\\python.exe" in bat and venv + "\\Scripts\\python.exe" in launcher
     assert "*.bat text eol=crlf" in _read(".gitattributes")
     assert "JS8CALL-COPYING.txt" in _read("PyPhantom.spec")
+
+
+def test_spec_embeds_the_runtime_airspy_needs(tmp_path, monkeypatch):
+    """airspy.dll -> pthreadVC2.dll -> msvcr100.dll : absente d'un Windows neuf."""
+    (tmp_path / "System32").mkdir()
+    (tmp_path / "System32" / "msvcr100.dll").touch()
+    spec = _read("PyPhantom.spec").split("\na = Analysis(", 1)[0].replace("from PyInstaller.utils.hooks import collect_all", "")
+    space = {"collect_all": lambda _package: ([], [], [])}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    exec(compile(spec, "PyPhantom.spec", "exec"), space)
+    assert (os.path.join(str(tmp_path), "System32", "msvcr100.dll"), ".") in space["binaries"]

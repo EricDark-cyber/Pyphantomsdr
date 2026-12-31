@@ -20,6 +20,13 @@ for dll in ("airspy.dll", "libusb-1.0.dll", "pthreadVC2.dll", "pthreadVCE2.dll",
     if os.path.exists(dll):
         binaries.append((dll, "."))
 
+# pthreadVC2.dll a besoin de msvcr100.dll (Visual C++ 2010), absente d'un Windows neuf : sans elle, l'exe s'ouvre sur un
+# autre PC mais ne trouve pas l'Airspy.  On prend celle de ce PC.
+for folder in (".", os.path.join(os.environ.get("SystemRoot", ""), "System32")):
+    if os.path.isfile(os.path.join(folder, "msvcr100.dll")):
+        binaries.append((os.path.join(folder, "msvcr100.dll"), "."))
+        break
+
 cpp_modules = {}
 for library in ("openacelp_adapter.dll", "libopenacelp_adapter.dll"):
     if os.path.isfile(library):
