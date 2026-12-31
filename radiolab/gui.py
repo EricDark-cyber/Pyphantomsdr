@@ -645,22 +645,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Affichage des METAR extraits
         self.metar_list = QtWidgets.QListWidget()
-        self.metar_list.setMaximumHeight(120)
+        self.metar_list.setMaximumHeight(150)
         self.metar_list.setWordWrap(True)
         self.metar_clear = QtWidgets.QPushButton("Effacer les METAR")
         self.metar_clear.clicked.connect(self.on_metar_clear)
-        self.metar_label = QtWidgets.QLabel("Messages METAR :")
+        self.metar_label = QtWidgets.QLabel("Météo des aérodromes (METAR) :")
         dlay.addWidget(self.metar_label)
         dlay.addWidget(self.metar_list)
         dlay.addWidget(self.metar_clear)
 
         # SIGMET
         self.sigmet_list = QtWidgets.QListWidget()
-        self.sigmet_list.setMaximumHeight(120)
+        self.sigmet_list.setMaximumHeight(150)
         self.sigmet_list.setWordWrap(True)
-        self.sigmet_clear = QtWidgets.QPushButton("Effacer les SIGMET")
+        self.sigmet_clear = QtWidgets.QPushButton("Effacer les SIGMET et AIRMET")
         self.sigmet_clear.clicked.connect(self.on_sigmet_clear)
-        self.sigmet_label = QtWidgets.QLabel("Messages SIGMET :")
+        self.sigmet_label = QtWidgets.QLabel("Avertissements SIGMET et AIRMET :")
         dlay.addWidget(self.sigmet_label)
         dlay.addWidget(self.sigmet_list)
         dlay.addWidget(self.sigmet_clear)
@@ -2461,7 +2461,6 @@ class MainWindow(QtWidgets.QMainWindow):
         is_psk = kind in ("PSK31", "PSK63")
         is_image = kind in ("FAX", "SSTV", "HELL")
         is_tetra = tetra
-        show_aviation = kind in ("METAR", "SIGMET") or (kind is None and not iq_analysis)      # LoRa, TETRA... : place au texte
 
         # FT8/FT4 et WSPR : liste où chaque ligne donne la distance et ouvre la carte
         if hasattr(self, "ft8_frame"):
@@ -2472,15 +2471,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mesh = self.current_mode() == "LORA_MESH"
         self.digi_out.setVisible(not is_image and not tetra and not mesh)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
         self.mesh_tabs.setVisible(mesh)
-        # METAR / SIGMET : seulement si mode aviation ou aucun mode
-        if hasattr(self, "metar_label"):
-            self.metar_label.setVisible(show_aviation)
-            self.metar_list.setVisible(show_aviation)
-            self.metar_clear.setVisible(show_aviation)
-        if hasattr(self, "sigmet_label"):
-            self.sigmet_label.setVisible(show_aviation)
-            self.sigmet_list.setVisible(show_aviation)
-            self.sigmet_clear.setVisible(show_aviation)
+        self._show_aviation()                                  # METAR, SIGMET, AIRMET : visibles dès qu'il y en a
         # TETRA dock — forcer l'affichage
         if hasattr(self, "tetra_dock"):
             if is_tetra:
@@ -3191,14 +3182,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._mesh_journal(rx.digi)
         new = ""
         while rx.digi_text:
-            new += rx.digi_text.popleft()
-            # Extraire les METAR du texte décodé
-            for m in self.metar.feed(new):
-                self.metar_list.addItem(format_metar(m))
-                self.metar_list.scrollToBottom()
-            for s in self.sigmet.feed(new):
-                self.sigmet_list.addItem(format_sigmet(s))
-                self.sigmet_list.scrollToBottom()
+            piece = rx.digi_text.popleft()
+            new += piece
+            self._aviation_weather(piece)
+        self._aviation_weather()                               # messages dont la suite n'est pas venue
         if new:
             kind = self.digi_kind.currentData() or ""
             if kind in ("APRS1200", "PACKET300", "HFDL"):
@@ -4292,13 +4279,37 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mesh_hashtags.setText(", ".join(have + [c for c in GUIDE_HASHTAGS if c not in known]))
         self.on_mesh_channels()
 
+    def _aviation_weather(self, piece=None):
+        """Cherche les METAR, SIGMET et AIRMET dans un morceau de texte décodé, donné une seule fois.
+
+        Chaque liste n'apparaît que lorsqu'elle contient quelque chose, quel que soit le décodeur en service."""
+        for collector, show, target in ((self.metar, format_metar, self.metar_list), (self.sigmet, format_sigmet, self.sigmet_list)):
+            found = collector.poll() if piece is None else collector.feed(piece)
+            for m in found:
+                via = "  (reçu à %s UTC%s)" % (time.strftime("%H:%M", time.gmtime()), ", " + m["source"] if m.get("source") else "")
+                first, _, rest = show(m).partition("\n")
+                target.addItem(first + via + ("\n" + rest if rest else ""))
+                while target.count() > 100:
+                    target.takeItem(0)
+            if found:
+                target.scrollToBottom()
+                self._show_aviation()
+
+    def _show_aviation(self):
+        for label, target, button in ((self.metar_label, self.metar_list, self.metar_clear),
+                                      (self.sigmet_label, self.sigmet_list, self.sigmet_clear)):
+            for w in (label, target, button):
+                w.setVisible(target.count() > 0)
+
     def on_metar_clear(self):
         self.metar.clear()
         self.metar_list.clear()
+        self._show_aviation()
 
     def on_sigmet_clear(self):
         self.sigmet.clear()
         self.sigmet_list.clear()
+        self._show_aviation()
 
     def closeEvent(self, ev):
         self.timer.stop()
