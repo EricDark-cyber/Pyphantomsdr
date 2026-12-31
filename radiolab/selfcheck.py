@@ -42,7 +42,7 @@ DECODERS = (
     ("DCS", "radiolab.dsp.digital", "DCSDetector"), ("POCSAG", "radiolab.dsp.digital", "Pocsag"),
     ("AIS et ACARS, tous canaux", "radiolab.dsp.channels", "ChannelBank"), ("METAR", "radiolab.dsp.metar", "MetarCollector"),
     ("SIGMET", "radiolab.dsp.sigmet", "SigmetCollector"), ("Capteurs météo 433 MHz", "radiolab.dsp.sensors433", "SensorListener"),
-    ("Radiosondes", "radiolab.dsp.radiosonde", "RadiosondeListener"),
+    ("Radiosondes", "radiolab.dsp.radiosonde", "RadiosondeListener"), ("VDL2", "radiolab.dsp.vdl2", "Vdl2Listener"),
 )
 ASSETS = ("mesh_map.html", "adsb_map.html", "leaflet.js", "leaflet.css", "images/marker-icon.png")
 

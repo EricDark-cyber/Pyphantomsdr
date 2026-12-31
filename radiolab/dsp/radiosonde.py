@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 from .channels import ChannelBank
+from .fft_channels import FFTChannels
 from .sonde_frames import DFM, RS41, RS41_HEAD, RS41_LONG, RS41_SHORT, read_modem
 
 BAND = (400.0e6, 406.1e6)
@@ -189,7 +190,6 @@ class _Channel:
 
 class RadiosondeListener(ChannelBank):
     """Toutes les sondes de la bande reçue, sans avoir à s'accorder sur l'une d'elles."""
-    POINTS = 1024                                                 # points d'un canal par bloc, dont un quart recouvert
     GROUP_HZ = 1500.0
     LOOK_S = 2.2                                                  # une sonde parle au moins une fois par seconde
     MOST = 5
@@ -211,13 +211,10 @@ class RadiosondeListener(ChannelBank):
         self.channels = [(low, high)] if high - low > 10e3 else []
         if not self.channels:
             return
-        self.decim = max(int(round(self.fs / CHANNEL_RATE)), 1)
-        self.rate = self.fs / self.decim
-        self.size = self.POINTS * self.decim
-        self.hop = self.size * 3 // 4
-        self.bin = self.fs / self.size
+        self.fft = FFTChannels(self.fs, CHANNEL_RATE)
+        self.rate, self.bin, self.hop = self.fft.rate, self.fft.bin, self.fft.hop
         self.masks = {}
-        offsets = (np.arange(self.POINTS) - self.POINTS // 2) * self.bin
+        offsets = self.fft.offsets
         for kind, (_, _, _, half) in FORMATS.items():
             edge = 1500.0
             self.masks[kind] = np.clip((half + edge - np.abs(offsets)) / edge, 0.0, 1.0).astype(np.float32)
@@ -228,31 +225,23 @@ class RadiosondeListener(ChannelBank):
         self.first = first
         self.places = self.center_hz + (first + (np.arange(self.groups) + 0.5) * self.group) * self.bin
         self.levels = collections.deque(maxlen=max(int(self.LOOK_S * self.fs / self.hop), 8))
-        self.left = np.zeros(0, np.complex64)
-        self.block = 0
 
     # ---------------------------------------------------------------- traitement
     def process_iq(self, iq):
         if not self.channels or iq is None or len(iq) == 0:
             return
-        z = np.concatenate([self.left, np.asarray(iq).astype(np.complex64, copy=False)])
-        at = 0
-        while len(z) - at >= self.size:
-            self._block(z[at:at + self.size])
-            at += self.hop
-        self.left = z[at:].copy()
+        for spec in self.fft.feed(iq):
+            self._block(spec)
 
-    def _block(self, z):
-        spec = np.fft.fft(z)
+    def _block(self, spec):
         self.now += self.hop / self.fs
         k = np.arange(self.first, self.first + self.groups * self.group)
         band = spec[k]                                            # indices négatifs : fin du tableau, c'est voulu
         self.levels.append((band.real ** 2 + band.imag ** 2).reshape(self.groups, self.group).sum(axis=1).astype(np.float32))
-        if len(self.levels) == self.levels.maxlen and self.block % 32 == 0:
+        if len(self.levels) == self.levels.maxlen and self.fft.block % 32 == 0:
             self._look()
         for ch in list(self.active):
             self._listen(ch, spec)
-        self.block += 1
 
     def _look(self):
         """Émissions qui dépassent du bruit, mesurées sur deux secondes."""
@@ -300,15 +289,11 @@ class RadiosondeListener(ChannelBank):
         return True
 
     def _listen(self, ch, spec):
-        k0 = int(round((ch.freq - self.center_hz) / self.bin))
-        k = (k0 + np.arange(self.POINTS) - self.POINTS // 2) % self.size
-        part = spec[k]
-        turn = np.exp(-2j * np.pi * ((k0 * (self.block * self.hop % self.size)) % self.size) / self.size)
+        k0 = self.fft.nearest(ch.freq - self.center_hz)
         for kind, reader in ch.readers.items():
             if ch.kind is not None and kind != ch.kind:           # genre connu : inutile de chercher les autres
                 continue
-            z = np.fft.ifft(np.fft.ifftshift(part * self.masks[kind]))[self.POINTS // 4:] * turn
-            for m, shift in reader.feed(z.astype(np.complex64)):
+            for m, shift in reader.feed(self.fft.extract(spec, k0, self.masks[kind])):
                 self._found(ch, kind, m, shift)
 
     def _found(self, ch, kind, m, shift):

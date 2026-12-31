@@ -1224,7 +1224,7 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
     for kind in ("DSTAR", "C4FM", "DMR", "FLEX", "GOLAY"):
         assert kind in DRAFTS and "ébauche" in labels[kind], kind
-    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17", "METEO433", "SONDE"):
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17", "METEO433", "SONDE", "VDL2"):
         assert "ébauche" not in labels[kind], kind
     assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
 
@@ -1399,6 +1399,53 @@ def test_capteurs_meteo_433_in_gui(window):
     win.digi_kind.setCurrentIndex(0)
     win._bank_sync()
     assert win.bank is None and r.iq_taps == []
+
+
+def test_vdl2_in_gui(window):
+    """Bouton VDL2 ou décodeur du menu : tous les canaux, la carte, la météo rangée avec les METAR, et aucun autre texte."""
+    import test_vdl2 as tv
+    win = window
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = tv.FS
+        sample_rates = [tv.FS]
+        center_hz = tv.CENTER
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(tv.FS)
+    r.center_hz = r.vfo_hz = tv.CENTER
+    win.mode_buttons["VDL2"].clicked.emit(False)
+    win._bank_sync()
+    bank = win.bank
+    assert r.rx.mode == "VDL2" and bank is not None and bank.kind == "VDL2" and r.rx.digi is bank and r.iq_taps == [bank.feed]
+    z = tv.scene([(0.1, [tv.beacon()], 136.975e6, 0.3), (0.2, [tv.position()], 136.725e6, 0.3), (0.3, [tv.message("PRIVE " + tv.METAR + " PRIVE", "A", up=True)], 136.875e6, 0.3)],
+                 0.8, tv.FS, tv.CENTER)
+    for i in range(0, len(z), 32768):
+        for tap in r.iq_taps:
+            tap(z[i:i + 32768])
+        r.rx.process(z[i:i + 32768])
+        bank.wait()
+    win.update_info()
+    assert "Avion 39A123 : 43,9° 5,4°" in win._digi_buf and "PRIVE" not in win._digi_buf and "Décodeur VDL2" in win.digi_title.text_
+    assert win._map_points["vdl2:39A123"][1]["altitude"] == 36000 and "LFML" in win._map_points["vdl2-sol:2D4917"][1]["callsign"]
+    assert win.metar_list.count() == 1 and "F-GKXA" in str(win.metar_list.rows[0])
+
+    win.mode_buttons["AM"].clicked.emit(False)                 # un autre mode : le banc s'arrête
+    win._bank_sync()
+    assert win.bank is None and r.iq_taps == [] and r.rx.digi is None
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("VDL2"))      # par le menu, dans n'importe quel mode
+    win._bank_sync()
+    assert win.bank is not None and win.bank.kind == "VDL2" and r.rx.digi is win.bank
+    r.center_hz = r.vfo_hz = 100_000_000.0
+    win._bank_sync()
+    win.update_info()
+    assert win.bank is None and "accorder vers 136,690 MHz" in win.digi_title.text_
 
 
 def test_radiosondes_in_gui(window):

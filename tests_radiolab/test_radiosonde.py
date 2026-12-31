@@ -12,20 +12,6 @@ LAT, LON, ALT = 43.8561, 4.4061, 12345.0                          # au-dessus de
 
 
 # ------------------------------------------------------------------ fabrication
-def rs_parity(message):
-    """24 octets de parité du code (255, 231), par division."""
-    gen = [1]
-    for k in range(24):
-        gen = [(gen[i - 1] if i else 0) ^ (sf._mul(gen[i], sf._EXP[k]) if i < len(gen) else 0) for i in range(len(gen) + 1)]
-    rest = [0] * 24 + list(message)
-    for i in range(254, 23, -1):
-        c = rest[i]
-        if c:
-            for j in range(25):
-                rest[i - 24 + j] ^= sf._mul(c, gen[j])
-    return rest[:24]
-
-
 def ecef(lat, lon, alt):
     a, f = 6378137.0, 1 / 298.257223563
     e2, p, q = f * (2 - f), math.radians(lat), math.radians(lon)
@@ -51,7 +37,7 @@ def rs41_frame(serial=b"V1234567", number=4321, east=10.0, north=5.0, up=5.2, cr
     body += block(0x7600 | (264 - 1 - len(body) - 4), bytes(264 - 1 - len(body) - 4))
     data = bytes([0x0F]) + body
     assert len(data) == 264
-    parity = b"".join(bytes(rs_parity(list(data[k::2]) + [0] * 99)) for k in (0, 1))
+    parity = b"".join(bytes(sf.RS41_CODE.encode(list(data[k::2]) + [0] * 99)) for k in (0, 1))
     clear = bytes(8) + parity + data
     sent = bytes(v ^ sf.RS41_MASK[i % 64] for i, v in enumerate(clear))
     return sf.RS41_HEAD + sent[8:]

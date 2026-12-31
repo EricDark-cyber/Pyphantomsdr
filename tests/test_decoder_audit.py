@@ -24,7 +24,7 @@ from radiolab.dsp.receiver import IQ_ANALYSIS_MODES, MODES, Receiver
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DSP = os.path.join(REPO, "radiolab", "dsp")
-IQ_DRAFTS = ("VDL2", "ADSB978")                              # ébauches proposées comme modes de réception
+IQ_DRAFTS = ("ADSB978",)                              # ébauches proposées comme modes de réception
 MENU_DRAFTS = sorted(set(DRAFTS) - set(IQ_DRAFTS))            # ébauches proposées dans le menu des décodeurs
 REAL_KINDS = [k for k in KINDS if k not in DRAFTS]
 # Anciens modules d'ébauche gardés dans le dépôt comme points de départ, mais branchés nulle part
@@ -109,7 +109,7 @@ def test_drafts_are_labelled_in_both_interfaces():
         for kind in REAL_KINDS:
             if kind in labels:
                 assert "ébauche" not in labels[kind], (path[-1], kind)
-    assert "if mode in DRAFTS" in _read("radiolab", "gui.py")   # infobulle « ébauche » sur les boutons VDL2, LORA, ADSB978
+    assert "if mode in DRAFTS" in _read("radiolab", "gui.py")   # infobulle « ébauche » sur le bouton ADSB978
 
 
 def test_draft_modules_are_wired_nowhere():
@@ -125,7 +125,7 @@ def test_no_fake_variants_come_back():
     names = sorted(fn[:-3] for fn in os.listdir(DSP) if fn.endswith(".py"))
     copies = [n for n in names if re.search(r"_(real|complete|improved)$", n) and n != "tetra_improved"]
     assert copies == [], "copies de décodeurs à ne pas recréer : %s" % copies
-    for gone in ("flex_decoder", "lora_decoder", "vdl2", "adsb978", "subghz_ook", "pocsag", "wmbus_s1", "decoder_utils"):
+    for gone in ("flex_decoder", "lora_decoder", "adsb978", "subghz_ook", "pocsag", "wmbus_s1", "decoder_utils"):
         assert gone not in names, gone
     for fn in names:                                          # plus de « détection » codée en dur dans un module branché
         if fn.startswith("tetra") or fn in DRAFT_MODULES:
