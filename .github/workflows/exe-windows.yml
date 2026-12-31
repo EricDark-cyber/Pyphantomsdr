@@ -41,7 +41,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Get-ChildItem dist\PyPhantom -Recurse -Include sdr_dsp_*.pyd, *airspy*.dll, libusb*.dll, pthread*.dll, msvcr100.dll, JS8CALL* | Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 200
+          Get-ChildItem dist\PyPhantom -Recurse -Include sdr_dsp_*.pyd, *airspy*.dll, libusb*.dll, pthread*.dll, msvcr100.dll, msvcp140*.dll, vcruntime140*.dll, JS8CALL* | Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 200
           "{0:N0} Mo" -f ((Get-ChildItem dist\PyPhantom -Recurse | Measure-Object Length -Sum).Sum / 1MB)
       - name: l'exe sur un Windows neuf, sans Visual C++ 2010
         shell: pwsh
@@ -49,6 +49,10 @@ jobs:
           takeown /f C:\Windows\System32\msvcr100.dll | Out-Null
           icacls C:\Windows\System32\msvcr100.dll /grant "Administrators:F" | Out-Null
           Rename-Item C:\Windows\System32\msvcr100.dll msvcr100.absente
+          # les modules C++ ont besoin de Visual C++ 2015-2022 : ses DLL doivent aussi être dans l'exe
+          foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
+            if (-not (Test-Path "dist\PyPhantom\_internal\$dll")) { throw "$dll n'est pas dans l'exe" }
+          }
           Move-Item dist\PyPhantom $env:RUNNER_TEMP\PyPhantom
           Set-Location $env:RUNNER_TEMP
           $env:PATH = "C:\Windows\System32;C:\Windows"
