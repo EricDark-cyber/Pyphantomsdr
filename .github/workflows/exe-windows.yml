@@ -43,21 +43,21 @@ jobs:
         run: |
           Get-ChildItem dist\PyPhantom -Recurse -Include sdr_dsp_*.pyd, *airspy*.dll, libusb*.dll, pthread*.dll, msvcr100.dll, msvcp140*.dll, vcruntime140*.dll, JS8CALL* | Select-Object Length, FullName | Format-Table -AutoSize | Out-String -Width 200
           "{0:N0} Mo" -f ((Get-ChildItem dist\PyPhantom -Recurse | Measure-Object Length -Sum).Sum / 1MB)
-      - name: l'exe sur un Windows neuf, sans Visual C++ 2010
+      - name: l'exe sur un Windows neuf, sans aucun Visual C++
         shell: pwsh
         run: |
-          takeown /f C:\Windows\System32\msvcr100.dll | Out-Null
-          icacls C:\Windows\System32\msvcr100.dll /grant "Administrators:F" | Out-Null
-          Rename-Item C:\Windows\System32\msvcr100.dll msvcr100.absente
-          # les modules C++ ont besoin de Visual C++ 2015-2022 : ses DLL doivent aussi être dans l'exe
-          foreach ($dll in "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll") {
-            if (-not (Test-Path "dist\PyPhantom\_internal\$dll")) { throw "$dll n'est pas dans l'exe" }
+          foreach ($dll in "msvcr100", "msvcp140", "vcruntime140", "vcruntime140_1") {
+            takeown /f "C:\Windows\System32\$dll.dll" | Out-Null
+            icacls "C:\Windows\System32\$dll.dll" /grant "Administrators:F" | Out-Null
+            Rename-Item "C:\Windows\System32\$dll.dll" "$dll.absente"
           }
           Move-Item dist\PyPhantom $env:RUNNER_TEMP\PyPhantom
           Set-Location $env:RUNNER_TEMP
           $env:PATH = "C:\Windows\System32;C:\Windows"
-          $p = Start-Process PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "neuf.txt" -Wait -PassThru
+          $p = Start-Process PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "neuf.txt" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "bloqué : sans doute une boîte d'erreur au démarrage" }
           Get-Content neuf.txt -Encoding utf8
+          "code de sortie : $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { throw "incomplet sur un Windows neuf" }
       - name: un module retiré doit être signalé
         shell: pwsh
@@ -67,4 +67,14 @@ jobs:
           $p = Start-Process PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "retire.txt" -Wait -PassThru
           Select-String -Path retire.txt -Pattern "MANQUE|RÉSULTAT" -Encoding utf8
           if ($p.ExitCode -eq 0) { throw "le contrôle n'a rien vu" }
+          exit 0
+      - name: pour mémoire, sans les DLL de Visual C++ 2015-2022 ajoutées par PyPhantom.spec
+        shell: pwsh
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          Remove-Item PyPhantom\_internal\msvcp140.dll, PyPhantom\_internal\vcruntime140.dll, PyPhantom\_internal\vcruntime140_1.dll
+          $p = Start-Process PyPhantom\PyPhantom.exe -ArgumentList "--verifier", "sans.txt" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); "l'exe ne démarre pas (boîte d'erreur)" }
+          elseif (Test-Path sans.txt) { Select-String -Path sans.txt -Pattern "MANQUE|RÉSULTAT" -Encoding utf8 }
+          else { "l'exe s'arrête sans rapport, code $($p.ExitCode)" }
           exit 0

@@ -34,6 +34,10 @@ def test_all_decoders_start():
     assert len(rows) >= 40 and [r for r in rows if r[1]] == []
 
 
+def test_the_work_check_is_right():
+    assert selfcheck.check_work() == [("filtrage", None), ("spectre", None), ("cascade, avec son fil de calcul", None)]
+
+
 def test_a_missing_module_is_reported(monkeypatch):
     def fake(name):
         if name == "sdr_dsp_adsb":
@@ -66,12 +70,15 @@ def test_build_script_checks_everything():
 
 
 def test_spec_embeds_the_runtime_airspy_needs(tmp_path, monkeypatch):
-    """airspy.dll -> pthreadVC2.dll -> msvcr100.dll : absente d'un Windows neuf."""
+    """airspy.dll -> pthreadVC2.dll -> msvcr100.dll ; Python et les modules C++ -> msvcp140.dll, vcruntime140*.dll."""
+    names = ("msvcr100.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
     (tmp_path / "System32").mkdir()
-    (tmp_path / "System32" / "msvcr100.dll").touch()
+    for name in names:
+        (tmp_path / "System32" / name).touch()
     spec = _read("PyPhantom.spec").split("\na = Analysis(", 1)[0].replace("from PyInstaller.utils.hooks import collect_all", "")
     space = {"collect_all": lambda _package: ([], [], [])}
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     exec(compile(spec, "PyPhantom.spec", "exec"), space)
-    assert (os.path.join(str(tmp_path), "System32", "msvcr100.dll"), ".") in space["binaries"]
+    for name in names:
+        assert (os.path.join(str(tmp_path), "System32", name), ".") in space["binaries"]

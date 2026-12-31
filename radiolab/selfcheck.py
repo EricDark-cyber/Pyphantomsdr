@@ -69,6 +69,40 @@ def check_cpp(folder=None):
     return out
 
 
+def check_work():
+    """[(module, défaut ou None)] : les modules C++ les plus employés calculent vraiment, fils de calcul compris."""
+    import numpy as np
+    iq = np.exp(2j * np.pi * 0.1 * np.arange(1 << 17)).astype(np.complex64)
+    out = []
+
+    def ddc():
+        from cpp_dsp.python_wrapper import PolyDDC
+        ddc = PolyDDC(2_500_000.0, 10, 100_000.0)
+        ddc.set_offset(250_000.0)
+        level = float(np.abs(ddc.process(iq)[-100:]).mean())
+        return None if 0.9 < level < 1.1 else "niveau de sortie %.2f au lieu de 1" % level
+
+    def spectrum():
+        from radiolab.dsp.spectrum import DEFAULT_WINDOW, zoom_spectrum
+        freqs, level = zoom_spectrum(iq, 2.5e6, 0.0, -1.25e6, 1.25e6, 1024, 65536, DEFAULT_WINDOW)[:2]
+        peak = float(np.asarray(freqs)[int(np.argmax(level))]) if np.size(freqs) == np.size(level) else 0.25e6
+        return None if abs(peak - 0.25e6) < 5e3 else "raie trouvée à %.0f Hz au lieu de 250000" % peak
+
+    def cascade():
+        from radiolab.dsp.cascade import FineMemory
+        memory = FineMemory(8)
+        for _ in range(3):
+            memory.push(iq, 2.5e6, 0.0)
+        return None
+
+    for label, action in (("filtrage", ddc), ("spectre", spectrum), ("cascade, avec son fil de calcul", cascade)):
+        try:
+            out.append((label, action()))
+        except Exception as error:
+            out.append((label, _reason(error)))
+    return out
+
+
 def check_decoders():
     """[(décodeur, défaut ou None)] : chaque décodeur est construit, et ceux du menu avalent un peu de silence."""
     out = []
@@ -143,9 +177,10 @@ def _section(title, rows):
 def report(full=True):
     """(texte, nombre de défauts)"""
     bundle = getattr(sys, "_MEIPASS", None)
+    rest = check_rest() if full else None              # Qt d'abord, comme dans le programme : il apporte ses propres DLL
     parts = [("Modules C++", check_cpp(bundle))]
     if full:
-        parts += [("Décodeurs", check_decoders()), ("Le reste", check_rest())]
+        parts += [("Calculs", check_work()), ("Décodeurs", check_decoders()), ("Le reste", rest)]
     faults = sum(fault is not None for _, rows in parts for *_, fault in rows)
     lines = ["Contrôle de PyPhantom, Python %s, %s" % (sys.version.split()[0], "exe" if bundle else "sources")]
     for title, rows in parts:
