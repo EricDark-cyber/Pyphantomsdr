@@ -1900,6 +1900,36 @@ def test_meshcore_names_route_levels_and_word_alert(window, tmp_path, monkeypatc
     win.on_mesh_rename(); assert "un seul octet" in win._note[0] and win.mesh_places.names == {}
 
 
+def test_aviation_weather_is_shown_whatever_the_decoder(window):
+    """Les listes METAR et SIGMET n'apparaissaient que sans décodeur choisi, dans un panneau alors caché : jamais."""
+    win = window
+    shown = {}                                                 # le faux Qt ne retient pas la visibilité
+    for name in ("metar_label", "metar_list", "sigmet_list"):
+        getattr(win, name).setVisible = lambda on, name=name: shown.__setitem__(name, on)
+    r = win.radio
+    r.rx = Receiver(250_000.0)
+    r.rx.set_mode("AM")
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("ACARS"))
+    win.on_decoders()
+    assert shown == {"metar_label": False, "metar_list": False, "sigmet_list": False}
+    metar = "METAR LFML 311700Z 32025G38KT 9999 -SHRA FEW040 08/M02 Q1012 NOSIG="
+    r.rx.digi_text.append("ACARS  F-GXXX  étiquette H1  bloc 1  %s  [131,725 MHz]\n" % metar)
+    r.rx.digi_text.append("ACARS  F-GXXX  étiquette H1  bloc 2  LFMM SIGMET 3 VALID 311600/312000 LFPW- LFMM MARSEILLE FIR/UIR SEV TURB "
+                          "FCST W OF E006 SFC/FL100 STNR NC=  [131,725 MHz]\n")
+    win.update_info()
+    assert win.metar_list.count() == 1 and win.sigmet_list.count() == 1
+    assert shown == {"metar_label": True, "metar_list": True, "sigmet_list": True}
+    first = win.metar_list.rows[0]
+    assert "LFML" in first and "F-GXXX" in first and "reçu à" in first and "averses de pluie" in first
+    assert "Turbulence forte" in win.sigmet_list.rows[0]
+    for ch in "\r\n" + metar + "\r\nMETAR LFTH 311700Z 29015KT CAVOK 11/03 Q1014=\r\n":      # le premier est déjà lu ; l'autre arrive lettre par lettre
+        r.rx.digi_text.append(ch)
+        win.update_info()
+    assert win.metar_list.count() == 2 and "LFTH" in win.metar_list.rows[1]
+    win.on_metar_clear()
+    assert win.metar_list.count() == 0 and not shown["metar_list"] and shown["sigmet_list"]
+
+
 def test_one_position_for_ft8_and_meshcore(window):
     """« Ma position » change les distances FT8 / FT4 sans relancer ; vide ou incomprise : aucune distance, plutôt qu'une fausse."""
     win = window

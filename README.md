@@ -5,10 +5,11 @@ Récepteur SDR logiciel en **Python pur pour Windows**, inspiré de
 de [RadioLab 0.15](https://github.com/EricDark-cyber/RadioLab)** (package `radiolab/` :
 spectre + cascade cliquables, zoom, plan de bandes coloré, scanner, VFO B, TimeShift,
 AM synchrone, anti-bruit NB/NR/ANF, rigctl Hamlib sur 127.0.0.1:4532 pour Gpredict/WSJT-X,
-décodeurs : FT8/FT4, NAVTEX, METAR, WSPR, PSK31/63, RTTY,
+décodeurs : FT8/FT4, NAVTEX, WSPR, PSK31/63, RTTY,
 morse, packet AX.25/APRS, SSTV, fax météo, Hellschreiber, ADS-B/ModeS+CPR, AIS, ACARS, HFDL,
 lecture de son propre compteur d'eau (wireless M-Bus),
-POCSAG/DCS, CTCSS, RDS, TETRA, SIGMET, DCF77/Allouis…).
+POCSAG/DCS, CTCSS, RDS, TETRA, DCF77/Allouis… ; météo aviation METAR, SIGMET et AIRMET, repérée
+dans leur texte).
 
 Le **Airspy R2 est piloté en ctypes directement sur `airspy.dll`** (fournie à la racine du
 dépôt avec `libusb-1.0.dll` et `pthreadVC2.dll`) : **aucune installation de PothosSDR /
@@ -623,6 +624,15 @@ complet de la licence sont dans `radiolab/dsp/JS8CALL-NOTICE.md` et
 **Protection du son.** Si un décodeur lève une erreur, ou prend durablement plus de 1,5 fois le
 temps réel, lui seul est arrêté ; la ligne d'état dit pourquoi et la réception continue. Il
 suffit de le resélectionner pour le relancer.
+
+**Météo aviation : METAR, SIGMET, AIRMET.** Ce ne sont pas des signaux radio à part : le programme les repère dans le
+texte des autres décodeurs, surtout l'**ACARS** et l'**HFDL**, quand un avion demande la météo. Rien à régler : une liste
+apparaît au-dessus du spectre dès qu'il y en a un, avec l'heure de réception et l'avion. Le SIGMET donne la région, le
+phénomène, les altitudes, la validité, le déplacement et l'évolution ; une annulation ou un message d'essai est signalé.
+Chaque message n'est montré qu'une fois, qu'il arrive lettre par lettre ou coupé en plusieurs blocs ACARS ; si la fin manque,
+c'est écrit. Un bloc ACARS dont le contrôle est faux n'est jamais utilisé. (`radiolab/dsp/aviation_text.py`, `metar.py`,
+`sigmet.py`.) Vérifié sur des messages écrits au format de l'OACI ; aucun message reçu en vrai n'a encore servi.
+**Ces informations ne remplacent pas un service météo officiel.**
 
 **AIS et ACARS : tous les canaux à la fois.** Les navires émettent tour à tour sur deux canaux
 (161,975 et 162,025 MHz) ; les avions envoient leurs messages ACARS sur plusieurs fréquences
