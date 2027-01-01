@@ -294,6 +294,42 @@ La table des stations est la version 52 ; les fréquences changent parfois.
 **Carte.** La position annoncée par un avion (compte rendu de performances) est placée sur la
 carte commune (bouton du panneau ADS-B), ainsi que la station au sol quand c'est elle qu'on entend.
 
+## Capteurs météo sans fil (433,92 MHz)
+
+Thermomètres, hygromètres, pluviomètres et anémomètres du commerce envoient leurs mesures en clair, toutes les 30 à
+60 secondes. S'accorder vers **433,900 MHz** (décalé de 433,920 pour ne pas tomber sur le point central de l'Airspy) et
+choisir « Capteurs météo sans fil » dans les décodeurs numériques. Le mode et la fréquence affichée n'ont pas
+d'importance : toute la bande, de 433,72 à 434,12 MHz, est écoutée d'un coup. Un simple brin de 16,5 cm suffit comme
+antenne.
+
+    18:43:12  Oregon THGR122N n° 231, canal 3 : 18,7 °C, 45 % d'humidité (niveau 24 dB)
+    18:43:40  Station WH1080 n° 136 : 22,9 °C, 41 % d'humidité, compteur de pluie à 12,6 mm, vent 3,4 m/s, ...
+
+**Modèles lus** (vendus sous beaucoup de marques) :
+
+| Famille | Mesures | Contrôle |
+|---|---|---|
+| Oregon Scientific 2.1 et 3 | température, humidité, pluie, vent, pression, UV | somme |
+| Fine Offset WH2, WH5 ; stations WH1050, WH1080, WH3080 (Froggit, Misol, TFA...) | température, humidité, vent, pluie | CRC |
+| Alecto (températures, pluie, vent) ; Alecto WS-1200 et WH0530 | température, humidité, pluie, vent | somme, CRC |
+| Hideki, Cresta, TFA, Bresser 5CH | température, humidité, pluie, vent | XOR et CRC |
+| LaCrosse TX, TX141, TX141TH, TX141W | température, humidité, vent | somme, CRC |
+| TFA Twin Plus, 30.3211, Drop, thermomètre de piscine | température, humidité, pluie | somme |
+| Lidl Auriol (HG02832, AHFL, AFT 77 A1 et B2), GT-WT-03 | température, humidité | somme, CRC |
+| Bresser 3CH, Rubicson, inFactory, Kedsum, Esperanza, Conrad S3318P | température, humidité | somme, CRC |
+| Nexus, Prologue, ThermoPro TX2, Auriol AFW 2 A1 et 4-LD6654, ancien Bresser 3CH | température, humidité, pluie | **aucun** : le même message doit être reçu 3 ou 4 fois de suite |
+
+Le numéro d'un capteur est tiré au hasard à chaque changement de pile ; le « compteur de pluie » est un cumul, seule sa
+hausse compte. Les relevés restent à l'écran, rien n'est écrit sur le disque.
+
+**Seuls les capteurs météo sont lus.** Alarmes, télécommandes, clés de voiture, détecteurs d'ouverture et pression des
+pneus partagent cette bande : ils ne sont ni reconnus, ni signalés. Les stations récentes en 868 MHz (Ecowitt, Bresser
+5 en 1...) utilisent une autre modulation et ne sont pas lues.
+
+Vérifié sur les enregistrements réels du projet rtl_433 (non copiés ici) : 542 émissions de capteurs lues sur 544, sans une
+valeur fausse ; 878 enregistrements d'autres appareils n'ont rien affiché, sauf cinq où un vrai capteur météo passait en
+même temps. Code : `radiolab/dsp/sensors433.py`.
+
 ## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
 
 Un compteur « radio » (eau, chaleur, gaz) envoie tout seul son index, toutes les 8 à 30 secondes,
@@ -564,7 +600,7 @@ L'ancienne version ne pouvait lire aucune trame réelle : elle ignorait le mot d
 de rampe et le vrai codage ; ses tests passaient parce que son émetteur d'essai avait les mêmes erreurs.
 Les tests comparent maintenant les symboles à ceux relevés sur de vrais émetteurs.
 
-**Ébauches — rien n'est décodé.** D-STAR, C4FM, DMR, FLEX, Sub-GHz OOK, Golay, et les boutons de mode
+**Ébauches — rien n'est décodé.** D-STAR, C4FM, DMR, FLEX, Golay, et les boutons de mode
 VDL2 et ADS-B 978 MHz sont des modes *prévus* :
 aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
 une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient

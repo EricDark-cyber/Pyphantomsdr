@@ -50,6 +50,7 @@ DIGI_ITEMS = [
     ("RTTY automatique", "RTTY"), ("RTTY 45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"), ("PSK automatique", "PSK"), ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("PSK125", "PSK125"),
     ("Morse (CW)", "CW"), ("Packet 300 (HF)", "PACKET300"), ("APRS 1200 (VHF)", "APRS1200"),
     ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
+    ("Capteurs météo 433 MHz (dans RadioLab seulement)", "METEO433"),
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),
     ("Hellschreiber", "HELL"), ("DCF77 (horaire)", "DCF77"), ("ALS162 (horaire)", "ALS162"),
     ("JS8Call Normal (signaux faibles)", "JS8"), ("JS8Call Fast", "JS8FAST"),
@@ -59,7 +60,7 @@ DIGI_ITEMS = [
     # Ébauches : pas encore décodés (radiolab.dsp.hfdigi.DRAFTS) ; ils n'affichent rien d'inventé.
     ("M17 4-FSK (paquets et LSF, en NFM)", "M17"), ("D-Star (ébauche : ne décode pas encore)", "DSTAR"),
     ("DMR (ébauche : ne décode pas encore)", "DMR"), ("C4FM Yaesu (ébauche : ne décode pas encore)", "C4FM"),
-    ("FLEX pagers (ébauche : ne décode pas encore)", "FLEX"), ("Sub-GHz OOK (ébauche : ne décode pas encore)", "SUBGHZ"),
+    ("FLEX pagers (ébauche : ne décode pas encore)", "FLEX"),
     ("Golay 24,12 (ébauche : un code correcteur, pas un mode radio)", "GOLAY"),
 ]
 # mode de réception conseillé par decodeur (comme radiolab.dsp.receiver)

@@ -1,7 +1,7 @@
 """Shim : la vraie fabrique de decodeurs HF est radiolab.dsp.hfdigi (source unique).
 
 Tous les decodeurs (PSK/RTTY/CW/PACKET/AIS/ACARS/HFDL/NAVTEX/FAX/SSTV/WSPR/FT8/FT4/
-GOLAY/HELL/DCF77/ALS162/FLEX/SUBGHZ via make_decoder + KINDS) viennent de radiolab.
+GOLAY/HELL/DCF77/ALS162/FLEX/METEO433 via make_decoder + KINDS) viennent de radiolab.
 
 Seul `Baseband` garde une surcouche de compatibilite pyphantom : l'ancienne signature
 (fs, center, lo, hi) et l'attribut `.M` (le vrai Baseband de radiolab expose `.D`).
