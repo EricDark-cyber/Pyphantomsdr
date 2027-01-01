@@ -74,4 +74,5 @@ def test_draft_modes_do_not_trip_the_guard():
         rx.set_mode(mode)
         for i in range(4):
             out = rx.process(block(i, 65536))
-        assert rx.digi is not None and rx.digi.draft and rx.digi_error == "" and not np.any(out)
+        assert rx.digi is not None and rx.digi_error == "" and not np.any(out)
+        assert getattr(rx.digi, "draft", False) == (mode == "ADSB978")

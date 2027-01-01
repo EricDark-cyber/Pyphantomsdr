@@ -358,6 +358,31 @@ mesures : elles sont signalées, et rien n'est lu. Les autres modèles (iMet, LM
 
 Code : `radiolab/dsp/radiosonde.py` (réception), `radiolab/dsp/sonde_frames.py` (trames).
 
+## VDL2 : la liaison de données des avions (136,600 à 136,975 MHz)
+
+Successeur de l'ACARS, bien plus rapide. S'accorder vers **136,690 MHz** (entre deux canaux, pour que le point central de
+l'Airspy ne gêne pas), puis cliquer sur le bouton de mode **VDL2**, ou choisir « VDL2 » dans les décodeurs numériques. Les
+seize canaux sont lus à la fois. Il faut une antenne qui reçoive bien autour de 137 MHz, avec vue sur le ciel.
+
+    18:43:12  Avion HB-IJW (0468D2), vol LX72K  [136,975 MHz]
+    18:43:15  Station au sol 2D4917 (LSZH) : 47,5° 8,6°
+
+**Ce qui est affiché, et rien d'autre :**
+
+- l'identité des avions : adresse, immatriculation, numéro de vol ;
+- leur position, quand ils la donnent en se signalant aux stations. Elle est arrondie au dixième de degré (environ 10 km) et
+  assez rare : pour suivre les avions, l'ADS-B reste bien meilleur ;
+- les stations au sol, avec leur aéroport et leur position ;
+- les METAR, SIGMET et AIRMET, rangés dans les mêmes listes que ceux de l'ACARS.
+
+Le texte des autres messages est destiné à quelqu'un d'autre : il n'est ni affiché, ni gardé (un test le vérifie).
+
+Vérifié sur deux vrais enregistrements publics (région de Zurich, Australie) : 48 trames justes sur le premier et 18 sur
+le second. Rien ne s'affiche sans contrôle juste (Reed-Solomon, puis contrôle sur 16 bits). La position des avions suit la
+même écriture que celle des stations, vérifiée, mais aucun avion ne l'avait donnée dans ces enregistrements.
+
+Code : `radiolab/dsp/vdl2.py`.
+
 ## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
 
 Un compteur « radio » (eau, chaleur, gaz) envoie tout seul son index, toutes les 8 à 30 secondes,
@@ -628,8 +653,8 @@ L'ancienne version ne pouvait lire aucune trame réelle : elle ignorait le mot d
 de rampe et le vrai codage ; ses tests passaient parce que son émetteur d'essai avait les mêmes erreurs.
 Les tests comparent maintenant les symboles à ceux relevés sur de vrais émetteurs.
 
-**Ébauches — rien n'est décodé.** D-STAR, C4FM, DMR, FLEX, Golay, et les boutons de mode
-VDL2 et ADS-B 978 MHz sont des modes *prévus* :
+**Ébauches — rien n'est décodé.** D-STAR, C4FM, DMR, FLEX, Golay, et le bouton de mode
+ADS-B 978 MHz sont des modes *prévus* :
 aucun décodeur vérifié n'existe encore. Ils sont étiquetés « ébauche » dans les menus, le disent
 une fois dans la fenêtre de texte, puis n'affichent plus rien. (Les anciens modules annonçaient
 « préambule détecté » dès qu'il y avait du niveau, même sur du bruit.) Liste : `hfdigi.DRAFTS`.

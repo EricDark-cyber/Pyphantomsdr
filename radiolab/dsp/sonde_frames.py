@@ -14,6 +14,8 @@ import struct
 
 import numpy as np
 
+from .reed_solomon import ReedSolomon
+
 GPS_UTC = 18                                                      # secondes d'avance du temps GPS sur le temps universel
 
 
@@ -56,86 +58,12 @@ def ecef_to_place(x, y, z):
     return math.degrees(lat), math.degrees(math.atan2(y, x)), alt
 
 
-# ------------------------------------------------------------------------------------------------ Reed-Solomon (255, 231)
-_EXP, _LOG = [1] * 512, [0] * 256
-for _i in range(1, 512):
-    _v = _EXP[_i - 1] << 1
-    _EXP[_i] = _v ^ 0x11D if _v & 0x100 else _v
-for _i in range(255):
-    _LOG[_EXP[_i]] = _i
-_POWER = np.array(_EXP[:255], dtype=np.int64)
-
-
-def _mul(a, b):
-    return _EXP[_LOG[a] + _LOG[b]] if a and b else 0
-
-
-def _syndromes(word):
-    at = np.flatnonzero(word)
-    logs = np.array(_LOG)[word[at]]
-    return [int(np.bitwise_xor.reduce(_POWER[(logs + k * at) % 255])) if len(at) else 0 for k in range(24)]
-
-
-def rs_correct(word):
-    """Mot de 255 octets, le terme de degré 0 d'abord : (mot corrigé, nombre d'erreurs), ou (None, -1)."""
-    word = np.array(word, dtype=np.int64)
-    s = _syndromes(word)
-    if not any(s):
-        return word, 0
-    # Berlekamp-Massey : polynôme dont les racines disent où sont les erreurs
-    c, b, size, shift, last = [1], [1], 0, 1, 1
-    for n in range(24):
-        d = s[n]
-        for i in range(1, size + 1):
-            if i < len(c):
-                d ^= _mul(c[i], s[n - i])
-        if d == 0:
-            shift += 1
-            continue
-        ratio = _EXP[(_LOG[d] - _LOG[last]) % 255]
-        new = c + [0] * max(len(b) + shift - len(c), 0)
-        for i, v in enumerate(b):
-            new[i + shift] ^= _mul(ratio, v)
-        if 2 * size <= n:
-            b, last, size, shift = c, d, n + 1 - size, 1
-        else:
-            shift += 1
-        c = new
-    while c and c[-1] == 0:
-        c.pop()
-    if size > 12 or len(c) - 1 != size:
-        return None, -1
-    where = [i for i in range(255) if not _value(c, (255 - i) % 255)]
-    if len(where) != size:
-        return None, -1
-    omega = [0] * 24                                              # Forney : valeur de chaque erreur
-    for i in range(24):
-        for j in range(min(i, size) + 1):
-            omega[i] ^= _mul(c[j], s[i - j])
-    slope = [c[i] if i % 2 else 0 for i in range(len(c))][1:]
-    for i in where:
-        inverse = (255 - i) % 255
-        low = _value(slope, inverse)
-        if not low:
-            return None, -1
-        word[i] ^= _mul(_mul(_value(omega, inverse), _EXP[(255 - _LOG[low]) % 255]), _EXP[i])
-    return (word, size) if not any(_syndromes(word)) else (None, -1)
-
-
-def _value(poly, power):
-    """Valeur du polynôme en alpha ** power."""
-    out = 0
-    for i, v in enumerate(poly):
-        if v:
-            out ^= _EXP[(_LOG[v] + i * power) % 255]
-    return out
-
-
 # ------------------------------------------------------------------------------------------------ Vaisala RS41
 RS41_HEAD = bytes.fromhex("10B6CA11229612F8")                     # telle qu'elle est émise, poids faible d'abord
 RS41_MASK = bytes.fromhex("96833E51B149089832 05590EF944C626 2160C2EA795D6DA1 5469470CDCE85CF1 F776827F0799A22C 937C3063F5102E61"
                           "D0BCB4B606AAF423 786E3BAEBF7B4CC1")
 RS41_SHORT, RS41_LONG = 320, 518
+RS41_CODE = ReedSolomon(0x11D, 0, 24)
 
 
 def crc16(data):
@@ -221,7 +149,7 @@ class RS41:
             word = np.zeros(255, dtype=np.int64)
             word[:24] = data[8 + 24 * k:32 + 24 * k]
             word[24:24 + half] = data[56 + k::2][:half]
-            word, n = rs_correct(word)
+            word, n = RS41_CODE.correct(word)
             if word is None or word[24 + half:].any():
                 return None, -1
             total += n

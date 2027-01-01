@@ -42,7 +42,7 @@ MODES = {
     "DSB": (-3000.0, 3000.0, 300.0),   # double bande latérale : les deux côtés de la porteuse
     "RAW": (-5000.0, 5000.0, 500.0),   # I/Q brut : I sur la voie gauche, Q sur la voie droite
     "TETRA": (-12500.0, 12500.0, 0.0), # analyse d'un canal TETRA de 25 kHz (pas de son)
-    "VDL2": (-12500.0, 12500.0, 0.0),  # ÉBAUCHE (rien n'est décodé) : VDL2 aviation (136,975 MHz), canal 25 kHz
+    "VDL2": (-12500.0, 12500.0, 0.0),  # VDL2 aviation (136,975 MHz), canal 25 kHz ; tous les canaux sont lus à la fois (vdl2.py)
     "LORA": (-62500.0, 62500.0, 0.0),  # LoRa CSS : canal complexe de 125 kHz
     "LORA_MESH": (-31250.0, 31250.0, 0.0),  # preset MeshCore LilyGo : canal complexe de 62,5 kHz
     "ADSB978": (-500000.0, 500000.0, 0.0),  # ÉBAUCHE : ADS-B UAT 978 MHz, canal ~1 MHz
@@ -375,15 +375,16 @@ class Receiver:
             self.tetra_control = TetraControlDecoder()
         self._digi_cpu = self._digi_span = 0.0
         ext = self.external_digi
-        if ext is not None and ext.kind == self.digi_kind and self.mode not in IQ_ANALYSIS_MODES:
-            self.digi = ext              # banc de canaux (AIS, ACARS) : il travaille sur le flux I/Q, quel que soit le mode
+        if ext is not None and (self.mode == "VDL2" if ext.kind == "VDL2" and self.mode in IQ_ANALYSIS_MODES else
+                                ext.kind == self.digi_kind and self.mode not in IQ_ANALYSIS_MODES):
+            self.digi = ext              # banc de canaux (AIS, ACARS...) : il travaille sur le flux I/Q, quel que soit le mode
             return
         wanted = ("NFM",) if self.digi_kind in ("APRS1200", "DMR", "DSTAR", "C4FM", "AIS", "M17") else ("USB", "LSB", "CW")
         if self.digi_kind == "ACARS":                         # ACARS : en modulation d'amplitude
             wanted = ("AM",)
         if self.digi_kind == "HFDL":                          # HFDL : en bande latérale supérieure seulement
             wanted = ("USB",)
-        if self.digi_kind in ("METEO433", "SONDE"):           # ne se servent pas du son : quel que soit le mode, ils disent où s'accorder
+        if self.digi_kind in ("METEO433", "SONDE", "VDL2"):   # ne se servent pas du son : quel que soit le mode, ils disent où s'accorder
             wanted = (self.mode,)
         if self.digi_kind == "SSTV":                          # la SSTV existe aussi en FM (station spatiale, relais)
             wanted += ("NFM",)
@@ -395,7 +396,9 @@ class Receiver:
                 from .lora import LoRaDecoder
                 config = dict(self.lora_config[self.mode])
                 self.digi = LoRaDecoder(self.fs1, emit=self.digi_text.append, **config)
-            else:                                             # VDL2 et ADS-B 978 : ébauches
+            elif self.mode == "VDL2":                         # le travail se fait sur toute la bande (gui._bank_sync) ; ici, il dit où s'accorder
+                self.digi = make_decoder("VDL2", self.fs1, 0.0, self.digi_text.append)
+            else:                                             # ADS-B 978 : ébauche
                 self.digi = DraftDecoder(self.mode, self.digi_text.append)
         elif self.digi_kind in DRAFTS:                        # ébauche du menu : quel que soit le mode, elle dit ce qu'elle est
             self.digi = DraftDecoder(self.digi_kind, self.digi_text.append)

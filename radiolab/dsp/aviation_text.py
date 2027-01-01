@@ -12,6 +12,7 @@ import time
 
 _ACARS = re.compile(r"^(\? )?ACARS  (\S+)  étiquette (.{0,2}?)  bloc (\S*) {1,2}(.*?)(?:  \[[\d,.]+ MHz\])?$", re.S)
 _HFDL = re.compile(r"^HFDL  (.+? → .+?)  (?:ACARS  )?(?:(\S+)  étiquette \S*  )?(?:vol \S+  )?(.*?)(?:  \[\d+ bit/s[^\]]*\])?$", re.S)
+_VDL2 = re.compile(r"^(?:\d\d:\d\d:\d\d  )?VDL2 météo  (\S+)  (.*)$", re.S)
 _DOWNLINK = re.compile(r"^[A-Z]\d\d[A-Z][A-Z0-9]{2}\d{4}\s*")      # numéro de message et vol, répétés en tête de chaque bloc
 _CODE = re.compile(r"^(?:[NS]\d{2,4}|[EW]\d{3,5}|(?:SFC/)?FL\d{3}(?:/\d{3})?|SFC/\d{4}(?:FT|M)|\d{6}/\d{6}|\d{6}Z|\d{4}Z|[QA]\d{4}|"
                    r"\d{1,3}(?:KT|NM|KM)|\d{5}(?:G\d\d)?KT|M?\d\d/M?\d\d|(?:FEW|SCT|BKN|OVC)\d{3}(?:CB|TCU)?|9999)$")
@@ -31,6 +32,9 @@ def unwrap(piece):
     m = _HFDL.match(line)
     if m:
         return m.group(2) or m.group(1), m.group(3)
+    m = _VDL2.match(line)
+    if m:                                                          # déjà isolé et complet
+        return m.group(1), m.group(2)
     return "", piece
 
 

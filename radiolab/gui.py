@@ -23,6 +23,7 @@ from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .dsp.radiosonde import RadiosondeListener
 from .dsp.sensors433 import SensorListener
+from .dsp.vdl2 import Vdl2Listener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
 from .bandplan import BANDS, COLORS, band_at
@@ -549,8 +550,11 @@ class MainWindow(QtWidgets.QMainWindow):
             b = QtWidgets.QPushButton("LORA MeshCore" if mode == "LORA_MESH" else mode)
             b.setObjectName("modeButton")
             b.setCheckable(True)
-            if mode in DRAFTS:                                # VDL2 et ADSB978 : rien n'est encore décodé
+            if mode in DRAFTS:                                # ADSB978 : rien n'est encore décodé
                 b.setToolTip("%s : ébauche, ce mode n'est pas encore décodé (pas de son, rien ne s'affichera)." % DRAFTS[mode])
+            if mode == "VDL2":
+                b.setToolTip("VDL2 : liaison de données des avions.  S'accorder vers 136,690 MHz : tous les canaux de\n"
+                             "136,600 à 136,975 MHz sont lus à la fois.  Pas de son.")
             if mode == "LORA_MESH":
                 b.setToolTip("MeshCore : en France 869,618 MHz, 62,5 kHz, SF8 (et SF7 en même temps).\n"
                              "Les autres réseaux se choisissent dans Décodage > MeshCore > Réseau.")
@@ -1610,6 +1614,7 @@ class MainWindow(QtWidgets.QMainWindow):
                            ("HFDL : avions en ondes courtes (en USB, ex. 8942 ou 6532 kHz)", "HFDL"),
                            ("Capteurs météo sans fil (vers 433,920 MHz)", "METEO433"),
                            ("Radiosondes : ballons météo (vers 403,000 MHz)", "SONDE"),
+                           ("VDL2 : avions (tous les canaux, vers 136,690 MHz)", "VDL2"),
                            ("NAVTEX (518 et 490 kHz)", "NAVTEX"), ("Fax météo HF", "FAX"),
                            ("SSTV (images des radioamateurs)", "SSTV"),
                            ("Hellschreiber (texte en image)", "HELL"), ("WSPR (balises, autour de 1500 Hz)", "WSPR"),
@@ -3196,6 +3201,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._show_positions(kind)
             elif rx.mode == "LORA_MESH":
                 self._show_positions("LORA_MESH")
+            if kind == "VDL2" or rx.mode == "VDL2":
+                self._show_positions("VDL2")
             if kind in ("AIS", "ACARS") and hasattr(self, "ais_list"):
                 self._show_ais_acars(kind, new)
             if kind in ("FT8", "FT4", "WSPR") and hasattr(self, "ft8_list"):
@@ -3272,7 +3279,7 @@ class MainWindow(QtWidgets.QMainWindow):
                         if self.current_mode() in ("LORA", "LORA_MESH"):       # l'état est déjà affiché à côté du titre
                             self.digi_title.setText("Décodeur LoRa MeshCore" if self.current_mode() == "LORA_MESH" else "Décodeur LoRa")
                         else:
-                            self.digi_title.setText(f"Décodeur {kind} — {st}")
+                            self.digi_title.setText(f"Décodeur {'VDL2' if rx.mode == 'VDL2' else kind} — {st}")
                 except Exception:
                     pass
             if hasattr(d, "status"):                             # TETRA, NAVTEX, fax, SSTV
@@ -3540,7 +3547,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.bank.stop()
             self.bank = None
 
-    BANKS = {"METEO433": SensorListener, "SONDE": RadiosondeListener}      # décodeurs qui cherchent eux-mêmes leurs signaux
+    BANKS = {"METEO433": SensorListener, "SONDE": RadiosondeListener, "VDL2": Vdl2Listener}      # décodeurs qui cherchent eux-mêmes leurs signaux
 
     def _bank_sync(self):
         """AIS, ACARS, capteurs météo ou radiosondes : écoute, en plus de la fréquence affichée, tous les canaux connus présents
@@ -3548,6 +3555,8 @@ class MainWindow(QtWidgets.QMainWindow):
         r = self.radio
         rx = r.rx if self.ready() else None
         kind = rx.digi_kind if rx is not None and (rx.digi_kind in CHANNEL_KINDS or rx.digi_kind in self.BANKS) else None
+        if rx is not None and rx.mode in IQ_ANALYSIS_MODES:
+            kind = "VDL2" if rx.mode == "VDL2" else None      # bouton VDL2 ; TETRA et LoRa ont leur propre décodeur
         extra = round(r.vfo_hz, -3) if kind == "ACARS" else None
         key = (kind, r.sample_rate, r.center_hz, extra, id(rx)) if kind else None
         if key == self._bank_key:
@@ -3566,13 +3575,13 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
         if not bank.channels:                                 # aucun canal connu dans la bande : écoute de la seule fréquence affichée
-            rx.set_digi(kind)
+            rx.set_digi(rx.digi_kind)
             return
         self.bank = bank
         bank.start()
         r.iq_taps.append(bank.feed)
         rx.external_digi = bank
-        rx.set_digi(kind)                                     # rx.digi devient le banc : état, navires et carte comme avant
+        rx.set_digi(rx.digi_kind)                             # rx.digi devient le banc : état, navires et carte comme avant
 
     # ------------------------------------------------------------ compteurs
     def on_meter(self, on):
@@ -3829,6 +3838,12 @@ class MainWindow(QtWidgets.QMainWindow):
             for node in list(getattr(d, "nodes", {}).values()):
                 if node["lat"] is not None:
                     self._map_put("meshcore", node["id"], "%s (MeshCore, %s)" % (node["name"], node["type"]), node["lat"], node["lon"])
+        elif kind == "VDL2":
+            for a in list(getattr(d, "aircraft", {}).values()):
+                if "lat" in a:
+                    self._map_put("vdl2", "%06X" % a["id"], "%s (VDL2)" % (a.get("flight") or a.get("registration") or "%06X" % a["id"]), a["lat"], a["lon"], a["altitude_ft"])
+            for s in list(getattr(d, "stations", {}).values()):
+                self._map_put("vdl2-sol", "%06X" % s["id"], "%s (station VDL2)" % (s["airport"] or "%06X" % s["id"]), s["lat"], s["lon"])
         elif kind == "SONDE":
             d.here = self._my_place                            # distance, azimut et hauteur de la prochaine ligne
             for m in list(getattr(d, "sondes", {}).values()):
