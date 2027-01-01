@@ -824,6 +824,8 @@ class SensorListener(ChannelBank):
         same = old is not None and all(old.get(k) == m.get(k, old.get(k)) for k, _ in UNITS)
         gap = self.now - old["heard"] if old else 0.0             # depuis la dernière réception, répétitions comprises
         again = same and gap < self.APART_S                       # répétition de la même émission
+        if again and old["level_db"] > m["level_db"]:             # entendue aussi, plus faible, à côté de sa vraie fréquence : une image
+            m["level_db"], m["offset_hz"] = old["level_db"], old["offset_hz"]
         m.update(heard=self.now, received=(old["received"] if old else 0) + (0 if again else 1), first=old["first"] if old else m["clock"],
                  gaps=old["gaps"] if old else collections.deque(maxlen=8), past=old["past"] if old else collections.deque(maxlen=720))
         if old and not again and gap >= self.APART_S:
@@ -859,6 +861,8 @@ class SensorListener(ChannelBank):
         ils sont deux, et le second est rangé à part (« n° 165 (2) »).
         """
         base = (m["model"], m["id"], m.get("channel"))
+        if base not in self.sensors and unsure and self._double(m):
+            return None, None
         known = [k for k in (base,) + tuple(base + (n,) for n in range(2, 5)) if k in self.sensors]
         for k in known:
             if _close(self.sensors[k], m):
@@ -872,6 +876,15 @@ class SensorListener(ChannelBank):
             if self.sensors[k]["time"] < first["time"]:           # il s'est tu depuis : c'est le même, et sa mesure a vraiment sauté
                 return k, first
         return (base if not known else base + (len(known) + 1,) if len(known) < 4 else known[-1]), first
+
+    def _double(self, m):
+        """Vrai si un autre modèle affiche déjà ce numéro, ce canal et cette mesure sur cette fréquence : la même émission se lit
+        parfois de deux façons (Nexus et Bresser 3CH, par exemple)."""
+        for k, s in self.sensors.items():
+            if (k[0] != m["model"] and k[1:3] == (m["id"], m.get("channel")) and self.now - s["time"] < 900.0
+                    and abs(s["offset_hz"] - m["offset_hz"]) < 4e3 and "temperature" in s and _close(s, m)):
+                return True
+        return False
 
     def _confirmed(self, key, m):
         """La mesure d'une émission précédente qui ressemble à celle-ci, ou None (elle est alors gardée pour la prochaine fois)."""

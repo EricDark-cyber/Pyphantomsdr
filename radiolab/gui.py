@@ -25,6 +25,7 @@ from .dsp.radiosonde import RadiosondeListener
 from .dsp.sensors433 import SensorListener
 from .sensors_view import BATTERY, SENSOR_COLUMNS, SensorLog, sensor_rows
 from .aprs_view import APRS_COLUMNS, aprs_rows
+from .pace import Pace, Sampler, favour_radio, memory_mb, report
 from .dsp.vdl2 import Vdl2Listener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -423,6 +424,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(1280, 800)
         # cascade : l'image, et la mémoire fine qui permet de retracer le passé quand on zoome ou déplace la vue
         self.cascade = Cascade(WF_ROWS, WF_COLS, FineMemory(WF_ROWS) if cfg.get("wf_memory", True) else None)
+        self.pace = Pace()                                     # cadence du tracé : la réception d'abord (voir pace.py)
+        self._diag = None                                      # diagnostic en cours : (mesure, compteurs au départ)
+        self._tick_s = [0, 0.0]                                # passages de la minuterie et temps passé dedans
         self._spec_next = 0.0
         self.resolution_hz = 0.0
         self._updating = False
@@ -1371,6 +1375,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.wf_memory.toggled.connect(self.on_wf_memory)
         form.addRow(self.wf_sharp)
         form.addRow(self.wf_memory)
+        self.pace_on = QtWidgets.QCheckBox("Ralentir l'affichage quand l'ordinateur peine")
+        self.pace_on.setChecked(bool(cfg.get("pace", True)))
+        self.pace_on.setToolTip("Si le tracé de la fenêtre prend plus de la moitié du temps, le spectre et la cascade passent à 10, 5...\n"
+                                "images par seconde.  La réception et le décodage gardent ainsi leur place.")
+        self.pace_on.toggled.connect(self.on_pace)
+        self.pace.enabled = self.pace_on.isChecked()
+        form.addRow(self.pace_on)
+        self.diag_btn = QtWidgets.QPushButton("Diagnostic de lenteur (20 s)")
+        self.diag_btn.setToolTip("À lancer pendant que le programme rame : mesure où passe le temps, et écrit un fichier texte sur le Bureau.\n"
+                                 "Il ne contient que des réglages, des durées et des noms de fonctions, rien de ce qui est reçu.")
+        self.diag_btn.clicked.connect(self.on_diagnostic)
+        form.addRow(self.diag_btn)
         form.addRow(self.wf_auto); form.addRow("Cascade min (bleu)", self.wf_min); form.addRow("Cascade max (rouge)", self.wf_max)
         self._floor_db = -100.0
         self.on_display()
@@ -3223,6 +3239,18 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------ affichage
     def on_timer(self):
+        """Minuterie : 20 fois par seconde."""
+        began = time.perf_counter()
+        draw = self.pace.tick()
+        try:
+            self._tick(draw)
+        finally:
+            self._tick_s[0] += 1
+            self._tick_s[1] += time.perf_counter() - began
+        if self._diag is not None and self._diag[0].finished:
+            self._diagnostic_done()
+
+    def _tick(self, draw=True):
         r = self.radio
         self._update_receive_state()
         if not self.ready():
@@ -3259,7 +3287,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.update_mem_labels()
             if self.is_file():
                 self.update_player()
-        if self._ticks % 2 == 0:
+        if self._ticks % (2 * self.pace.every) == 0:
             self.update_analysis()
             self.update_filter_response()
         # ADS-B
@@ -3291,6 +3319,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 pass
             except Exception:
                 pass
+        if not draw:                                          # l'affichage laisse la place à la réception
+            return
         if self.cascade.refine(0.010) and self.wf_range is not None:      # passé retracé à la nouvelle échelle, peu à peu
             self.img.setImage(self.wf, autoLevels=False, levels=self.waterfall_levels())
             self.img.setRect(QtCore.QRectF(self.wf_range[0], 0, self.wf_range[1] - self.wf_range[0], WF_ROWS))
@@ -3348,6 +3378,8 @@ class MainWindow(QtWidgets.QMainWindow):
             msg += "  |  échantillons perdus (USB) : %d" % r.source.dropped
         if r.audio is not None and r.audio.underruns and (r.rx2 is not None or r.rx.mode not in LORA_MODES + ("VDL2", "ADSB978")):
             msg += "  |  trous audio : %d" % r.audio.underruns       # (mode sans son, seul : ceux d'avant n'intéressent plus)
+        if self.pace.every > 1:
+            msg += "  |  " + self.pace.status()
         if r.error:
             msg += "  |  ERREUR : %s" % r.error
         if time.monotonic() < self._note[1]:                   # annonce passagère (alerte MeshCore, carte...) : en tête
@@ -4134,6 +4166,48 @@ class MainWindow(QtWidgets.QMainWindow):
         names = ", ".join(c.name for c in self._mesh_channels)
         self.mesh_info.setText("\n".join((["Canaux lus : " + names] if names else ["Aucun canal : les messages restent chiffrés"]) + errors))
 
+    # ------------------------------------------------------------ cadence de l'affichage, diagnostic
+    def on_pace(self, on):
+        self.cfg["pace"] = self.pace.enabled = bool(on)
+
+    def _counters(self):
+        """Compteurs dont le diagnostic montre la variation."""
+        r, bank = self.radio, self.bank
+        return {"at": time.perf_counter(), "interface": time.thread_time(), "signal": r.cpu_s, "canaux": bank.cpu_s if bank is not None else 0.0,
+                "ticks": self._tick_s[0], "tick_s": self._tick_s[1], "lost": r.lost_blocks, "usb": getattr(r.source, "dropped", 0) or 0,
+                "holes": r.audio.underruns if r.audio is not None else 0}
+
+    def on_diagnostic(self, *_):
+        """Bouton « Diagnostic de lenteur » : 20 secondes de mesure, puis un fichier texte."""
+        if self._diag is not None or not self.ready():
+            return
+        self._diag = (Sampler(20.0), self._counters())
+        self._diag[0].start()
+        self.diag_btn.setEnabled(False)
+        self.note("Diagnostic en cours : 20 secondes, continuer comme d'habitude", 20.0)
+
+    def _diagnostic_done(self):
+        (sampler, a), b, r = self._diag, self._counters(), self.radio
+        self._diag = None
+        self.diag_btn.setEnabled(True)
+        span, ticks = max(b["at"] - a["at"], 1e-3), max(b["ticks"] - a["ticks"], 1)
+        share = lambda key: "%.0f %% d'un coeur" % (100.0 * (b[key] - a[key]) / span)
+        mem = memory_mb()
+        facts = [("Bibliothèques", "numpy %s, pyqtgraph %s, Qt %s" % (np.__version__, getattr(pg, "__version__", "?"), getattr(QtCore, "__version__", "?"))),
+                 ("Modules C++ chargés", ", ".join(sorted(m for m in sys.modules if m.startswith("sdr_dsp"))) or "aucun"),
+                 ("Lancement", "exe" if getattr(sys, "frozen", False) else "sources"),
+                 ("Source", "%s, %.3f MS/s, décimation %s" % (r.source.kind, r.source.sample_rate / 1e6, r.decimation)),
+                 ("Mode, décodeur", "%s, %s" % (r.rx.mode, self.digi_kind.currentData())),
+                 ("Fenêtre", "%s x %s points, FFT %s, cascade nette %s" % (self.width(), self.height(), self.fft_size.currentData(), self.wf_memory.isChecked())),
+                 ("Durée de la mesure", "%.1f s" % span),
+                 ("Charge affichée", "%.0f %%" % (100 * r.load)),
+                 ("Calcul : interface", share("interface")), ("Calcul : réception", share("signal")), ("Calcul : plusieurs canaux", share("canaux")),
+                 ("Minuterie de l'interface", "%.1f passages/s, %.1f ms chacun, une image sur %d" % (ticks / span, 1000.0 * (b["tick_s"] - a["tick_s"]) / ticks, self.pace.every)),
+                 ("Perdus pendant la mesure", "%d bloc(s), %d échantillon(s) USB, %d trou(s) audio" % (b["lost"] - a["lost"], b["usb"] - a["usb"], b["holes"] - a["holes"])),
+                 ("Mémoire", "%.0f Mo" % mem if mem else "?")]
+        path = self._append_log(time.strftime("PyPhantom_diagnostic_%Y%m%d_%H%M%S.txt"), report(sampler, facts))
+        self.note("Diagnostic écrit : %s" % path if path else "Diagnostic : impossible d'écrire le fichier", 30.0)
+
     def note(self, text, seconds=5.0):
         """Annonce passagère dans la barre d'état (elle est réécrite plusieurs fois par seconde)."""
         self._note = (str(text), time.monotonic() + float(seconds))
@@ -4629,6 +4703,7 @@ def main(argv=None):
         from .audio import AudioOutput
         return AudioOutput(device=cfg.get("audio_device") or None)
 
+    favour_radio()
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)

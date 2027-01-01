@@ -114,6 +114,10 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 ## Utilisation
 
 - **Barre de réception** : « Réglages » affiche ou masque le panneau latéral, « Aide » rappelle les raccourcis clavier (F1), et la barre d'état indique en permanence la source et le mode actifs.
+- **Si le programme rame** : l'affichage passe de lui-même à 10, 5... images par seconde quand le tracé de la fenêtre prend plus
+  de la moitié du temps, pour que la réception garde sa place (la barre d'état le dit ; case à décocher dans « Affichage »).
+  « Diagnostic de lenteur (20 s) », au même endroit, écrit sur le Bureau un fichier qui dit où passe le temps : réglages,
+  durées et noms de fonctions seulement.
 - **Taille des fenêtres** : les barres de séparation se déplacent à la souris, entre les réglages, le centre et les curseurs
   (largeur), et entre le décodeur et le spectre (hauteur). La hauteur est retenue pour chaque décodeur.
 - **▶ Airspy** : démarre le récepteur (ctypes sur `airspy.dll`). **Ouvrir un fichier I/Q…** : rejoue un

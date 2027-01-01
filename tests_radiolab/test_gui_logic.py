@@ -18,6 +18,8 @@ except Exception:
 if not hasattr(gui, "MainWindow"):
     pytest.skip("radiolab.gui est un placeholder sur cette branche", allow_module_level=True)
 from radiolab.radio import Radio, load_config               # noqa: E402
+from radiolab.pace import Sampler as pace_sampler            # noqa: E402
+gui.pace_sampler = pace_sampler
 from radiolab.dsp.receiver import Receiver                   # noqa: E402
 from radiolab.sources.airspy import AirspySource            # noqa: E402
 from test_radio import make_iq_file                         # noqa: E402
@@ -1423,6 +1425,56 @@ def test_capteurs_meteo_433_in_gui(window, tmp_path, monkeypatch):
     win.digi_kind.setCurrentIndex(0)
     win._bank_sync()
     assert win.bank is None and r.iq_taps == [] and win.digi_clear.text_ == "Effacer le texte"
+
+
+def test_diagnostic_button_writes_a_report(window, tmp_path, monkeypatch):
+    """Bouton « Diagnostic de lenteur » : un fichier de durées et de noms de fonctions, rien de ce qui est reçu."""
+    monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
+    monkeypatch.setattr(gui, "Sampler", lambda seconds: gui.pace_sampler(0.2))
+    win = window
+    win.on_diagnostic()
+    assert win._diag is None                                      # rien à mesurer sans réception
+
+    class DummySource:
+        kind = "airspy"
+        sample_rate = 2_500_000.0
+        sample_rates = [2_500_000]
+        center_hz = 433_900_000.0
+        dropped = 0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+    win.radio.source, win.radio.rx = DummySource(), win.radio.rx or Receiver(625_000.0)
+    win._digi_buf = "texte reçu : secret"
+    win.on_diagnostic()
+    assert win._diag is not None
+    end = time.time() + 5
+    while win._diag is not None and time.time() < end:
+        win.on_timer()
+        time.sleep(0.02)
+    path = next(tmp_path.glob("PyPhantom_diagnostic_*.txt"))
+    text = path.read_text(encoding="utf-8")
+    for label in ("Calcul : interface", "Calcul : réception", "Minuterie de l'interface", "Mémoire", "airspy, 2.500 MS/s", "Fil « MainThread »"):
+        assert label in text, text
+    assert "secret" not in text and str(tmp_path) not in text and "433" not in text
+
+
+def test_display_gives_way_to_reception(window):
+    """Cadence réduite : le spectre n'est plus calculé à chaque passage, et la barre d'état le dit."""
+    win = window
+    calls = []
+    win.cascade.refine = lambda budget: calls.append(1)
+    win.ready = lambda: True
+    win.radio.rx = win.radio.rx or Receiver(240_000)
+    win.radio.running = True
+    win._spec_next = float("inf")
+    win.pace.enabled, win.pace.tick = True, iter([True, False, False, True]).__next__
+    for _ in range(4):
+        win.on_timer()
+    win.radio.running = False
+    assert len(calls) == 2
+    win.on_pace(False)
+    assert win.cfg["pace"] is False and win.pace.enabled is False
 
 
 def test_lora_aprs_button(window):
