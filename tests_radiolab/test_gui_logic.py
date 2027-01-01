@@ -1463,9 +1463,9 @@ def test_psk_status_tells_whether_a_signal_is_recognised(window):
     r.rx.set_digi("PSK31")
     win.update_info()
     assert win.digi_status.text_.startswith("Pas de signal PSK (rien n'est écrit)")
-    r.rx.digi.open, r.rx.digi.quality = True, 0.8
+    r.rx.digi.live, r.rx.digi.reader.open, r.rx.digi.reader.quality = True, True, 0.8
     win.update_info()
-    assert win.digi_status.text_.startswith("Signal PSK reconnu — qualité 80 %")
+    assert win.digi_status.text_.startswith("Signal PSK31 reconnu — qualité 80 %")
 
 
 def test_gui_tetra_timeslot_selection_and_auto_status(window, tmp_path):

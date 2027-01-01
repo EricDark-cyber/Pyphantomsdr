@@ -287,7 +287,7 @@ def test_cw_in_usb_and_speed():
     assert "PARIS PARIS PARIS" in "".join(rx.digi_text) and abs(rx.digi.wpm() - 25) < 3
 
 
-@pytest.mark.parametrize("kind", ["PSK31", "RTTY45", "RTTY", "CW"])
+@pytest.mark.parametrize("kind", ["PSK31", "PSK", "RTTY45", "RTTY", "CW"])
 def test_silent_on_noise(kind):
     out = decode(add_noise(np.zeros(int(FS * 12), dtype=np.complex64) + 1e-9, -60), "USB", kind)
     assert len(out.replace(" ", "")) <= 3, repr(out)
@@ -389,6 +389,55 @@ def test_psk_squelch(kind, baud, block):
     seen = len("".join(out))
     feed(sigma * rng.standard_normal(int(120 * fs)))
     assert not d.open and len("".join(out)) - seen <= 3, "".join(out)[seen:]      # au plus la fin de la dernière lettre
+
+
+def psk_read(x, kind="PSK31", snr_db=None, seed=0, center=1000.0, fs=12500.0):
+    x = np.concatenate([np.zeros(int(fs)), x, np.zeros(int(2 * fs))])
+    if snr_db is not None:
+        x = x + 0.3 * np.sqrt(0.5 * 10 ** (-snr_db / 10) * (fs / 2) / 2500.0) * np.random.default_rng(seed).standard_normal(len(x))
+    out = []
+    dec = make_decoder(kind, fs, center, out.append)
+    for i in range(0, len(x), 1250):
+        dec.process(x[i:i + 1250].astype(np.float32))
+    return "".join(out), dec
+
+
+CHAT = "cq cq de f4test f4test pse k  bonjour cher ami ur rst 599 599 qth toulon name eric"
+
+
+@pytest.mark.parametrize("kind,baud", [("PSK31", 31.25), ("PSK63", 62.5), ("PSK125", 125.0)])
+@pytest.mark.parametrize("offset", [0.0, 10.0, -23.0, 55.0])
+def test_psk_finds_the_frequency_alone(kind, baud, offset):
+    """À 10 Hz d'écart, l'ancien décodeur lisait tous les bits à l'envers, en se croyant bien réglé."""
+    text, dec = psk_read(psk_audio(CHAT, baud, 1000.0 + offset), kind, 3)
+    assert CHAT in text, text
+    text, dec = psk_read(psk_audio(CHAT, baud, 1000.0 + offset), "PSK", 3)           # la vitesse est trouvée aussi
+    assert CHAT in text and dec.baud == baud and abs(dec.bb.center - 1000.0 - offset) < 1.0
+
+
+def test_psk_keeps_to_its_contact():
+    """Deux stations se répondent sur la même fréquence ; une troisième parle 62 Hz plus loin : elle n'est jamais écrite."""
+    fs = 12500.0
+    one, two = "f4test de dl1abc ur 599 599 name hans hw?", "dl1abc de f4test tnx hans ur 579 name eric btu"
+    x = np.concatenate([psk_audio(one, 31.25, 1012.0), np.zeros(int(4 * fs)), 0.5 * psk_audio(two, 31.25, 1009.0), np.zeros(int(3 * fs)), psk_audio("73 tu", 31.25, 1012.0)])
+    other = psk_audio("cq cq de voisin voisin pse k " * 8, 31.25, 950.0)[:len(x)]
+    text, _ = psk_read(x + 0.7 * np.pad(other, (0, len(x) - len(other))), "PSK31", 8)
+    assert one in text and two in text and "73 tu" in text and "voisin" not in text, text
+
+
+def test_psk_writes_nothing_without_psk():
+    """Morse et télétype donnent aussi des bits ; deux porteuses à 31 Hz l'une de l'autre imitent un PSK31 au repos."""
+    from audio_signals import morse, voice
+    fs = 12500.0
+    n = int(40 * fs)
+    r = np.random.default_rng(1)
+    t = np.arange(n) / fs
+    scenes = {"morse": 0.3 * morse(40, fs, 1000.0, 22, 2), "voix": 0.3 * voice(40, fs, 3), "télétype": 0.3 * rtty_audio(QSO * 2, center=1080.0),
+              "porteuse": 0.3 * np.sin(2 * np.pi * 1010.0 * t), "deux porteuses": 0.3 * np.sin(2 * np.pi * 1000.0 * t) + 0.3 * np.sin(2 * np.pi * 1031.3 * t)}
+    for name, x in scenes.items():
+        for kind in ("PSK31", "PSK"):
+            text, _ = psk_read(x + 0.03 * r.standard_normal(len(x)), kind)
+            assert text == "", (name, kind, text)
 
 
 # --------------------------------------------------------------------------------------------- morse, directement sur le son

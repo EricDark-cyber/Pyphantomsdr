@@ -47,7 +47,7 @@ SAMPLE_RATES = [250_000, 500_000, 1_000_000, 1_024_000, 1_800_000, 2_000_000, 2_
 # Décodeurs "digi" exposés dans la GUI (radiolab.dsp.hfdigi.make_decoder).
 # FT8/FT4 ont leur panneau dédié (avec réglage de l'offset) : ils ne sont pas repris ici.
 DIGI_ITEMS = [
-    ("RTTY automatique", "RTTY"), ("RTTY 45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"), ("PSK31", "PSK31"), ("PSK63", "PSK63"),
+    ("RTTY automatique", "RTTY"), ("RTTY 45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"), ("PSK automatique", "PSK"), ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("PSK125", "PSK125"),
     ("Morse (CW)", "CW"), ("Packet 300 (HF)", "PACKET300"), ("APRS 1200 (VHF)", "APRS1200"),
     ("AIS (navires)", "AIS"), ("ACARS (avions)", "ACARS"), ("HFDL (avions HF)", "HFDL"),
     ("NAVTEX", "NAVTEX"), ("FAX météo", "FAX"), ("SSTV", "SSTV"), ("WSPR", "WSPR"),

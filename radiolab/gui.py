@@ -1599,7 +1599,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_kind = QtWidgets.QComboBox()
         for label, key in (("Aucun", None), ("RTTY automatique (vitesse et écart trouvés)", "RTTY"),
                            ("RTTY 45,45 bauds", "RTTY45"), ("RTTY 50 bauds", "RTTY50"), ("RTTY 75 bauds", "RTTY75"),
-                           ("PSK31", "PSK31"), ("PSK63", "PSK63"), ("CW (morse)", "CW"),
+                           ("PSK automatique (31, 63 ou 125)", "PSK"), ("PSK31", "PSK31"),
+                           ("PSK63", "PSK63"), ("PSK125", "PSK125"), ("CW (morse)", "CW"),
                            ("Packet HF 300 bauds (AX.25)", "PACKET300"),
                            ("APRS / packet VHF 1200 bauds (en NFM)", "APRS1200"),
                            ("AIS : navires (les deux canaux à la fois, vers 162,000 MHz)", "AIS"),
@@ -2458,7 +2459,7 @@ class MainWindow(QtWidgets.QMainWindow):
         # Visibilité par mode : ne montrer que ce qui concerne le décodeur actif
         is_ft = kind in ("FT8", "FT4")
         is_wspr = kind == "WSPR"
-        is_psk = kind in ("PSK31", "PSK63")
+        is_psk = kind in ("PSK", "PSK31", "PSK63", "PSK125")
         is_image = kind in ("FAX", "SSTV", "HELL")
         is_tetra = tetra
 
@@ -3316,7 +3317,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.digi_status.setText("Vitesse estimée : %.0f mots/min" % d.wpm())
             elif rx.digi_kind and rx.digi_kind and rx.digi_kind.startswith("PSK"):
                 self.digi_status.setText("%s — qualité %.0f %%, signal à %.0f Hz" % (
-                    "Signal PSK reconnu" if getattr(d, "open", True) else "Pas de signal PSK (rien n'est écrit)", 100 * d.quality, d.bb.center))
+                    "Signal PSK%d reconnu" % d.baud if getattr(d, "open", True) else "Pas de signal PSK (rien n'est écrit)", 100 * d.quality, d.bb.center))
             elif rx.digi_kind in ("PACKET300", "APRS1200"):
                 self.digi_status.setText("Trames valides : %d" % d.frames)
             else:

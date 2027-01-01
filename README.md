@@ -429,7 +429,7 @@ pas encore décodées nativement. Lancer l'analyse TETRA demande un débit d'au 
 de la porteuse (tous les débits proposés, 250 kS/s et plus, conviennent).
 
 Les autres décodeurs de `radiolab/dsp/` sont dans le panneau **« Décodeurs numériques »** :
-RTTY (automatique, 45, 50, 75 bauds), PSK31/63, morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
+RTTY (automatique, 45, 50, 75 bauds), PSK (automatique, 31, 63, 125), morse (CW), packet 300 (HF), APRS 1200 (VHF), AIS, ACARS, HFDL, NAVTEX,
 FAX météo, SSTV, WSPR, JT65, Olivia, Contestia, Hellschreiber, DCF77, ALS162 — alimentés sur l'audio démodulé via
 `radiolab.dsp.hfdigi.make_decoder`, avec choix du **centre audio (Hz)** (1500 Hz pour WSPR, Olivia, Contestia
 et les modes JS8Call, 1000 Hz sinon) et du mode de réception conseillé (NFM pour APRS/AIS/SSTV, AM pour
@@ -593,6 +593,23 @@ Contestia, deux fois plus rapide, demande environ 1,5 dB de plus. Une porteuse 1
 gêne presque pas ; avec des évanouissements lents, compter 4 à 6 dB de plus. Bruit, porteuse, claquements, souffle variable,
 voix, RTTY, morse, autre mode à 16 tonalités : rien n'est écrit. Charge : 1 % d'un cœur par format, 5 % en automatique.
 Aucune émission réelle n'a encore servi à la mesure.
+
+**PSK31, PSK63, PSK125.** `radiolab/dsp/psk31.py`. Réglage : USB, *Fréquence audio* sur le signal, à 60 Hz près ; le décodeur
+trouve la fréquence exacte, et **PSK automatique** trouve aussi la vitesse. Il choisit le signal le plus proche, y reste
+20 secondes après une émission pour attendre la réponse, et relit les 10 dernières secondes à l'ouverture : le début du
+message n'est pas perdu, mais le texte peut apparaître 2 à 4 secondes après le début du signal.
+
+Part du texte juste sur signaux fabriqués, niveau dans 2,5 kHz de bruit :
+
+| PSK31 | ancien décodeur | nouveau |
+|---|---|---|
+| bien calé, 5 / -8 / -10 / -12 dB | 100 / 100 / 95 / 78 % | 100 / 100 / 95 / 78 % |
+| à 10 Hz d'écart, 5 dB | 10 % | 100 % |
+| à 20, 45 ou 58 Hz d'écart, -10 dB | illisible | 96 à 98 % |
+
+Bruit, voix, morse, télétype, porteuses, NAVTEX, enregistrements réels de FT8 et de WSPR : rien n'est écrit. Un message isolé
+de moins de dix lettres environ (« 73 tu ») n'est écrit que s'il suit une émission déjà lue au même endroit. Charge : 2 à 5 %
+d'un cœur. Aucune émission réelle n'a encore servi à la mesure.
 
 **RTTY.** `radiolab/dsp/rtty.py`. Réglage : USB, *Fréquence audio* au milieu des deux fréquences ; le décodeur cherche à
 100 Hz près et trouve seul le sens (normal ou inversé). **RTTY automatique** trouve aussi la vitesse (45,45, 50 ou 75 bauds)
