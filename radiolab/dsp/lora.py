@@ -39,12 +39,14 @@ from __future__ import annotations
 
 import collections
 import math
+import re
 import time
 from fractions import Fraction
 from functools import lru_cache
 
 import numpy as np
 
+from .aprs import StationBook
 from .meshcore import ChatLog, NodeBook, advert_signed, format_packet, packet_key, parse_packet, path_hops
 from .meshcore_channels import REGIONS, format_group_data, format_group_text, open_group_data, open_group_text, packet_region
 
@@ -284,7 +286,7 @@ class LoRaDecoder:
     MAX_PREAMBLE = 80              # au-delà, ce n'est pas une trame
 
     def __init__(self, fs, bandwidth=125000, spreading_factor=7, cr=4, emit=None,
-                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False, meshcore=False, also=(), owner=None):
+                 sf=None, bw=None, preamble=8, buffer_seconds=4.0, implicit=False, meshcore=False, also=(), owner=None, aprs=False):
         if sf is not None:
             spreading_factor = sf
         if bw is not None:
@@ -307,6 +309,7 @@ class LoRaDecoder:
         self.cr = _coding_rate_index(cr)                       # indicatif : le vrai codage est lu dans l'en-tête
         self.preamble = preamble                               # indicatif : la longueur est reconnue toute seule
         self.emit, self.meshcore = emit, bool(meshcore)
+        self.aprs_book = StationBook() if aprs else None       # LoRa APRS : stations entendues, ou None
         self.n = 1 << self.sf
         self.low_rate = _low_rate(self.sf, self.bw)
         half = min(0.60 * self.bw, 0.5 * self.fs)              # la bande, plus la marge pour un émetteur décalé
@@ -350,9 +353,14 @@ class LoRaDecoder:
     def nodes(self):
         return self.book.entries
 
+    @property
+    def stations(self):
+        """LoRa APRS : les stations dont on connaît la position, pour la carte."""
+        return {k: st for k, st in list(self.aprs_book.entries.items()) if "lat" in st} if self.aprs_book is not None else {}
+
     def status(self):
         text = "LoRa : SF%s, %g kHz%s ; %d trame%s lue%s" % (
-            " et SF".join(str(s) for s in sorted([self.sf] + [d.sf for d in self.others])), self.bw / 1000.0, ", MeshCore" if self.meshcore else "", len(self.events),
+            " et SF".join(str(s) for s in sorted([self.sf] + [d.sf for d in self.others])), self.bw / 1000.0, ", MeshCore" if self.meshcore else ", APRS" if self.aprs_book is not None else "", len(self.events),
             "s" if len(self.events) > 1 else "", "s" if len(self.events) > 1 else "")
         if self.damaged:
             text += ", %d abîmée%s" % (self.damaged, "s" if self.damaged > 1 else "")
@@ -788,6 +796,8 @@ class LoRaDecoder:
         message = None
         if self.meshcore:
             message = self._meshcore_message(event, payload, snr)
+        elif self.owner.aprs_book is not None:
+            message = self._aprs_message(payload, snr)
         if message is None:
             message = "[LoRa] SF%d BW%d CR4/%d %+.0f dB%s : %s\n" % (
                 self.sf, self.bw, 4 + cr, snr, "" if header["has_crc"] else " (sans CRC)", content)
@@ -900,6 +910,21 @@ class LoRaDecoder:
         if quiet < 1e-6 * during:                              # silence numérique (début d'un fichier) : pas une mesure de bruit
             return -99.0
         return 10 * math.log10(max(during - quiet, 1e-30) / (quiet * self.bw / self.front.noise_hz))
+
+    def _aprs_message(self, payload, snr):
+        """LoRa APRS : trois octets de tête (« < », 0xFF, 0x01), puis la trame en toutes lettres.  None si ce n'en est pas une."""
+        book = self.owner.aprs_book
+        text = payload[3:] if payload[:3] == b"<\xff\x01" else payload
+        text = text.decode("latin-1").strip("\r\n\0 ")
+        try:
+            text = text.encode("latin-1").decode("utf-8")      # les commentaires récents portent des accents ou « ° »
+        except UnicodeDecodeError:
+            pass
+        if not re.match(r"[A-Z0-9]{3,9}(-[A-Z0-9]{1,2})?>[A-Z0-9][^:\s]*:", text):
+            return None
+        st = book.add(text, snr=snr)
+        shown = "".join(c if c.isprintable() else "·" for c in text)
+        return "%s  (%+.0f dB)\n%s" % (shown, snr, book.explain(st) if st is not None else "")
 
     def _meshcore_message(self, event, payload, snr):
         o = self.owner

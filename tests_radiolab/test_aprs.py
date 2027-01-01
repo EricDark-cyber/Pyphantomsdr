@@ -1,4 +1,5 @@
 """APRS : météo, télémétrie, objets, positions des portatifs, et tableau des stations."""
+import numpy as np
 import pytest
 
 from radiolab import aprs_view as view
@@ -61,6 +62,43 @@ def test_mic_e_position():
         assert aprs.mic_e(dest, info) is None, (dest, info)
 
 
+def test_compressed_course_speed_and_altitude():
+    """Exemples de la spécification : 88° à 36,2 nœuds ; 10004 pieds quand la source est une trame GGA."""
+    m = aprs.parse("N0CALL>APRS:=/5L!!<*e7>7P[bonjour")
+    assert (m["course"], m["speed"], m["comment"]) == (88, 67, "bonjour") and "altitude" not in m
+    m = aprs.parse("N0CALL>APRS:=/5L!!<*e7OS]Sbonjour")
+    assert m["altitude"] == 3049 and "speed" not in m
+    assert "speed" not in aprs.parse("N0CALL>APRS:=/5L!!<*e7>{?!")                                 # portée annoncée, pas une vitesse
+
+
+def lora_frames(messages, snr_db, fs=250_000.0, offset_hz=2500.0, seed=3):
+    from radiolab.dsp.lora import LoRaDecoder, encode_lora_packet
+    x = np.concatenate([np.concatenate([np.zeros(int(0.5 * fs)), encode_lora_packet(m, fs, 125_000, 12, 1, True, 8)]) for m in messages] + [np.zeros(int(0.5 * fs))])
+    g = np.random.default_rng(seed)
+    x = 10 ** (snr_db / 20) * (125e3 / fs) ** 0.5 * x * np.exp(2j * np.pi * offset_hz / fs * np.arange(len(x))) + (g.standard_normal(len(x)) + 1j * g.standard_normal(len(x))) / 2 ** 0.5
+    lines = []
+    d = LoRaDecoder(fs, 125_000, 12, aprs=True, emit=lines.append)
+    for i in range(0, len(x), 8192):
+        d.process(x[i:i + 8192].astype(np.complex64))
+    d.flush()
+    return d, "".join(lines)
+
+
+def test_lora_aprs_far_below_the_noise():
+    """SF12 : les trames sont lues 18 dB sous le bruit, position compressée à surimpression, accents compris."""
+    d, text = lora_frames([b"<\xff\x01F1XYZ-10>APLRG1:!L5L!!<*e7a xGPasserelle 12\xc2\xb0C", b"<\xff\x01F4WX-13>APLRG1,F1XYZ-10*:_10090556c220s004g005t045h65b10132"], -18.0)
+    assert d.status().startswith("LoRa : SF12, 125 kHz, APRS ; 2 trames lues") and "F1XYZ-10>APLRG1:!L5L!!<*e7a xGPasserelle 12°C  (-18 dB)" in text
+    assert "météo : 7,2 °C, 65 % d'humidité" in text
+    st = d.aprs_book.entries["F1XYZ-10"]
+    assert d.aprs_book.kind(st) == "passerelle LoRa" and st["comment"] == "Passerelle 12°C" and abs(st["snr"] + 18) < 2 and set(d.stations) == {"F1XYZ-10"}
+    assert d.aprs_book.entries["F4WX-13"]["via"] == "F1XYZ-10"
+
+
+def test_lora_frame_that_is_not_aprs_stays_raw():
+    d, text = lora_frames([b"\x01\x02\x03autre chose", b"bonjour: pas une trame"], -5.0)
+    assert d.aprs_book.entries == {} and text.count("[LoRa] SF12") == 2
+
+
 def test_moving_station_altitude_and_removed_object():
     book = aprs.StationBook()
     st = book.add("F4ABC-9>APRS,F1AAA*,F1BBB-3*,WIDE2*:!4925.00N/00105.00E>088/036/A=001000 en route")
@@ -99,7 +137,7 @@ def test_table_of_stations():
     book.add("F1ABC-3>APRS:T#004,1,2,3,4,5,00000000", now=5000.0)
     row = dict(zip(view.APRS_COLUMNS, view.aprs_rows(book, here, now=5012.0)[0][0]))
     assert row == {"Station": "F4WX-13", "Type": "station météo", "Distance": "81 km", "Azimut": "270°", "Température": "7,2 °C", "Humidité": "65 %", "Point de rosée": "1,1 °C",
-                   "Pression": "1013,2 hPa", "Vent": "sud-ouest 6 km/h, rafales 8", "Pluie": "0 mm", "Télémétrie, texte": "", "Reçue par": "F1ZZZ-3", "Vu il y a": "1 h 06", "Reçues": "1"}
+                   "Pression": "1013,2 hPa", "Vent": "sud-ouest 6 km/h, rafales 8", "Pluie": "0 mm", "Télémétrie, texte": "", "Niveau": "", "Reçue par": "F1ZZZ-3", "Vu il y a": "1 h 06", "Reçues": "1"}
     order = lambda *k: [r[0][0] for r in view.aprs_rows(book, here, *k, now=5012.0)]
     far = view.APRS_COLUMNS.index("Distance")
     assert order() == ["F4WX-13", "F4ABC-9", "F1ABC-3"] and order(far) == ["F4WX-13", "F4ABC-9", "F1ABC-3"] and order(far, True) == ["F4ABC-9", "F4WX-13", "F1ABC-3"]

@@ -349,11 +349,16 @@ valeur fausse ; 878 enregistrements d'autres appareils n'ont rien affiché, sauf
 même temps. Sur un vrai enregistrement de 77 secondes dans une bande très chargée, 58 capteurs différents ont été entendus.
 Code : `radiolab/dsp/sensors433.py` (écoute), `radiolab/sensors_view.py` (tableau et journal).
 
-## APRS : stations et météo des radioamateurs (144,800 MHz)
+## APRS : stations et météo des radioamateurs (144,800 et 433,775 MHz)
 
 Contrairement aux capteurs du commerce, une station APRS donne son **indicatif et sa position**. S'accorder sur
 **144,800 MHz** en NFM et choisir « APRS / packet VHF 1200 bauds ». Une station n'émet que toutes les 10 à 30 minutes : laisser
 tourner.
+
+**LoRa APRS** : le bouton de mode **LORA APRS** règle lui-même la fréquence (433,775 MHz) et le décodeur (SF12, 125 kHz). Ce sont
+d'autres stations, souvent plus nombreuses que sur 144,800 MHz, et elles se lisent bien en dessous du bruit (essais : jusqu'à
+-22 dB). Une trame dure de 2 à 6 secondes et dessine sur la cascade un rectangle de 125 kHz de large. Il faut recevoir au moins
+312 kHz de bande. Le tableau et la carte sont les mêmes ; la colonne « Niveau » donne le rapport signal / bruit.
 
 Un tableau donne une ligne par station : type, distance et azimut depuis « Ma position », température, humidité, point de
 rosée, pression, vent, pluie, télémétrie ou texte, et le relais qui nous l'a transmise. Double-clic : la carte. Sous chaque
@@ -369,7 +374,8 @@ trame météo ou de télémétrie, la fenêtre de texte ajoute sa traduction :
 - L'étoile suit le relais que l'on entend vraiment.
 - Une valeur impossible (capteur en panne) n'est pas affichée. La liste n'est pas enregistrée.
 
-Formats vérifiés sur les exemples de la spécification APRS 1.0.1. Code : `radiolab/dsp/aprs.py`, `radiolab/aprs_view.py`.
+Formats vérifiés sur les exemples de la spécification APRS 1.0.1 ; le LoRa en SF12 sur des signaux fabriqués seulement (le SF7 et le
+SF8 l'ont été sur de vraies trames MeshCore). Code : `radiolab/dsp/aprs.py`, `radiolab/aprs_view.py`, `radiolab/dsp/lora.py`.
 
 ## Radiosondes : les ballons météo (400 à 406 MHz)
 

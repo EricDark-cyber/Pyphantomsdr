@@ -17,7 +17,7 @@ import pyqtgraph as pg
 pg.setConfigOptions(antialias=False, useOpenGL=True)
 
 from .radio import Radio, MODES, load_config, save_config, allowed_decimations
-from .dsp.receiver import IQ_ANALYSIS_MODES
+from .dsp.receiver import IQ_ANALYSIS_MODES, LORA_MODES
 from .dsp.hfdigi import DRAFTS, JS8_SUBMODES
 from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
@@ -138,6 +138,8 @@ from . import wmbus as meters
 from .widgets import *        # noqa: F401,F403  (constantes, thème et petits éléments d'interface)
 
 
+LORA_APRS_HZ = 433_775_000.0                                   # fréquence européenne (sauf Royaume-Uni : 439,9125 MHz)
+LORA_NAMES = {"LORA": "LoRa", "LORA_MESH": "LoRa MeshCore", "LORA_APRS": "LoRa APRS"}
 MESH_COLUMNS = ("Nœud", "Type", "Niveau", "Distance", "Reçu", "Dernière fois", "Position", "Identifiant", "Signature")
 # tri d'une colonne : (valeur à comparer, sens du premier clic : True = du plus grand au plus petit)
 MESH_SORT = {0: (lambda e: e["name"].casefold(), False), 1: (lambda e: e["type"], False), 2: (lambda e: e["snr"], True),
@@ -564,8 +566,8 @@ class MainWindow(QtWidgets.QMainWindow):
         grid = QtWidgets.QGridLayout(self.mode_grid)
         grid.setContentsMargins(0, 0, 0, 4)
         grid.setSpacing(4)
-        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA", "VDL2", "LORA", "LORA_MESH", "ADSB978")):
-            b = QtWidgets.QPushButton("LORA MeshCore" if mode == "LORA_MESH" else mode)
+        for i, mode in enumerate(("NFM", "AM", "LSB", "USB", "WFM", "DSB", "CW", "RAW", "TETRA", "VDL2", "LORA", "LORA_MESH", "LORA_APRS", "ADSB978")):
+            b = QtWidgets.QPushButton({"LORA_MESH": "LORA MeshCore", "LORA_APRS": "LORA APRS"}.get(mode, mode))
             b.setObjectName("modeButton")
             b.setCheckable(True)
             if mode in DRAFTS:                                # ADSB978 : rien n'est encore décodé
@@ -576,7 +578,12 @@ class MainWindow(QtWidgets.QMainWindow):
             if mode == "LORA_MESH":
                 b.setToolTip("MeshCore : en France 869,618 MHz, 62,5 kHz, SF8 (et SF7 en même temps).\n"
                              "Les autres réseaux se choisissent dans Décodage > MeshCore > Réseau.")
+            if mode == "LORA_APRS":
+                b.setToolTip("LoRa APRS : stations, relais et météo des radioamateurs sur 433,775 MHz (SF12, 125 kHz).\n"
+                             "Le bouton règle la fréquence.  Une trame dure 2 à 6 secondes ; une station émet toutes les 10 à 30 minutes.")
             b.clicked.connect(lambda _=False, m=mode: self.on_mode(m))
+            if mode == "LORA_APRS":
+                b.clicked.connect(lambda *_: self._tune_lora_aprs())
             group.addButton(b)
             self.mode_buttons[mode] = b
             grid.addWidget(b, i // 4, i % 4)
@@ -2552,7 +2559,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sensor_table.setVisible(sensors)
         self.sensor_log.setVisible(sensors)
         self.level_plot.setVisible(not sensors)                # la cascade montre déjà les émissions : la place va au tableau
-        self.aprs_table.setVisible(kind in ("APRS1200", "PACKET300") and not iq_analysis)
+        self.aprs_table.setVisible(self._aprs_mode())
         self.digi_clear.setText("Effacer le tableau" if sensors else "Effacer le texte")
         self.digi_out.setVisible(not is_image and not tetra and not mesh and not sensors)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
         self.mesh_tabs.setVisible(mesh)
@@ -2653,8 +2660,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._sensor_bank.clear()
             self._sensor_seen = None
             self._fill_sensor_table()
-        book = getattr(self.radio.rx.digi, "book", None) if self.ready() else None
-        if hasattr(book, "telemetry") and self.digi_kind.currentData() in ("APRS1200", "PACKET300"):
+        book = getattr(self.radio.rx.digi, "aprs_book", None) if self.ready() else None
+        if book is not None and self._aprs_mode():
             book.clear()
             self._fill_aprs_table(self.radio.rx.digi)
         if hasattr(self, "ft8_list"):
@@ -2743,15 +2750,34 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.ready():
             self._fill_aprs_table(self.radio.rx.digi)
 
+    def _aprs_mode(self):
+        """Vrai si le décodeur en service lit de l'APRS : bouton LORA APRS, ou APRS / packet du menu."""
+        mode = self.current_mode()
+        return mode == "LORA_APRS" or (mode not in IQ_ANALYSIS_MODES and self.digi_kind.currentData() in ("APRS1200", "PACKET300"))
+
+    def _tune_lora_aprs(self):
+        """Bouton LORA APRS : le récepteur va sur la fréquence européenne (sauf fichier qui ne la contient pas)."""
+        if not self.ready() or self.radio.rx.mode != "LORA_APRS":
+            return
+        r = self.radio
+        if r.source.kind == "airspy" and self.spyverter.isChecked():
+            self.spyverter.setChecked(False)
+            self.note("SpyVerter désactivé : 433 MHz est reçu directement par l'Airspy", 8.0)
+        if r.source.kind == "airspy" or abs(LORA_APRS_HZ - r.center_hz) + 62_500.0 <= 0.5 * r.sample_rate:
+            if abs(r.vfo_hz - LORA_APRS_HZ) > 1.0:
+                self.tune(LORA_APRS_HZ)
+        else:
+            self.note("LoRa APRS : ce fichier ne contient pas 433,775 MHz", 8.0)
+
     def _fill_aprs_table(self, digi):
         """Tableau des stations APRS : refait quand une trame arrive, quand le tri change, et toutes les dix secondes."""
-        book = getattr(digi, "book", None)
-        if not hasattr(book, "telemetry"):                     # pas de décodeur APRS en service
+        book = getattr(digi, "aprs_book", None)
+        if book is None:                                       # pas de décodeur APRS en service
             return
         if self._aprs_book is None:
             self._aprs_book = book
         elif book is not self._aprs_book:                      # décodeur refait (fréquence, débit, réglage) : la liste continue
-            book = digi.book = self._aprs_book
+            book = digi.aprs_book = self._aprs_book
         here = self._my_place
         seen = (id(book), book.changes, self._aprs_sort, int(time.time() // 10), (here["lat"], here["lon"]) if here else None)
         if seen == self._aprs_seen:
@@ -3319,7 +3345,7 @@ class MainWindow(QtWidgets.QMainWindow):
             msg += "  |  blocs perdus : %d (ordinateur trop lent)" % r.lost_blocks
         if getattr(r.source, "dropped", 0):
             msg += "  |  échantillons perdus (USB) : %d" % r.source.dropped
-        if r.audio is not None and r.audio.underruns and (r.rx2 is not None or r.rx.mode not in ("LORA", "LORA_MESH", "VDL2", "ADSB978")):
+        if r.audio is not None and r.audio.underruns and (r.rx2 is not None or r.rx.mode not in LORA_MODES + ("VDL2", "ADSB978")):
             msg += "  |  trous audio : %d" % r.audio.underruns       # (mode sans son, seul : ceux d'avant n'intéressent plus)
         if r.error:
             msg += "  |  ERREUR : %s" % r.error
@@ -3401,7 +3427,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.digi_kind.currentData() == "METEO433":
             self._fill_sensor_table()
             self._sensor_journal()
-        elif self.digi_kind.currentData() in ("APRS1200", "PACKET300"):
+        if self._aprs_mode():
             self._fill_aprs_table(rx.digi)
         new = ""
         while rx.digi_text:
@@ -3413,8 +3439,8 @@ class MainWindow(QtWidgets.QMainWindow):
             kind = self.digi_kind.currentData() or ""
             if kind in ("APRS1200", "PACKET300", "HFDL", "SONDE"):
                 self._show_positions(kind)
-            elif rx.mode == "LORA_MESH":
-                self._show_positions("LORA_MESH")
+            elif rx.mode in ("LORA_MESH", "LORA_APRS"):
+                self._show_positions(rx.mode)
             if kind == "VDL2" or rx.mode == "VDL2":
                 self._show_positions("VDL2")
             if kind in ("AIS", "ACARS") and hasattr(self, "ais_list"):
@@ -3490,8 +3516,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     st = d.status()
                     if st and hasattr(self, "digi_title"):
                         kind = self.digi_kind.currentData() or ""
-                        if self.current_mode() in ("LORA", "LORA_MESH"):       # l'état est déjà affiché à côté du titre
-                            self.digi_title.setText("Décodeur LoRa MeshCore" if self.current_mode() == "LORA_MESH" else "Décodeur LoRa")
+                        if self.current_mode() in LORA_MODES:       # l'état est déjà affiché à côté du titre
+                            self.digi_title.setText("Décodeur " + LORA_NAMES.get(self.current_mode(), "LoRa"))
                         else:
                             self.digi_title.setText("Décodeur " + ("VDL2" if rx.mode == "VDL2" else kind))
                 except Exception:
@@ -4049,8 +4075,8 @@ class MainWindow(QtWidgets.QMainWindow):
         d = self.radio.rx.digi if self.ready() else None
         if d is None:
             return
-        if kind in ("APRS1200", "PACKET300"):
-            book = getattr(d, "book", None)
+        if kind in ("APRS1200", "PACKET300", "LORA_APRS"):
+            book = getattr(d, "aprs_book", None)
             for st in list(getattr(d, "stations", {}).values()):
                 known = book.entries.get(st["call"]) if book is not None else None
                 label = book.label(known) if known else (st["call"] + " " + st.get("comment", "")).strip()      # météo : les mesures

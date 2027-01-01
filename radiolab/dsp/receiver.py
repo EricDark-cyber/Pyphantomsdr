@@ -45,6 +45,7 @@ MODES = {
     "VDL2": (-12500.0, 12500.0, 0.0),  # VDL2 aviation (136,975 MHz), canal 25 kHz ; tous les canaux sont lus à la fois (vdl2.py)
     "LORA": (-62500.0, 62500.0, 0.0),  # LoRa CSS : canal complexe de 125 kHz
     "LORA_MESH": (-31250.0, 31250.0, 0.0),  # preset MeshCore LilyGo : canal complexe de 62,5 kHz
+    "LORA_APRS": (-62500.0, 62500.0, 0.0),  # LoRa APRS des radioamateurs (433,775 MHz) : SF12, 125 kHz
     "ADSB978": (-500000.0, 500000.0, 0.0),  # ÉBAUCHE : ADS-B UAT 978 MHz, canal ~1 MHz
     "NFM": (-6000.0, 6000.0, 1500.0),
     "WFM": (-90000.0, 90000.0, 0.0),
@@ -52,7 +53,8 @@ MODES = {
 CW_PITCH = 700.0
 
 # modes "analyse I/Q seule" : le flux complexe apres DDC va au decodeur, pas de son
-IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "LORA_MESH", "ADSB978")
+IQ_ANALYSIS_MODES = ("TETRA", "VDL2", "LORA", "LORA_MESH", "LORA_APRS", "ADSB978")
+LORA_MODES = ("LORA", "LORA_MESH", "LORA_APRS")
 
 
 class AGC:
@@ -176,6 +178,7 @@ class Receiver:
                           "cr": MESH_CORE_RADIO_PRESET["cr"],
                           "preamble": MESH_CORE_RADIO_PRESET["preamble"], "meshcore": True,
                           "also": MESH_CORE_RADIO_PRESET["also"]},
+            "LORA_APRS": {"bandwidth": 125000.0, "spreading_factor": 12, "cr": 1, "preamble": 8, "meshcore": False, "aprs": True},
         }
         self.cw_pitch = CW_PITCH           # note entendue quand on est accordé pile sur une émission CW
         self.filter_window, self.filter_order = None, None   # forme du filtre de canal (None = automatique)
@@ -202,14 +205,14 @@ class Receiver:
                 raise ValueError("la FM large demande au moins 200 kHz de bande")
             if mode in IQ_ANALYSIS_MODES and self.fs_in < 54e3:
                 raise ValueError("l'analyse %s demande au moins 54 kHz de bande" % mode)
-            if mode in ("LORA", "LORA_MESH") and self.fs_in < self.lora_config[mode]["bandwidth"]:
+            if mode in LORA_MODES and self.fs_in < self.lora_config[mode]["bandwidth"]:
                 raise ValueError("La bande LoRa demandée dépasse le débit des échantillons complexes")
             self.mode = mode
             if reset_filter:
                 self.lo, self.hi = MODES[mode][:2]
                 if mode == "CW":
                     self.lo, self.hi = self.cw_pitch - 250.0, self.cw_pitch + 250.0
-                if mode in ("LORA", "LORA_MESH"):             # la largeur du réglage choisi, pas celle par défaut
+                if mode in LORA_MODES:             # la largeur du réglage choisi, pas celle par défaut
                     half = 0.5 * float(self.lora_config[mode]["bandwidth"])
                     self.lo, self.hi = -half, half
             self._build()
@@ -392,7 +395,7 @@ class Receiver:
             if self.mode == "TETRA":
                 self.digi = TetraDecoder(self.fs1, self.digi_text.append)
                 self.digi.voice_pipeline = self.tetra_voice_pipeline
-            elif self.mode in ("LORA", "LORA_MESH"):
+            elif self.mode in LORA_MODES:
                 from .lora import LoRaDecoder
                 config = dict(self.lora_config[self.mode])
                 self.digi = LoRaDecoder(self.fs1, emit=self.digi_text.append, **config)
@@ -463,7 +466,7 @@ class Receiver:
     def _build(self):
         wide = self.mode == "WFM"
         tetra = self.mode in IQ_ANALYSIS_MODES      # tout mode d'analyse I/Q seule
-        lora = self.mode in ("LORA", "LORA_MESH")
+        lora = self.mode in LORA_MODES
         lora_target = max(300e3, 2 * self.lora_config[self.mode]["bandwidth"]) if lora else 300e3
         target = 250e3 if wide else (lora_target if lora else (90e3 if tetra else 50e3))
         self.M1 = max(int(self.fs_in // target), 1)
@@ -532,7 +535,7 @@ class Receiver:
         m, fs1, fs2 = self.mode, self.fs1, self.fs2
         trans = MODES[m][2]
         self.deemph = None
-        if m in ("TETRA", "LORA_MESH"):
+        if m in ("TETRA", "LORA_MESH", "LORA_APRS"):
             self.chan = self.post = None
             return
         if m == "WFM":
