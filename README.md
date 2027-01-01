@@ -318,6 +318,8 @@ Un **tableau** donne une ligne par capteur, mise à jour sur place :
   minute environ), si les deux mesures se suivent.
 - « 165 (2) » : deux capteurs du même modèle portent le même numéro. Ils ont chacun leur ligne.
 - Changer de fréquence ne vide pas le tableau ; le bouton « Effacer le tableau » le fait.
+- « Émission(s) laissée(s) de côté » : les lectures ne prennent jamais plus de 30 % d'un cœur. Au-delà, elles attendent la
+  prochaine émission du capteur, pour ne pas ralentir le reste du programme.
 
 **Journal** (case « Journal », cochée au départ) : un fichier `Capteurs433_AAAAMMJJ.csv` par jour, sur le Bureau, avec une
 ligne quand la mesure d'un capteur change et au moins une toutes les dix minutes. Il s'ouvre directement dans un tableur ;
@@ -374,8 +376,8 @@ trame météo ou de télémétrie, la fenêtre de texte ajoute sa traduction :
 - L'étoile suit le relais que l'on entend vraiment.
 - Une valeur impossible (capteur en panne) n'est pas affichée. La liste n'est pas enregistrée.
 
-Formats vérifiés sur les exemples de la spécification APRS 1.0.1 ; le LoRa en SF12 sur des signaux fabriqués seulement (le SF7 et le
-SF8 l'ont été sur de vraies trames MeshCore). Code : `radiolab/dsp/aprs.py`, `radiolab/aprs_view.py`, `radiolab/dsp/lora.py`.
+Formats vérifiés sur les exemples de la spécification APRS 1.0.1 ; le LoRa APRS l'a été à l'antenne (stations, relais et météo,
+jusqu'à 9 dB sous le bruit). Code : `radiolab/dsp/aprs.py`, `radiolab/aprs_view.py`, `radiolab/dsp/lora.py`.
 
 ## Radiosondes : les ballons météo (400 à 406 MHz)
 

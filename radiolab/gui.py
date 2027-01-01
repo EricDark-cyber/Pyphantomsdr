@@ -659,6 +659,7 @@ class MainWindow(QtWidgets.QMainWindow):
             table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
             table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
             table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setResizeContentsPrecision(0)     # largeurs d'après les seules lignes visibles : bien moins de calcul
             table.horizontalHeader().setStretchLastSection(True)
             table.horizontalHeader().setSectionsClickable(True)
             table.horizontalHeader().sectionClicked.connect(on_sort)
@@ -2788,7 +2789,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._aprs_shown = rows
 
     def _sensor_journal(self, now=False):
-        """Journal des capteurs, toutes les cinq secondes.  Un fichier ouvert dans un tableur est verrouillé par Windows : les lignes
+        """Journal des capteurs, toutes les minutes (le Bureau est souvent synchronisé : chaque écriture coûte).  Un fichier ouvert dans un tableur est verrouillé par Windows : les lignes
         attendent alors qu'il soit refermé."""
         bank = self._sensor_bank
         if bank is None:
@@ -2801,7 +2802,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._sensor_pending[day] = (self._sensor_pending.get(day, "") + text)[-4_000_000:]
         if not self._sensor_pending or (time.time() < self._sensor_log_next and not now):
             return
-        self._sensor_log_next = time.time() + 5.0
+        self._sensor_log_next = time.time() + 60.0
         for day in sorted(self._sensor_pending):
             path = self._append_log("Capteurs433_%s.csv" % day, self._sensor_pending[day], SensorLog.HEADER)
             if path:

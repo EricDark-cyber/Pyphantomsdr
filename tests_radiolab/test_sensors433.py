@@ -214,6 +214,54 @@ def test_busy_band():
     assert longest[0] < 1.5                                       # aucune émission n'est allongée par ses voisines
 
 
+def test_whole_band_rising_is_not_an_emission():
+    """Parasite ou gain changé : toute la bande monte de 12 dB pendant 4 s.  Autrefois, chaque tranche était lue comme une émission
+    (des secondes de calcul, du signal perdu).  Les capteurs sont lus avant, et de nouveau après."""
+    z = signal([(0.3, wh2(1, 5.0, 50), 20e3, 0.2), (6.0, wh2(2, 6.0, 51), -40e3, 0.2)], 7.5)
+    g, i, j = np.random.default_rng(4), int(1.2 * FS), int(5.2 * FS)
+    z[i:j] += 0.08 * (g.standard_normal(j - i) + 1j * g.standard_normal(j - i)) / np.sqrt(2)
+    listener = s4.SensorListener(FS, 433.5e6)
+    tries, decode = [], listener._decode
+    listener._decode = lambda burst: (tries.append(listener.now), decode(burst))
+    for k in range(0, len(z), 30_011):
+        listener.process_iq(z[k:k + 30_011].astype(np.complex64))
+    assert sorted(m["id"] for m in listener.messages) == [1, 2] and len(tries) <= 6, tries
+
+
+def test_reading_never_starves_the_rest_of_the_program():
+    """Écoute réelle : quand le temps de calcul accordé est épuisé, les émissions sont laissées de côté, et c'est dit."""
+    listener = s4.SensorListener(FS, 433.5e6)
+    listener._queue, listener.credit = object(), -1.0                    # comme dans un fil à part, crédit épuisé
+    z = signal([(0.3, wh2(), 20e3, 0.2), (4.2, wh2(3, 8.0, 60), 20e3, 0.2)], 5.0)
+    for k in range(0, len(z), 30_011):
+        listener.process_iq(z[k:k + 30_011].astype(np.complex64))
+    assert [m["id"] for m in listener.messages] == [3] and listener.unread == 1       # le crédit revient avec le temps
+    assert "1 émission(s) laissée(s) de côté" in listener.status()
+
+
+def test_noise_is_given_up_quickly():
+    """Des impulsions au hasard, plus serrées que celles de tout capteur : aucune lecture n'est tentée."""
+    g = np.random.default_rng(5)
+    pulses = [(float(w), float(p)) for w, p in zip(g.uniform(70, 300, 6000), g.uniform(100, 300, 6000))]
+    assert s4.read_pulses(pulses) == [] and len(s4.by_gap(pulses, 1000, 2000)) < 6000
+    assert s4.read_pulses([(200.0, 100.0)] * 23) == []
+
+
+@pytest.mark.parametrize("fs, center", [(312_500.0, 433.88e6), (625_000.0, 433.82e6), (1_250_000.0, 433.5e6), (2_500_000.0, 433.2e6)])
+def test_every_received_width(fs, center):
+    """Débit bas : aucun filtre d'entrée, les fréquences sont décalées ; débit haut : filtre et décimation.  Même mesure, même fréquence."""
+    t = np.arange(int(1.6 * fs)) / fs
+    x, at = np.zeros(len(t)), 0.3
+    for width, gap in wh2():
+        x[int(at * fs):int((at + width * 1e-6) * fs)] = 0.2
+        at += (width + gap) * 1e-6
+    z = x * np.exp(2j * np.pi * (433.92e6 + 25e3 - center) * t) + 0.01 * np.random.default_rng(6).standard_normal((len(t), 2)).view(complex)[:, 0]
+    listener = s4.SensorListener(fs, center)
+    for k in range(0, len(z), 16_384):
+        listener.process_iq(z[k:k + 16_384].astype(np.complex64))
+    assert [m["id"] for m in listener.messages] == [151] and abs(listener.messages[0]["offset_hz"] - 25e3) < 2e3, listener.status()
+
+
 def heard(listener, at, model="Nexus", ident=165, channel=2, unsure=True, **values):
     """Fait comme si une émission venait d'être lue à l'instant `at`."""
     listener.now = at
