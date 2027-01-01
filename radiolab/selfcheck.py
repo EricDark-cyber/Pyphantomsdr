@@ -6,7 +6,6 @@ lentement.  Un .exe incomplet passe donc inaperçu.  Ce contrôle le dit.
     python -m radiolab.selfcheck                 modules C++ du dossier de compilation (lancé par fabriquer_exe.bat)
     PyPhantom.exe --verifier rapport.txt         contrôle complet, fait par l'exe lui-même
 
-Le TETRA n'est pas contrôlé ici.
 """
 import importlib
 import os
@@ -21,6 +20,7 @@ CPP_MODULES = {
     "sdr_dsp_ft8": ("FT8 / FT4 : codage", "radiolab.dsp.ft8", "_ft8_cpp"),
     "sdr_dsp_ft8_decoder": ("FT8 / FT4 : lecture", "radiolab.dsp.ft8", "_ft8_decoder_cpp"),
     "sdr_dsp_ldpc": ("FT8 / FT4 : correction d'erreurs", "cpp_dsp.python_wrapper", "_HAVE_LDPC"),
+    "sdr_dsp_tetra": ("TETRA : demodulation et canaux", "cpp_dsp.python_wrapper", "_HAVE_TETRA"),
     "sdr_dsp_adsb": ("ADS-B", "cpp_dsp.python_wrapper", "_HAVE_ADSB"),
     "sdr_dsp_ais": ("AIS", "cpp_dsp.python_wrapper", "_HAVE_AIS"),
     "sdr_dsp_acars": ("ACARS", "cpp_dsp.python_wrapper", "_HAVE_ACARS"),
@@ -36,6 +36,7 @@ UNUSED = ("sdr_dsp_lora",)                     # compilé, mais plus appelé : l
 # décodeurs qui ne passent pas par le menu « Décodeurs numériques »
 DECODERS = (
     ("ADS-B", "cpp_dsp.python_wrapper", "ADSBDecoder"), ("Mode S", "radiolab.dsp.modes", "ModeSDecoder"),
+    ("TETRA", "radiolab.dsp.tetra", "TetraDecoder"),
     ("LoRa", "radiolab.dsp.lora", "LoRaDecoder"), ("MeshCore", "radiolab.dsp.meshcore", "parse_packet"),
     ("MeshCore, canaux", "radiolab.dsp.meshcore_channels", None), ("Compteurs wM-Bus", "radiolab.dsp.wmbus", "WMBusDecoder"),
     ("RDS", "radiolab.dsp.fmradio", "RDSDecoder"), ("CTCSS", "radiolab.dsp.fmradio", "ToneDetector"),
@@ -186,7 +187,7 @@ def report(full=True):
     lines = ["Contrôle de PyPhantom, Python %s, %s" % (sys.version.split()[0], "exe" if bundle else "sources")]
     for title, rows in parts:
         lines += _section(title, rows)
-    lines += ["", "TETRA : non contrôlé ici.", "", "RÉSULTAT : " + ("tout est là." if not faults else "%d élément(s) en défaut." % faults)]
+    lines += ["", "RÉSULTAT : " + ("tout est là." if not faults else "%d élément(s) en défaut." % faults)]
     return "\n".join(lines) + "\n", faults
 
 

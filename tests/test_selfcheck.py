@@ -16,7 +16,7 @@ def _read(*parts):
 
 def test_every_compiled_module_is_checked():
     built = set(re.findall(r"pybind11_add_module\((\w+)", _read("cpp_dsp", "CMakeLists.txt")))
-    assert set(selfcheck.CPP_MODULES) | set(selfcheck.UNUSED) | {"sdr_dsp_tetra"} == built
+    assert set(selfcheck.CPP_MODULES) | set(selfcheck.UNUSED) == built
 
 
 def test_every_imported_module_is_checked():
@@ -26,12 +26,17 @@ def test_every_imported_module_is_checked():
             for name in files:
                 if name.endswith(".py") and not name.startswith("test_"):
                     used |= set(re.findall(r"^\s*(?:import|from) (sdr_dsp_\w+)", _read(os.path.relpath(os.path.join(root, name), REPO)), re.M))
-    assert used - {"sdr_dsp_tetra"} == set(selfcheck.CPP_MODULES)
+    assert used == set(selfcheck.CPP_MODULES)
 
 
 def test_all_decoders_start():
     rows = selfcheck.check_decoders()
     assert len(rows) >= 40 and [r for r in rows if r[1]] == []
+
+
+def test_tetra_is_checked():
+    assert selfcheck.CPP_MODULES["sdr_dsp_tetra"][2] == "_HAVE_TETRA"
+    assert ("TETRA", "radiolab.dsp.tetra", "TetraDecoder") in selfcheck.DECODERS
 
 
 def test_the_work_check_is_right():
@@ -47,7 +52,9 @@ def test_a_missing_module_is_reported(monkeypatch):
     assert [(n, f) for n, _, f in selfcheck.check_cpp("/exe") if f] == [("sdr_dsp_adsb", "ImportError : introuvable")]
     assert all("autre dossier" in f for n, _, f in selfcheck.check_cpp("/ailleurs") if n != "sdr_dsp_adsb")
     text, faults = selfcheck.report(full=False)
-    assert faults == 1 and "MANQUE  sdr_dsp_adsb" in text and "15 sur 16" in text
+    assert faults == 1 and "MANQUE  sdr_dsp_adsb" in text and "16 sur 17" in text
+    assert "MANQUE  sdr_dsp_tetra" not in text
+    assert "TETRA : non contrôlé ici" not in text
 
 
 def test_report_is_written(tmp_path):
@@ -62,6 +69,7 @@ def test_build_script_checks_everything():
     bat = _read("fabriquer_exe.bat")
     assert bat.isascii()                                   # cmd.exe lit mal les accents d'un .bat
     assert "-m radiolab.selfcheck" in bat and "--verifier" in bat
+    assert "--target sdr_dsp_tetra" in bat
     launcher = _read("PyPhantom.bat")
     for venv in (".venv", ".venv39"):                      # même Python pour lancer et pour fabriquer
         assert venv + "\\Scripts\\python.exe" in bat and venv + "\\Scripts\\python.exe" in launcher
