@@ -65,6 +65,7 @@ class _Channel:
 
 class ChannelBank:
     QUEUE = 24                                               # blocs en attente avant d'en perdre
+    cpu_s = 0.0                                              # temps de calcul du fil d'écoute, pour le diagnostic
     failed, failure = 0, ""                                  # blocs qui ont provoqué une erreur du programme, et la dernière erreur
 
     def __init__(self, kind, fs, center_hz, emit=None, extra_hz=None):
@@ -186,7 +187,7 @@ class ChannelBank:
     def start(self):
         if self._thread is None and self.channels:
             self._queue = queue.Queue(maxsize=self.QUEUE)
-            self._thread = threading.Thread(target=self._worker, daemon=True)
+            self._thread = threading.Thread(target=self._worker, name="plusieurs canaux", daemon=True)
             self._thread.start()
 
     def stop(self):
@@ -215,6 +216,7 @@ class ChannelBank:
             except Exception as e:                           # un bloc imprévu ne doit pas arrêter l'écoute
                 self.failed += 1
                 self.failure = "%s : %s" % (type(e).__name__, e)
+            self.cpu_s = time.thread_time()
 
     def wait(self, timeout=10.0):
         """Attend que tous les blocs déposés soient traités (essais)."""

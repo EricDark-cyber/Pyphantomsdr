@@ -97,6 +97,7 @@ class Radio:
         self.error = None
         self.peaks = collections.deque()                  # crêtes récentes du convertisseur : (instant, dB sous la saturation)
         self.saturated_at = None                          # dernier instant où l'Airspy a saturé
+        self.cpu_s = 0.0                                  # temps de calcul du fil de réception (attentes non comprises), pour le diagnostic
         self.load = 0.0                                   # part du temps passée à traiter le signal (1 = saturation)
         self._source_position_epoch = 0
 
@@ -182,7 +183,7 @@ class Radio:
         self.audio = self.audio_factory()
         self.running = True
         self.error = None
-        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread = threading.Thread(target=self._work, name="réception", daemon=True)
         self._thread.start()
         try:
             self.source.start(self._on_block)
@@ -363,6 +364,7 @@ class Radio:
             if self.source is not None and received:      # charge : temps de calcul / durée du signal traité
                 spent = (time.perf_counter() - began) / (received / float(self.source.sample_rate))
                 self.load += 0.1 * (spent - self.load)
+                self.cpu_s = time.thread_time()
 
     # ------------------------------------------------------------- accord
     def tune(self, vfo_hz):

@@ -294,6 +294,25 @@ def test_sudden_jump_is_followed_but_a_single_odd_value_is_not():
     assert say(149.0, 60.0) == {key: 3.5} and say(197.0, 3.4) == {key: 3.4} and len(listener.sensors) == 1
 
 
+def test_one_emission_read_as_two_models_or_heard_twice_gives_one_line():
+    """Vu sur une vraie bande : « Nexus 166 » et « Bresser 3CH 166 » pour une seule sonde, et un émetteur très fort entendu aussi à côté."""
+    listener = s4.SensorListener(FS, 433.5e6)
+    for at in (5.0, 62.0):
+        heard(listener, at, "Nexus", 166, 1, temperature=16.1, humidity=56)
+    for at in (119.0, 176.0):
+        heard(listener, at, "Bresser 3CH", 166, 1, temperature=16.1, humidity=56)
+    assert list(listener.sensors) == [("Nexus", 166, 1)] and not listener.waiting
+    for at in (233.0, 290.0):                                                              # même numéro, autre mesure : un autre capteur
+        heard(listener, at, "Bresser 3CH", 166, 1, temperature=3.0, humidity=90)
+    assert len(listener.sensors) == 2
+    strong = {"model": "Fine Offset", "id": 9, "channel": None, "temperature": 11.4}
+    listener.now = 300.0
+    listener._found(strong, 43.0, 159e3)
+    listener._found(strong, 12.0, 82e3)
+    m = listener.sensors[("Fine Offset", 9, None)]
+    assert (m["level_db"], m["offset_hz"], m["received"]) == (43.0, 159e3, 1)
+
+
 def test_temperature_and_humidity_sent_in_turn_share_one_line():
     listener = s4.SensorListener(FS, 433.5e6)
     heard(listener, 5.0, "LaCrosse TX", 65, None, False, temperature=17.2)
