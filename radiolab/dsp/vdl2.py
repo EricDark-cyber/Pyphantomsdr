@@ -513,9 +513,7 @@ class Vdl2Listener(ChannelBank):
         text = "%s. %d trame(s), %d avion(s), %d station(s) au sol" % (self.describe(), self.count, len(self.aircraft), len(self.stations))
         if self.heard:
             text += " ; actifs : " + ", ".join(("%.3f (%d)" % (f / 1e6, n)).replace(".", ",") for f, n in self.heard.most_common(4))
-        if self.dropped:
-            text += " ; %d bloc(s) perdu(s) (ordinateur trop lent)" % self.dropped
-        return text
+        return text + self.trouble()
 
 
 def _place_text(m):

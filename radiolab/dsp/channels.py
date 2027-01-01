@@ -64,6 +64,9 @@ class _Channel:
 
 
 class ChannelBank:
+    QUEUE = 24                                               # blocs en attente avant d'en perdre
+    failed, failure = 0, ""                                  # blocs qui ont provoqué une erreur du programme, et la dernière erreur
+
     def __init__(self, kind, fs, center_hz, emit=None, extra_hz=None):
         if kind not in KINDS:
             raise ValueError("genre inconnu : %s" % kind)
@@ -182,7 +185,7 @@ class ChannelBank:
     # ---------------------------------------------------- fil d'exécution
     def start(self):
         if self._thread is None and self.channels:
-            self._queue = queue.Queue(maxsize=24)
+            self._queue = queue.Queue(maxsize=self.QUEUE)
             self._thread = threading.Thread(target=self._worker, daemon=True)
             self._thread.start()
 
@@ -209,8 +212,9 @@ class ChannelBank:
                 return
             try:
                 self.process_iq(iq)
-            except Exception:                                # un bloc imprévu ne doit pas arrêter l'écoute
-                self.dropped += 1
+            except Exception as e:                           # un bloc imprévu ne doit pas arrêter l'écoute
+                self.failed += 1
+                self.failure = "%s : %s" % (type(e).__name__, e)
 
     def wait(self, timeout=10.0):
         """Attend que tous les blocs déposés soient traités (essais)."""
@@ -245,8 +249,15 @@ class ChannelBank:
                 text += " (" + ", ".join("%s : %d" % (c.label, c.count) for c in busy) + ")"
         if self.skipped:
             text += " ; %d autre(s) canal(ux) non écouté(s) (limite : %d)" % (self.skipped, MAX_CHANNELS)
+        return text + self.trouble()
+
+    def trouble(self):
+        """Ce qui ne va pas, à ajouter à la ligne d'état : signal perdu faute de temps, ou erreur du programme."""
+        text = ""
         if self.dropped:
             text += " ; %d bloc(s) perdu(s) (ordinateur trop lent)" % self.dropped
+        if self.failed:
+            text += " ; %d erreur(s) de lecture (%s)" % (self.failed, self.failure)
         return text
 
     def get_vessels(self):

@@ -114,6 +114,8 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 ## Utilisation
 
 - **Barre de réception** : « Réglages » affiche ou masque le panneau latéral, « Aide » rappelle les raccourcis clavier (F1), et la barre d'état indique en permanence la source et le mode actifs.
+- **Taille des fenêtres** : les barres de séparation se déplacent à la souris, entre les réglages, le centre et les curseurs
+  (largeur), et entre le décodeur et le spectre (hauteur). La hauteur est retenue pour chaque décodeur.
 - **▶ Airspy** : démarre le récepteur (ctypes sur `airspy.dll`). **Ouvrir un fichier I/Q…** : rejoue un
   enregistrement WAV I/Q ou **.cf32 de SDR#** (le débit est demandé à l'ouverture d'un .cf32).
 - **Clic sur le spectre/cascade** : accorde. **Molette** : pas ; **Ctrl+molette** : zoom. Le plan de
@@ -302,8 +304,24 @@ choisir « Capteurs météo sans fil » dans les décodeurs numériques. Le mode
 d'importance : toute la bande, de 433,72 à 434,12 MHz, est écoutée d'un coup. Un simple brin de 16,5 cm suffit comme
 antenne.
 
-    18:43:12  Oregon THGR122N n° 231, canal 3 : 18,7 °C, 45 % d'humidité (niveau 24 dB)
-    18:43:40  Station WH1080 n° 136 : 22,9 °C, 41 % d'humidité, compteur de pluie à 12,6 mm, vent 3,4 m/s, ...
+Un **tableau** donne une ligne par capteur, mise à jour sur place :
+
+| Modèle | N° | Canal | Température | Tendance | Mini / maxi | Humidité | Point de rosée | Pluie, vent, divers | Pile | Niveau | Émet toutes les | Vu il y a |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Oregon THGR122N | 231 | 3 | 18,7 °C | ↗ +0,8 °C/h | 17,9 / 18,7 | 45 % | 6,5 °C | | bonne | 24 dB | 41 s | 12 s |
+| Station WH1080 | 136 | | 22,9 °C | → stable | 22,7 / 23,1 | 41 % | 8,9 °C | pluie 12,6 mm (+0,3), vent 12 km/h, de NO (315°) | bonne | 31 dB | 48 s | 3 s |
+
+- Clic sur un titre de colonne : tri. Ton propre capteur est sans doute parmi les plus forts (colonne « Niveau »).
+- Point de rosée, tendance, mini et maxi, pluie tombée et intervalle sont **calculés** depuis le début de l'écoute ; les
+  capteurs n'envoient que la mesure du moment. La tendance demande un quart d'heure.
+- « À confirmer », dans la ligne d'état : modèles sans vraie somme de contrôle, montrés à leur deuxième émission (une
+  minute environ), si les deux mesures se suivent.
+- « 165 (2) » : deux capteurs du même modèle portent le même numéro. Ils ont chacun leur ligne.
+- Changer de fréquence ne vide pas le tableau ; le bouton « Effacer le tableau » le fait.
+
+**Journal** (case « Journal », cochée au départ) : un fichier `Capteurs433_AAAAMMJJ.csv` par jour, sur le Bureau, avec une
+ligne quand la mesure d'un capteur change et au moins une toutes les dix minutes. Il s'ouvre directement dans un tableur ;
+tant qu'il y est ouvert, les nouvelles lignes attendent.
 
 **Modèles lus** (vendus sous beaucoup de marques) :
 
@@ -317,10 +335,10 @@ antenne.
 | TFA Twin Plus, 30.3211, Drop, thermomètre de piscine | température, humidité, pluie | somme |
 | Lidl Auriol (HG02832, AHFL, AFT 77 A1 et B2), GT-WT-03 | température, humidité | somme, CRC |
 | Bresser 3CH, Rubicson, inFactory, Kedsum, Esperanza, Conrad S3318P | température, humidité | somme, CRC |
-| Nexus, Prologue, ThermoPro TX2, Auriol AFW 2 A1 et 4-LD6654, ancien Bresser 3CH | température, humidité, pluie | **aucun** : le même message doit être reçu 3 ou 4 fois de suite |
+| Nexus, Prologue, ThermoPro TX2, Auriol AFW 2 A1 et 4-LD6654, ancien Bresser 3CH | température, humidité, pluie | **aucun** : le même message 3 ou 4 fois de suite, puis une deuxième émission qui s'accorde avec la première |
 
 Le numéro d'un capteur est tiré au hasard à chaque changement de pile ; le « compteur de pluie » est un cumul, seule sa
-hausse compte. Les relevés restent à l'écran, rien n'est écrit sur le disque.
+hausse compte.
 
 **Seuls les capteurs météo sont lus.** Alarmes, télécommandes, clés de voiture, détecteurs d'ouverture et pression des
 pneus partagent cette bande : ils ne sont ni reconnus, ni signalés. Les stations récentes en 868 MHz (Ecowitt, Bresser
@@ -328,7 +346,8 @@ pneus partagent cette bande : ils ne sont ni reconnus, ni signalés. Les station
 
 Vérifié sur les enregistrements réels du projet rtl_433 (non copiés ici) : 542 émissions de capteurs lues sur 544, sans une
 valeur fausse ; 878 enregistrements d'autres appareils n'ont rien affiché, sauf cinq où un vrai capteur météo passait en
-même temps. Code : `radiolab/dsp/sensors433.py`.
+même temps. Sur un vrai enregistrement de 77 secondes dans une bande très chargée, 58 capteurs différents ont été entendus.
+Code : `radiolab/dsp/sensors433.py` (écoute), `radiolab/sensors_view.py` (tableau et journal).
 
 ## Radiosondes : les ballons météo (400 à 406 MHz)
 

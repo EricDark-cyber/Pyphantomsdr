@@ -1328,7 +1328,7 @@ def test_ais_acars_multicanal_in_gui(window):
         r.rx.process(x[i:i + 32768])
     bank.wait()
     win.update_info()
-    assert len(bank.vessels) == 6 and "AIS sur 2 canaux à la fois" in win.digi_title.text_ and "6 navire(s)" in win.digi_title.text_
+    assert len(bank.vessels) == 6 and "AIS sur 2 canaux à la fois" in win.digi_status.text_ and "6 navire(s)" in win.digi_status.text_ and win.digi_title.text_ == "Décodeur AIS"
     rows = [str(row) for row in win.ais_list.rows]
     assert len(rows) == 6 and sum("[A]" in row for row in rows) == 3 and sum("[B]" in row for row in rows) == 3
     win._bank_sync()
@@ -1359,9 +1359,10 @@ def test_ais_acars_multicanal_in_gui(window):
     assert r.rx.digi is not None
 
 
-def test_capteurs_meteo_433_in_gui(window):
+def test_capteurs_meteo_433_in_gui(window, tmp_path, monkeypatch):
     """Capteurs météo : toute la bande autour de 433,92 MHz est écoutée, quels que soient le mode et la fréquence affichée."""
     import test_sensors433 as ts
+    monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
     win = window
     r = win.radio
 
@@ -1382,7 +1383,7 @@ def test_capteurs_meteo_433_in_gui(window):
     win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("METEO433"))
     win._bank_sync()
     win.update_info()
-    assert win.bank is None and r.iq_taps == [] and "accorder vers 433,900 MHz" in win.digi_title.text_
+    assert win.bank is None and r.iq_taps == [] and "accorder vers 433,900 MHz" in win.digi_status.text_
 
     r.center_hz, r.vfo_hz = 433_500_000.0, 433_300_000.0
     win._bank_sync()
@@ -1395,10 +1396,54 @@ def test_capteurs_meteo_433_in_gui(window):
         r.rx.process(z[i:i + 32768])
         bank.wait()
     win.update_info()
-    assert "Fine Offset n° 151 : -3,4 °C, 62 % d'humidité" in win._digi_buf and "1 capteur(s)" in win.digi_title.text_
+    assert "Fine Offset n° 151 : -3,4 °C, 62 % d'humidité" in win._digi_buf and win.digi_status.text_ == "1 capteur(s), 1 mesure(s)"
+    # tableau : une ligne par capteur, et le titre reste court (il élargissait toute la fenêtre)
+    assert win.digi_title.text_ == "Décodeur METEO433" and win.digi_clear.text_ == "Effacer le tableau"
+    assert [row[0][0] for row in win._sensor_shown] == ["Fine Offset"] and win._sensor_shown[0][0][3] == "-3,4 °C"
+    # journal : un fichier par jour, pour un tableur
+    path = win.sensor_log_path
+    assert path and os.path.dirname(path) == str(tmp_path) and os.path.basename(path).startswith("Capteurs433_") and path.endswith(".csv")
+    text = open(path, encoding="utf-8").read()
+    assert text.startswith("\ufeffDate;Heure;Modèle;") and text.count("\n") == 2 and ";Fine Offset;151;;-3,4;62;" in text
+    # fichier ouvert dans un tableur : les lignes attendent, rien n'est écrit ailleurs
+    bank.journal.append(dict(bank.messages[-1], temperature=-3.0))
+    real = open
+    monkeypatch.setattr(gui, "open", lambda *a, **k: (_ for _ in ()).throw(PermissionError("verrouillé")), raising=False)
+    win._sensor_journal(now=True)
+    assert len(win._sensor_pending) == 1 and real(path, encoding="utf-8").read() == text
+    monkeypatch.setattr(gui, "open", real, raising=False)
+    win._sensor_journal(now=True)
+    assert win._sensor_pending == {} and real(path, encoding="utf-8").read().count("\n") == 3
+    # un peu plus bas en fréquence : le tableau continue ; « Effacer » le vide
+    r.center_hz = 433_600_000.0
+    win._bank_sync()
+    assert win.bank is not bank and len(win.bank.sensors) == 1
+    win.on_digi_clear()
+    assert win.bank.sensors == {} and win._sensor_shown == [] and win.bank.count == 0
     win.digi_kind.setCurrentIndex(0)
     win._bank_sync()
-    assert win.bank is None and r.iq_taps == []
+    assert win.bank is None and r.iq_taps == [] and win.digi_clear.text_ == "Effacer le texte"
+
+
+def test_decoder_area_height_is_kept_for_each_decoder(window):
+    """La barre entre le décodeur et le spectre se déplace à la souris, et chaque décodeur retrouve sa hauteur."""
+    win = window
+    kinds = [it[1] for it in win.digi_kind.items]
+    win.radio.rx = win.radio.rx or Receiver(240_000)
+    win.digi_kind.setCurrentIndex(0)
+    win.update_info()
+    assert win._area_shown == {"digi": False, "meter": False} and win._area_name() is None
+    win.digi_kind.setCurrentIndex(kinds.index("METEO433"))
+    win._area_key = None
+    win._fit_area()
+    win.center_split.drag([520, 380])
+    assert win.cfg["decoder_heights"] == {"METEO433": 520}
+    win.digi_kind.setCurrentIndex(kinds.index("PSK31"))
+    win._fit_area()
+    assert win.center_split.sizes()[0] != 520
+    win.digi_kind.setCurrentIndex(kinds.index("METEO433"))
+    win._fit_area()
+    assert win.center_split.sizes() == [520, 380] and sum(win.center_split.sizes()) == 900
 
 
 def test_vdl2_in_gui(window):
@@ -1445,7 +1490,7 @@ def test_vdl2_in_gui(window):
     r.center_hz = r.vfo_hz = 100_000_000.0
     win._bank_sync()
     win.update_info()
-    assert win.bank is None and "accorder vers 136,690 MHz" in win.digi_title.text_
+    assert win.bank is None and "accorder vers 136,690 MHz" in win.digi_status.text_
 
 
 def test_radiosondes_in_gui(window):
@@ -1481,7 +1526,7 @@ def test_radiosondes_in_gui(window):
             tap(z[i:i + 32768])
         bank.wait()
     win.update_info()
-    assert "M20 n° 905-2-00269" in win._digi_buf and "à 147 km, azimut 305°" in win._digi_buf and "1 sonde(s)" in win.digi_title.text_
+    assert "M20 n° 905-2-00269" in win._digi_buf and "à 147 km, azimut 305°" in win._digi_buf and "1 sonde(s)" in win.digi_status.text_
     point = win._map_points["sonde:905-2-00269"][1]
     assert abs(point["lat"] - tr.LAT) < 1e-4 and "12345 m" in point["callsign"] and point["altitude"] == 0
     win.digi_kind.setCurrentIndex(0)

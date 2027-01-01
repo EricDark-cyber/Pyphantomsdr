@@ -183,22 +183,93 @@ def listen(z, center=433.5e6, size=30_011):
 
 def test_listening_to_the_whole_band():
     """Deux capteurs en même temps sur des fréquences voisines, un troisième plus tard, faible et décalé."""
-    z = signal([(0.3, nexus(), 12e3, 0.3), (0.5, thgr122(), -60e3, 0.1), (2.5, wh2(), 90e3, 0.08)], 3.0)
+    z = signal([(0.3, nexus(), 12e3, 0.3), (0.5, thgr122(), -60e3, 0.1), (2.5, wh2(), 90e3, 0.08), (6.0, nexus(t=29.5), 12e3, 0.3)], 7.0)
     listener, text = listen(z)
     assert text.count("\n") == 3 and listener.count == 3 and len(listener.sensors) == 3, text
-    assert "Nexus n° 201, canal 3 : 29,4 °C, 30 % d'humidité" in text
+    assert "Nexus n° 201, canal 3 : 29,5 °C, 30 % d'humidité" in text                      # montré à sa deuxième émission
     assert "Oregon THGR122N n° 231, canal 3 : 18,7 °C, 45 % d'humidité" in text
     assert "Fine Offset n° 151 : -3,4 °C, 62 % d'humidité" in text
     where = {m["model"]: m["offset_hz"] for m in listener.messages}
     assert abs(where["Nexus"] - 12e3) < 2e3 and abs(where["Oregon THGR122N"] + 60e3) < 2e3 and abs(where["Fine Offset"] - 90e3) < 2e3
-    assert "3 capteur(s)" in listener.status()
+    assert listener.status() == "3 capteur(s), 3 mesure(s)" and listener.sensors[("Nexus", 201, 3)]["received"] == 2
+
+
+def test_busy_band():
+    """En ville, il y a toujours quelqu'un qui émet : la bande n'est jamais silencieuse, et chaque capteur est lu quand même."""
+    remote = [(350, 1050) if c == "0" else (1050, 350) for c in b(0x5A3C71, 24)] + [(350, 10850)]
+    others = [(0.15 + 0.5 * k, remote * 11, (-150e3, 130e3)[k % 2], 0.4) for k in range(13)]
+    sent = [(0.4, wh2(1, 5.0, 50), -60e3, 0.2), (0.9, wh2(2, 6.0, 51), 20e3, 0.1), (1.4, thgr122(), 60e3, 0.15), (2.1, tx141th(), -30e3, 0.1),
+            (2.9, rubicson(), 10e3, 0.1), (3.4, wh1080(), -60e3, 0.2), (4.1, hideki(), 40e3, 0.2), (4.8, wgr800(), 0.0, 0.1)]
+    listener = s4.SensorListener(FS, 433.5e6)
+    longest, read = [0.0], listener._read
+
+    def spy(burst):
+        longest[0] = max(longest[0], (burst.last - burst.first) * listener.span)
+        read(burst)
+    listener._read = spy
+    z = signal(others + sent, 6.5)
+    for i in range(0, len(z), 30_011):
+        listener.process_iq(z[i:i + 30_011])
+    assert len(listener.sensors) == len(sent), [s4.format_sensor(m) for m in listener.sensors.values()]
+    assert longest[0] < 1.5                                       # aucune émission n'est allongée par ses voisines
+
+
+def heard(listener, at, model="Nexus", ident=165, channel=2, unsure=True, **values):
+    """Fait comme si une émission venait d'être lue à l'instant `at`."""
+    listener.now = at
+    listener._found(dict({"model": model, "id": ident, "channel": channel}, **(dict(values, unsure=True) if unsure else values)), 20.0, 0.0)
+    return {k: v.get("temperature") for k, v in listener.sensors.items()}
+
+
+def test_model_without_checksum_waits_for_a_second_emission():
+    key = ("Nexus", 165, 2)
+    listener = s4.SensorListener(FS, 433.5e6)
+    assert heard(listener, 10.0, temperature=7.3, humidity=25) == {} and "1 à confirmer" in listener.status()
+    assert heard(listener, 10.4, temperature=7.3, humidity=25) == {}                       # répétition de la même émission
+    assert heard(listener, 30.0, temperature=19.4, humidity=19) == {}                      # autre chose : toujours rien
+    assert heard(listener, 67.0, temperature=7.4, humidity=25) == {key: 7.4}               # confirmé
+    m = listener.sensors[key]
+    assert m["received"] == 2 and list(m["gaps"]) == [57.0] and [t for _, t in m["past"]] == [7.3, 7.4]
+    # un second capteur porte le même numéro (vu sur une vraie bande) : il a sa propre ligne
+    assert heard(listener, 90.0, temperature=19.5, humidity=19) == {key: 7.4, key + (2,): 19.5}
+    assert heard(listener, 124.0, temperature=7.4, humidity=26) == {key: 7.4, key + (2,): 19.5}
+    assert "n° 165 (2), canal 2 : 19,5 °C" in s4.format_sensor(listener.sensors[key + (2,)]) and "confirmer" not in listener.status()
+
+
+def test_sudden_jump_is_followed_but_a_single_odd_value_is_not():
+    key = ("Fine Offset", 9, None)
+    listener = s4.SensorListener(FS, 433.5e6)
+    say = lambda at, t: heard(listener, at, "Fine Offset", 9, None, False, temperature=t)
+    assert say(5.0, 21.0) == {key: 21.0}                                                   # somme de contrôle : montré tout de suite
+    assert say(53.0, 4.0) == {key: 21.0}                                                   # sorti dehors, ou lecture fausse ?  attendre
+    assert say(101.0, 3.5) == {key: 3.5}                                                   # confirmé, et l'ancien s'est tu : c'est le même
+    assert say(149.0, 60.0) == {key: 3.5} and say(197.0, 3.4) == {key: 3.4} and len(listener.sensors) == 1
+
+
+def test_temperature_and_humidity_sent_in_turn_share_one_line():
+    listener = s4.SensorListener(FS, 433.5e6)
+    heard(listener, 5.0, "LaCrosse TX", 65, None, False, temperature=17.2)
+    heard(listener, 5.2, "LaCrosse TX", 65, None, False, humidity=48)
+    assert len(listener.sensors) == 1
+    m = listener.sensors[("LaCrosse TX", 65, None)]
+    assert (m["temperature"], m["humidity"]) == (17.2, 48)
+
+
+def test_another_frequency_keeps_the_sensors():
+    old = s4.SensorListener(FS, 433.5e6)
+    heard(old, 50.0, "Fine Offset", 9, None, False, temperature=21.0)
+    new = s4.SensorListener(2_500_000.0, 433.9e6)
+    new.carry(old)
+    assert new.count == 1 and heard(new, new.now + 48.0, "Fine Offset", 9, None, False, temperature=21.1) == {("Fine Offset", 9, None): 21.1}
+    new.clear()
+    assert new.sensors == {} and new.count == 0 and len(old.sensors) == 1
 
 
 def test_a_repeated_measure_is_written_once():
     z = signal([(0.3 + 0.35 * k, wh1080(), 0.0, 0.2) for k in range(3)], 1.6)
     listener, text = listen(z)
     assert text.count("\n") == 1 and "vent 3,4 m/s, rafales 5,1 m/s, de 315°" in text and "compteur de pluie à 12,6 mm" in text
-    assert listener.sensors[("Station WH1080", 136, None)]["received"] == 3
+    assert listener.sensors[("Station WH1080", 136, None)]["received"] == 1 and listener.count == 1
 
 
 def test_nothing_on_noise_carrier_or_other_devices():
@@ -222,12 +293,11 @@ def test_out_of_band_says_so():
 
 def test_thread_and_long_carrier():
     """Une porteuse qui s'installe devient le nouveau bruit de fond : les capteurs suivants sont encore lus."""
-    pulses = nexus()
-    z = signal([(0.2, [(12e6, 1.0)], 40e3, 0.3), (7.0, pulses, -20e3, 0.2)], 9.0)
+    z = signal([(0.2, [(12e6, 1.0)], 40e3, 0.3), (7.0, wh2(), -20e3, 0.2), (7.5, wh2(3, 8.0, 60), 40e3, 0.9)], 9.0)
     listener = s4.SensorListener(FS, 433.5e6)
     listener.start()
     for i in range(0, len(z), 200_000):
         listener.feed(z[i:i + 200_000])
         listener.wait()
     listener.stop()
-    assert [m["model"] for m in listener.messages] == ["Nexus"] and listener.dropped == 0
+    assert [m["id"] for m in listener.messages] == [151, 3] and listener.dropped == listener.failed == 0
