@@ -21,6 +21,7 @@ from .tetra_voice_pipeline import TetraVoicePipeline
 
 
 from .noise import NoiseBlanker, AutoNotch, SpectralNR
+from .parasites import BurstBlanker, CleanSideband
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 try:
@@ -185,6 +186,11 @@ class Receiver:
         self.binaural = False              # BLU / CW : signal en quadrature sur les deux oreilles
         self.anti_fading = False           # AM synchrone : choix de la meilleure bande latérale
         self.fade_choice = ""
+        self.clean_side = False            # AM : pour chaque fréquence, la bande latérale la moins parasitée
+        self.bursts_enabled = False        # bouffées de parasites (secteur) : voir parasites.py
+        self.contour_cfg = (False, 1500.0, 0.0, 800.0)         # en service, fréquence, gain, largeur
+        self.apf_cfg = (False, 100.0, 12.0)                    # en service, largeur, gain ; toujours centré sur la note CW
+        self.deep_notch_cfg = (False, 1000.0, 30.0)            # en service, fréquence, Q
         self.am_sync = False               # AM synchrone : démodulation par la porteuse reconstituée
         self.digi = None
         self.digi_error = ""                                   # pourquoi le décodeur a été arrêté (erreur, lenteur)
@@ -254,6 +260,13 @@ class Receiver:
             self.nb.enabled = bool(enabled)
             if threshold is not None:
                 self.nb.threshold = float(threshold)
+                self._apply_audio_options()
+
+    def set_bursts(self, enabled):
+        """Effacement des bouffées de parasites (alimentations, variateurs, lignes) en AM, BLU et CW."""
+        with self.lock:
+            self.bursts_enabled = bool(enabled)
+            self._apply_audio_options()
 
     def set_nr(self, enabled, method=None, reduction_db=None):
         with self.lock:
@@ -325,6 +338,12 @@ class Receiver:
                 self._build_channel()
                 self._apply_offset()
                 self._make_digi()
+            self._apply_shaping()
+
+    def set_clean_side(self, enabled):
+        """AM : garder, pour chaque fréquence, la bande latérale la moins parasitée (fait la détection synchrone elle-même)."""
+        with self.lock:
+            self.clean_side = bool(enabled)
 
     def set_am_sync(self, enabled, anti_fading=None):
         with self.lock:
@@ -449,18 +468,26 @@ class Receiver:
 
     def set_contour(self, enabled, freq=1500.0, gain_db=0.0, width_hz=800.0):
         with self.lock:
-            self.contour_enabled = bool(enabled)
-            self.contour.configure(enabled, freq, gain_db, width_hz)
+            self.contour_cfg = (bool(enabled), float(freq), float(gain_db), float(width_hz))
+            self._apply_shaping()
 
-    def set_apf(self, enabled, center=700.0, width_hz=100.0, gain_db=12.0):
+    def set_apf(self, enabled, width_hz=100.0, gain_db=12.0):
+        """Pic audio du mode CW, centré sur la note CW."""
         with self.lock:
-            self.apf_enabled = bool(enabled)
-            self.apf.configure(enabled, center, width_hz, gain_db)
+            self.apf_cfg = (bool(enabled), float(width_hz), float(gain_db))
+            self._apply_shaping()
 
     def set_deep_notch(self, enabled, freq=1000.0, q=30.0):
         with self.lock:
-            self.deep_notch_enabled = bool(enabled)
-            self.deep_notch.configure(enabled, freq, q)
+            self.deep_notch_cfg = (bool(enabled), float(freq), float(q))
+            self._apply_shaping()
+
+    def _apply_shaping(self):
+        """Contour, APF et notch manuel : les réglages de l'auditeur, remis en place à chaque changement de mode."""
+        on, width, gain = self.apf_cfg
+        self.contour.configure(*self.contour_cfg)
+        self.apf.configure(on, self.cw_pitch, width, gain)
+        self.deep_notch.configure(*self.deep_notch_cfg)
 
     # -------------------------------------------------------- construction
     def _build(self):
@@ -521,9 +548,7 @@ class Receiver:
         self.contour = Contour(self.fs2)
         self.apf = APF(self.fs2)
         self.deep_notch = DeepNotch(self.fs2)
-        self.contour_enabled = False
-        self.apf_enabled = False
-        self.deep_notch_enabled = False
+        self._apply_shaping()
         self._make_digi()
         if tetra and previous_voice is not None and hasattr(self.digi, "set_timeslot"):
             self.digi.set_timeslot(previous_timeslot)
@@ -534,6 +559,7 @@ class Receiver:
     def _build_channel(self):
         m, fs1, fs2 = self.mode, self.fs1, self.fs2
         trans = MODES[m][2]
+        self.bursts = None
         self.deemph = None
         if m in ("TETRA", "LORA_MESH", "LORA_APRS"):
             self.chan = self.post = None
@@ -571,6 +597,10 @@ class Receiver:
             self.sb_up = StreamFIR(bandpass_taps(80.0, max(self.hi, 500.0), fs2, n_sb))
             self.sb_lo = StreamFIR(bandpass_taps(min(self.lo, -500.0), -80.0, fs2, n_sb))
             self.p_up = self.p_lo = 0.0
+            self.clean = CleanSideband(fs2)
+            if m in ("AM", "LSB", "USB", "CW", "DSB"):
+                self.bursts = BurstBlanker(fs1, fs2, min(self.lo, self.hi), max(self.lo, self.hi), self.pre)
+                self._apply_bursts()
             # AM synchrone : filtre très étroit qui isole la porteuse, et retard égal pour le signal
             self.carrier = StreamFIR(lowpass_taps(25.0, fs2, taps_for_transition(fs2, 60.0)).astype(np.complex64))
             self.carrier_delay = np.zeros((len(self.carrier.taps) - 1) // 2, dtype=np.complex64)
@@ -580,8 +610,18 @@ class Receiver:
         shift = self.offset - (self.cw_pitch if self.mode == "CW" else 0.0)
         self.ddc.set_offset(shift)
 
+    def _apply_bursts(self):
+        b = self.bursts
+        if b is None:
+            return
+        on = self.bursts_enabled and b.usable
+        if on != b.enabled:
+            b.reset()
+        b.enabled, b.threshold = on, self.nb.threshold
+
     def _apply_audio_options(self):
         narrow = self.mode != "WFM"
+        self._apply_bursts()
         had = self.anf.enabled
         self.anf.enabled = self.anf_enabled and self.mode in ("AM", "LSB", "USB", "DSB", "NFM")
         if self.anf.enabled and not had:
@@ -619,8 +659,15 @@ class Receiver:
                 else:
                     self._feed_digi(z, self.fs1)
                 return self.resampler.process(np.zeros(len(z), dtype=np.float32))
+            bursts = self.bursts if self.bursts is not None and self.bursts.enabled else None
+            if bursts is not None:
+                z, mark = bursts.mark(z)
+                held = len(self.nb.tail)                           # le noise blanker, même arrêté, retarde le signal
             if m != "WFM":
                 z = self.nb.process(z)
+            if bursts is not None:
+                mark = bursts.follow(mark, held, len(z))
+                z = bursts.cut(z, mark)
             if m in ("NFM", "WFM"):
                 if self.chan is not None:
                     z = self.chan.process(z)
@@ -652,15 +699,20 @@ class Receiver:
             else:
                 if self.pre is not None:
                     z = self.pre.process(z)
+                if bursts is not None:
+                    z = bursts.fill(z, mark)
                 z = self.chan.process(z)
                 self._measure(z)
                 if m == "RAW":
                     return self._raw_audio(z)
                 if m == "AM":
-                    env = self._am_sync(z) if self.am_sync else np.abs(z)
-                    if len(env):
-                        self.dc += 0.1 * (float(env.mean()) - self.dc)
-                    a = (env - self.dc).astype(np.float32)
+                    if self.clean_side:
+                        a = self._am_clean(z)
+                    else:
+                        env = self._am_sync(z) if self.am_sync else np.abs(z)
+                        if len(env):
+                            self.dc += 0.1 * (float(env.mean()) - self.dc)
+                        a = (env - self.dc).astype(np.float32)
                     if self.digi is not None:                # ACARS
                         self._feed_digi(a, self.fs2)
                 else:                                        # BLU / CW : la partie réelle suffit,
@@ -682,6 +734,25 @@ class Receiver:
             a = np.clip(a * self.volume * (1.0 if self.agc.enabled else 0.5), -1.0, 1.0)
             return self.resampler.process(a.astype(np.float32))
 
+    def _carrier(self, z):
+        """Détection synchrone : (signal retardé, porteuse isolée, son amplitude), et verrouillage."""
+        c = self.carrier.process(z)
+        buf = np.concatenate([self.carrier_delay, z])
+        zd = buf[:len(z)]
+        self.carrier_delay = buf[len(z):]
+        mag = np.abs(c)
+        self.sync_locked = bool(len(z)) and float(np.mean(mag)) > 0.25 * float(np.sqrt(np.mean(np.abs(zd) ** 2)) + 1e-30)
+        return zd, c, mag
+
+    def _am_clean(self, z):
+        """AM, bande latérale la plus propre fréquence par fréquence.  Sans porteuse, c'est l'enveloppe ordinaire."""
+        if len(z):
+            self.dc += 0.1 * (float(np.abs(z).mean()) - self.dc)       # prêt si l'auditeur revient à la détection ordinaire
+        zd, c, mag = self._carrier(z)
+        if self.sync_locked:                                       # porteuse ramenée sur l'axe réel, puis retirée
+            return self.clean.process(zd * np.conj(c) / (mag + 1e-30) - mag)
+        return self.clean.process((np.abs(zd) - self.dc).astype(np.complex64))
+
     def _am_sync(self, z):
         """Détection synchrone : on multiplie le signal par sa propre porteuse, isolée et « nettoyée ».
 
@@ -689,12 +760,7 @@ class Receiver:
         sélectif en ondes courtes) ; la détection synchrone n'utilise que la PHASE de la porteuse et
         reste propre.  Si la porteuse est introuvable, on revient à l'enveloppe.
         """
-        c = self.carrier.process(z)
-        buf = np.concatenate([self.carrier_delay, z])
-        zd = buf[:len(z)]
-        self.carrier_delay = buf[len(z):]
-        mag = np.abs(c)
-        self.sync_locked = bool(len(z)) and float(np.mean(mag)) > 0.25 * float(np.sqrt(np.mean(np.abs(zd) ** 2)) + 1e-30)
+        zd, c, mag = self._carrier(z)
         if not self.sync_locked:
             self.fade_choice = ""
             return np.abs(zd)

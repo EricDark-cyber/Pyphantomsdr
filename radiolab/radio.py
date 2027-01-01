@@ -121,7 +121,8 @@ class Radio:
                       "nr_reduction_db", "agc_enabled", "agc_speed", "stereo_enabled", "pocsag_enabled",
                       "raw_output", "notches", "bass_db", "treble_db", "pocsag_messages",
                       "digi_kind", "digi_center", "digi_reverse", "digi_shift", "digi_text", "cw_wpm", "cw_threshold_db",
-                      "cw_pitch", "am_sync", "anti_fading", "binaural", "filter_window", "filter_order"):
+                      "cw_pitch", "am_sync", "anti_fading", "binaural", "filter_window", "filter_order",
+                      "clean_side", "bursts_enabled", "contour_cfg", "apf_cfg", "deep_notch_cfg"):
                 setattr(self.rx, k, getattr(old, k))
             self.rx.nb.enabled, self.rx.nb.threshold = old.nb.enabled, old.nb.threshold
             try:

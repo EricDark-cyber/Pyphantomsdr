@@ -1393,7 +1393,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         box = Section("Anti-bruit"); form = QtWidgets.QFormLayout(box); noise_tab.addWidget(box)
         noise_tab.addStretch(1)
-        self.nb = QtWidgets.QCheckBox("NB : noise blanker (impulsions)"); self.nb.toggled.connect(self.on_noise)
+        self.nb = QtWidgets.QCheckBox("NB : claquements brefs"); self.nb.toggled.connect(self.on_noise)
         self.nb.setToolTip("Efface les parasites brefs (clôture électrique, allumage, variateur) avant le filtre étroit.\n"
                            "Seuil : vers la gauche il efface plus de choses.  Sans parasite, il ne change rien au son.")
         self.nb_thr = self.slider(25, 100, 40, self.on_noise)                 # seuil x10 (en dessous de 2,5 il effacerait du bruit ordinaire)
@@ -1408,10 +1408,31 @@ class MainWindow(QtWidgets.QMainWindow):
                             "La voix, le morse et les modes numériques ne sont pas touchés.  Le son est retardé de 60 ms.")
         self.anf_info = QtWidgets.QLabel("")
         self.anf_info.setWordWrap(True)
-        form.addRow(self.nb); form.addRow("Seuil NB", self.nb_thr); form.addRow(self.nr)
-        form.addRow("Méthode", self.nr_method); form.addRow("Réduction (dB)", self.nr_level)
+        self.bursts = QtWidgets.QCheckBox("NB secteur : bouffées à 100 Hz")
+        self.bursts.setChecked(bool(cfg.get("bursts", False)))
+        self.bursts.toggled.connect(self.on_noise)
+        self.bursts.setToolTip("Pour le ronflement rêche des alimentations, variateurs et lignes électriques : des bouffées de 0,3 à 2 ms, trop\n"
+                               "longues pour le NB ordinaire.  Elles sont effacées puis rebouchées.  En AM, BLU et CW.  Les deux NB peuvent\n"
+                               "servir ensemble ; le seuil est commun.  Le son est retardé de 10 ms.")
+        self.bursts_info = QtWidgets.QLabel("")
+        self.bursts_info.setWordWrap(True)
+        self.clean_side = QtWidgets.QCheckBox("AM : côté le plus propre")
+        self.clean_side.setChecked(bool(cfg.get("clean_side", False)))
+        self.clean_side.toggled.connect(self.on_clean_side)
+        self.clean_side.setToolTip("Une émission AM porte deux fois la même voix, de part et d'autre de sa porteuse.  Quand une station ou un\n"
+                                   "sifflement déborde d'un côté, la voix est reprise de l'autre, fréquence par fréquence.\n"
+                                   "Remplace l'AM synchrone et l'anti-fading tant que la case est cochée.  Le son est retardé de 80 ms.")
+        self.clean_info = QtWidgets.QLabel("")
+        self.clean_info.setWordWrap(True)
+        self.anti_fading.toggled.connect(lambda on: self.clean_side.setChecked(False) if on else None)
+        form.addRow(self.nb); form.addRow(self.bursts); form.addRow("Seuil des NB", self.valued(self.nb_thr, lambda v: "x " + ("%.1f" % (v / 10.0)).replace(".", ",")))
+        form.addRow(self.bursts_info)
+        form.addRow(self.nr); form.addRow("Méthode", self.nr_method); form.addRow("Réduction", self.valued(self.nr_level, lambda v: "%d dB" % v))
         form.addRow(self.anf); form.addRow(self.anf_info)
+        form.addRow(self.clean_side); form.addRow(self.clean_info)
+        noise_form = form
 
+        box = Section("Tonalité (voix et morse)"); form = QtWidgets.QFormLayout(box); noise_tab.addWidget(box)
         # Contour (façonnage de bande passante, style FT-710)
         self.contour_on = QtWidgets.QCheckBox("Contour (façonnage)")
         self.contour_on.setChecked(bool(cfg.get("contour_on", False)))
@@ -1455,9 +1476,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.deep_notch_q = QtWidgets.QSpinBox(); self.deep_notch_q.setRange(10, 100)
         self.deep_notch_q.setValue(int(cfg.get("deep_notch_q", 30)))
         self.deep_notch_q.valueChanged.connect(self.on_deep_notch)
-        form.addRow(self.deep_notch_on)
-        form.addRow("Fréquence Notch AGC", self.deep_notch_freq)
-        form.addRow("Q Notch AGC", self.deep_notch_q)
+        noise_form.addRow(self.deep_notch_on)
+        noise_form.addRow("Fréquence Notch AGC", self.deep_notch_freq)
+        noise_form.addRow("Q Notch AGC", self.deep_notch_q)
 
         box = Section("Enregistrement"); lay = QtWidgets.QHBoxLayout(box); panel.addWidget(box)
         self.rec_audio = QtWidgets.QPushButton("● Audio"); self.rec_audio.setCheckable(True)
@@ -1892,6 +1913,18 @@ class MainWindow(QtWidgets.QMainWindow):
         s = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
         s.setRange(lo, hi); s.setValue(value); s.valueChanged.connect(slot)
         return s
+
+    @staticmethod
+    def valued(slider, text):
+        """Un curseur avec sa valeur écrite à côté ; `text` la met en forme."""
+        row, label = QtWidgets.QWidget(), QtWidgets.QLabel(text(slider.value()))
+        lay = QtWidgets.QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        label.setMinimumWidth(44)
+        lay.addWidget(slider, 1); lay.addWidget(label)
+        slider.valueChanged.connect(lambda v: label.setText(text(v)))
+        slider.value_label = label
+        return row
 
     def fail(self, title, exc):
         QtWidgets.QMessageBox.warning(self, title, str(exc))
@@ -2441,7 +2474,6 @@ class MainWindow(QtWidgets.QMainWindow):
                 if rx.mode == "CW":
                     self.radio.tune(self.radio.vfo_hz)
                     self.show_filter()
-                self.on_apf()  # recentrer l'APF sur la nouvelle note
         self.cfg["am_sync"], self.cfg["cw_pitch"] = self.am_sync.isChecked(), self.cw_pitch.value()
         self.cfg["anti_fading"], self.cfg["binaural"] = self.anti_fading.isChecked(), self.binaural.isChecked()
 
@@ -3042,7 +3074,7 @@ class MainWindow(QtWidgets.QMainWindow):
         response = np.ones_like(freqs)
 
         # Contour
-        if rx.contour_enabled and rx.contour.bq.enabled:
+        if rx.contour.enabled and rx.contour.bq.enabled:
             # Approximation simple de la réponse du peaking
             f0 = rx.contour.freq
             gain = 10 ** (rx.contour.gain_db / 20.0)
@@ -3052,17 +3084,15 @@ class MainWindow(QtWidgets.QMainWindow):
             response[mask] *= gain
 
         # APF
-        if rx.mode == "CW" and rx.apf_enabled and rx.apf.bq.enabled:
+        if rx.mode == "CW" and rx.apf.enabled and rx.apf.bq.enabled:
             f0 = rx.apf.center
-            gain = 10 ** (rx.apf.bq.b0 / 1.0)  # rough
-            # better: use configured gain
-            apf_gain = 10 ** (12.0 / 20.0)  # default, refine later if needed
+            apf_gain = 10 ** (rx.apf_cfg[2] / 20.0)
             bw = rx.apf.width
             mask = np.abs(freqs - f0) < bw / 2
             response[mask] *= apf_gain
 
         # Deep notch
-        if rx.deep_notch_enabled and rx.deep_notch.bq.enabled:
+        if rx.deep_notch.enabled and rx.deep_notch.bq.enabled:
             f0 = rx.deep_notch.freq
             bw = f0 / rx.deep_notch.q
             mask = np.abs(freqs - f0) < bw
@@ -3149,11 +3179,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg["apf_on"] = self.apf_on.isChecked()
         self.cfg["apf_width"] = self.apf_width.value()
         self.cfg["apf_gain"] = self.apf_gain.value()
-        # Centré sur la note CW actuelle
-        center = self.radio.rx.cw_pitch if self.radio.rx.mode == "CW" else 700
-        self.radio.rx.set_apf(
+        self.radio.rx.set_apf(                                    # toujours centré sur la note CW
             self.apf_on.isChecked(),
-            center,
             self.apf_width.value(),
             self.apf_gain.value()
         )
@@ -3176,6 +3203,39 @@ class MainWindow(QtWidgets.QMainWindow):
             rx.set_nb(self.nb.isChecked(), self.nb_thr.value() / 10.0)
             rx.set_nr(self.nr.isChecked(), self.nr_method.currentData(), float(self.nr_level.value()))
             rx.set_anf(self.anf.isChecked())
+            rx.set_bursts(self.bursts.isChecked())
+            rx.set_clean_side(self.clean_side.isChecked())
+            self.cfg["bursts"], self.cfg["clean_side"] = self.bursts.isChecked(), self.clean_side.isChecked()
+
+    def on_clean_side(self, on):
+        """AM, côté le plus propre : exclut l'anti-fading, qui garde au contraire le côté le plus fort."""
+        if on and self.anti_fading.isChecked():
+            self.anti_fading.setChecked(False)
+        self.on_noise()
+
+    def _noise_status(self, rx):
+        """Ce que font en ce moment les deux filtres du secteur et de l'AM : (texte, texte)."""
+        bursts, clean = "", ""
+        if self.bursts.isChecked():
+            b = rx.bursts
+            if b is None or not b.enabled:
+                bursts = "Sans effet dans ce mode" if b is None else "Bande reçue trop étroite pour ce filtre"
+            elif b.crowded:
+                bursts = "En veille : trop de stations autour pour juger"
+            elif b.share < 0.003:
+                bursts = "Aucune bouffée pour l'instant"
+            else:
+                bursts = "Bouffées : %.0f %% du temps effacé" % (100 * b.share)
+        if self.clean_side.isChecked():
+            if rx.mode != "AM":
+                clean = "Ne sert qu'en AM"
+            elif not rx.sync_locked:
+                clean = "Porteuse introuvable : détection ordinaire"
+            elif abs(rx.clean.excess_db) < 2.0:
+                clean = "Les deux côtés se valent"
+            else:
+                clean = "Parasite au-%s de la porteuse (%.0f dB de plus)" % ("dessus" if rx.clean.excess_db > 0 else "dessous", abs(rx.clean.excess_db))
+        return bursts, clean
 
     def on_record(self, on, iq):
         if not self.ready() or not self.radio.running:
@@ -3440,6 +3500,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.anf_info.setText("Porteuses retirées : " + ", ".join("%.0f Hz" % f for f in found) if found else "Aucune porteuse fixe pour l'instant")
         else:
             self.anf_info.setText("")
+        for label, text in zip((self.bursts_info, self.clean_info), self._noise_status(rx)):
+            if label.text() != text:
+                label.setText(text)
         tone = rx.ctcss_hz if rx.mode == "NFM" else None
         self.ctcss_label.setText("%.1f Hz" % tone if tone else "—")
         self.dcs_label.setText((rx.dcs_label if rx.mode == "NFM" else None) or "—")
