@@ -21,7 +21,10 @@ import time
 import numpy as np
 
 from .channels import ChannelBank
-from .filters import PolyDDC
+try:
+    from cpp_dsp.python_wrapper import PolyDDC                    # même choix que receiver.py : en C++ quand il est là
+except ImportError:
+    from .filters import PolyDDC
 
 CENTER_HZ = 433_920_000.0
 HALF_BAND = 200e3                                                 # les capteurs dérivent facilement de 50 kHz
@@ -88,13 +91,15 @@ def by_gap(pulses, short, long, widest=1000, tolerance=0.3):
     rows, row = [], ""
     for width, gap in pulses:
         if not 150 < width < widest:
-            rows, row = rows + [row], ""
+            rows.append(row)
+            row = ""
         elif abs(gap - short) < tolerance * short:
             row += "0"
         elif abs(gap - long) < tolerance * long:
             row += "1"
         else:
-            rows, row = rows + [row], ""
+            rows.append(row)
+            row = ""
     return [r for r in rows + [row] if r]
 
 
@@ -115,11 +120,14 @@ def by_width(pulses, low, middle, high, limit, whole=False):
     rows, row = [], ""
     for width, gap in pulses:
         if not low < width < high:
-            rows, row = rows if whole else rows + [row], ""
+            if not whole:
+                rows.append(row)
+            row = ""
             continue
         row += "1" if width <= middle else "0"
         if gap > limit:
-            rows, row = rows + [row], ""
+            rows.append(row)
+            row = ""
     return [r for r in rows + [row] if r]
 
 
@@ -129,11 +137,13 @@ def levels(pulses, half, limit):
     for width, gap in pulses:
         n = int(round((width + 0.18 * half) / half))              # les récepteurs raccourcissent un peu les impulsions
         if n < 1 or n > 3:
-            rows, row = rows + [row], ""
+            rows.append(row)
+            row = ""
             continue
         row += "1" * n
         if gap > limit:
-            rows, row = rows + [row], ""
+            rows.append(row)
+            row = ""
         else:
             row += "0" * max(int(round((gap - 0.18 * half) / half)), 1)
     return [r for r in rows + [row] if r]
@@ -508,9 +518,14 @@ def _hideki_fields(line):
     return None
 
 
+FASTEST = 2000.0                                                  # impulsions par seconde : le capteur le plus bavard en fait 1600
+
+
 def read_pulses(pulses):
     """Durées (impulsion, silence) en microsecondes d'une émission -> mesures lues."""
     if len(pulses) < 24:
+        return []
+    if len(pulses) > FASTEST * 1e-6 * sum(w + min(g, 5e4) for w, g in pulses):      # plus serré que n'importe quel capteur : du bruit
         return []
     for slicer, args, model in (
             (by_gap, (1000, 2000), nexus_family), (by_gap, (2000, 4000), prologue_family), (by_gap, (500, 940), auriol_aft77b2),
@@ -616,6 +631,8 @@ class SensorListener(ChannelBank):
     FRAMES = 32                                                   # 4 ms : pas de la recherche d'émissions
     HOLD = 6                                                      # 24 ms de silence : l'émission est finie
     LONGEST_S = 4.0
+    BUSY = 0.3                                                    # part du temps que les lectures peuvent prendre, en écoute réelle
+    NARROW = 1.8                                                  # une émission dépasse d'autant la médiane de ses voisines (à 12 - 36 kHz)
     ABOVE = 2.4                                                   # une tranche est occupée à 2,4 fois son bruit (4 dB)
     TRIES = ((128.0, 0.0), (256.0, 130.0), (400.0, 260.0))        # filtre puis moyenne (microsecondes) : du rapide au sensible
     APART_S = 5.0                                                 # deux émissions d'un même capteur : au moins 5 s entre elles
@@ -640,12 +657,16 @@ class SensorListener(ChannelBank):
         decim = max(int(self.fs // 500e3), 1)
         self.fs_mid = self.fs / decim
         self.half = min(HALF_BAND, 0.42 * self.fs_mid)
-        self.ddc = PolyDDC(self.fs, decim, self.half)
-        self.ddc.set_offset(offset)
+        # Débit déjà bas : rien à filtrer, on décale simplement les fréquences regardées (`shift`).
+        self.ddc, self.shift = None, offset
+        if decim > 1:
+            self.ddc, self.shift = PolyDDC(self.fs, decim, self.half), 0.0
+            self.ddc.set_offset(offset)
         self.size = max(int(round(self.fs_mid * self.FRAME_US * 0.5e-6)), 8) * 2
         self.window = np.hanning(self.size + 1)[:-1].astype(np.float32)
-        freqs = np.fft.fftfreq(self.size, 1 / self.fs_mid)
-        self.bins = np.flatnonzero(np.abs(freqs) <= self.half)
+        raw = np.fft.fftfreq(self.size, 1 / self.fs_mid)
+        freqs = raw - self.shift                                  # par rapport à 433,92 MHz
+        self.bins = np.flatnonzero((np.abs(freqs) <= self.half) & (np.abs(raw) <= 0.48 * self.fs_mid))
         self.bins = self.bins[np.argsort(freqs[self.bins])]
         self.freqs = freqs[self.bins]
         self.block = self.FRAMES * self.size // 2                 # trames à demi recouvertes
@@ -659,19 +680,24 @@ class SensorListener(ChannelBank):
         self.beat = 0                                             # numéro du pas en cours
         self.bursts = []                                          # émissions en cours
         self.peak = 0.0
+        self.credit = 1.0                                         # temps de calcul disponible pour les lectures (secondes), voir _afford
+        self.unread = 0                                           # émissions laissées de côté faute de temps
 
     def process_iq(self, iq):
         if not self.channels or iq is None or len(iq) == 0:
             return
         self.alive = time.time()
-        z = np.concatenate([self.left, self.ddc.process(np.asarray(iq))])
+        iq = np.asarray(iq).astype(np.complex64, copy=False)
+        z = np.concatenate([self.left, iq if self.ddc is None else self.ddc.process(iq)])
         half = self.size // 2
         n = max((len(z) - half) // self.block, 0)
-        for k in range(n):
-            part = z[k * self.block:(k + 1) * self.block + half]
-            frames = np.lib.stride_tricks.sliding_window_view(part, self.size)[::half]
+        if n:                                                     # tous les pas d'un coup : bien moins d'appels
+            frames = np.lib.stride_tricks.sliding_window_view(z[: n * self.block + half], self.size)[::half]
             spec = np.fft.fft(frames * self.window, axis=1)[:, self.bins]
-            self._block(part[: self.block].copy(), (spec.real ** 2 + spec.imag ** 2).mean(axis=0).astype(np.float32))
+            power = (spec.real ** 2 + spec.imag ** 2).reshape(n, self.FRAMES, -1).mean(axis=1).astype(np.float32)
+            kept = z[: n * self.block].copy()
+            for k in range(n):
+                self._block(kept[k * self.block:(k + 1) * self.block], power[k])
         self.left = z[n * self.block:].copy()
 
     def _block(self, z, level):
@@ -686,7 +712,9 @@ class SensorListener(ChannelBank):
                 self.calm = np.tile(self.floor, (64, 1))
             return
         ratio = level / (self.floor + 1e-30)
-        hot = ratio > self.ABOVE
+        # Toute la bande monte d'un coup (parasite, gain changé) : ce n'est pas une émission.  Il faut aussi dépasser le niveau médian du moment.
+        middle = float(np.partition(level, len(level) // 2)[len(level) // 2])
+        hot = (ratio > self.ABOVE) & (level > self.ABOVE * middle)
         self.peak = max(self.peak, float(ratio.max()))
         if self.beat % 12 == 0:                                   # tracé du niveau : un point toutes les 50 ms
             self.history.append(10 * np.log10(self.peak + 1e-20))
@@ -694,11 +722,13 @@ class SensorListener(ChannelBank):
         quiet = np.flatnonzero(~hot)
         self.calm[self.at[quiet] % 64, quiet] = level[quiet]
         self.at[quiet] += 1
+        self.credit = min(self.credit + self.BUSY * self.span, 1.0)
         if self.beat % 16 == 0:
             self.floor = np.median(self.calm, axis=0)
         if hot.any():
             self._follow(level, hot)
-        for b in [b for b in self.bursts if self.beat - b.last >= self.HOLD or self.beat - b.first >= self.longest]:
+        over = [b for b in self.bursts if self.beat - b.last >= self.HOLD or self.beat - b.first >= self.longest]
+        for b in sorted(over, key=lambda b: -b.power[b.k]) if over else ():      # les plus fortes d'abord
             self.bursts.remove(b)
             self._read(b)
             if self.beat - b.last < self.HOLD:                    # une porteuse s'est installée : c'est le nouveau fond de ces tranches
@@ -708,12 +738,24 @@ class SensorListener(ChannelBank):
 
     def _follow(self, level, hot):
         """Rattache chaque bosse du spectre à une émission en cours, ou en ouvre une."""
-        left, right = np.append(0.0, level[:-1]), np.append(level[1:], 0.0)
+        n = len(level)
+        tops = hot.copy()
+        tops[1:] &= level[1:] >= level[:-1]
+        tops[:-1] &= level[:-1] > level[1:]
         seen = set()
-        for k in np.flatnonzero(hot & (level >= left) & (level > right)):
-            b = min(self.bursts, key=lambda b: abs(b.k - k), default=None)
-            if b is None or abs(b.k - k) > 1:
-                self.bursts.append(_Burst(int(k), self.beat, level))
+        for k in np.flatnonzero(tops).tolist():
+            b = None
+            for other in self.bursts:
+                if abs(other.k - k) <= 1 and (b is None or abs(other.k - k) < abs(b.k - k)):
+                    b = other
+            if b is None:
+                # une émission est une bosse étroite ; une ride sur le flanc d'un émetteur très fort n'en est pas une
+                around = sorted(level[max(k - 6, 0): max(k - 1, 0)].tolist() + level[k + 2: min(k + 7, n)].tolist())
+                if level[k] > self.NARROW * around[len(around) // 2]:
+                    b = _Burst(k, self.beat, level)
+                    self.bursts.append(b)
+                else:
+                    continue
             elif id(b) not in seen:
                 b.last = self.beat
                 b.power += level
@@ -726,6 +768,7 @@ class SensorListener(ChannelBank):
 
     def _track(self, z, freq):
         """Signal ramené à la fréquence zéro et filtré sur 64 microsecondes, un point toutes les 16 microsecondes."""
+        freq = freq + self.shift
         hop = max(int(round(self.fs_mid * TICK_US * 1e-6)), 1)
         n = 4 * hop
         taps = (np.hanning(n + 2)[1:-1] * np.exp(-2j * np.pi * freq / self.fs_mid * np.arange(n))).astype(np.complex64)
@@ -737,6 +780,16 @@ class SensorListener(ChannelBank):
         """Une émission finie : la lire sur sa fréquence."""
         if (b.last - b.first + 1) * self.span < 0.02:
             return
+        if self._queue is not None and self.credit <= 0:          # écoute réelle : ne jamais étouffer le reste du programme
+            self.unread += 1
+            return
+        began = time.perf_counter()
+        try:
+            self._decode(b)
+        finally:
+            self.credit -= time.perf_counter() - began
+
+    def _decode(self, b):
         start = self.beat - len(self.tape) + 1                    # numéro du plus ancien pas gardé
         tape = list(self.tape)[max(b.first - 4 - start, 0): b.last + 3 - start]
         power = np.mean([t[1] for t in tape], axis=0)
@@ -747,8 +800,8 @@ class SensorListener(ChannelBank):
             return
         freq = float(np.sum(self.freqs[near] * power[near]) / np.sum(power[near]))      # entre deux tranches
         base, tick = self._track(np.concatenate([t[0] for t in tape]), freq)
-        late = self._queue is not None and self._queue.qsize() > self.QUEUE // 2
-        for width, smooth in self.TRIES[:1] if late else self.TRIES:
+        found = []
+        for width, smooth in self.TRIES[:1] if strength > 60.0 else self.TRIES:      # au-dessus de 18 dB, la première lecture suffit
             taps = np.hanning(int(round(width / tick)) + 2)[1:-1].astype(np.float32)
             out = np.convolve(base, taps, "same")
             track = out.real ** 2 + out.imag ** 2
@@ -851,6 +904,8 @@ class SensorListener(ChannelBank):
         if not self.channels:
             return "Capteurs météo : 433,92 MHz n'est pas dans la bande reçue (accorder vers 433,900 MHz)"
         text = "%d capteur(s), %d mesure(s)" % (len(self.sensors), self.count)
+        if self.unread:
+            text += ", %d émission(s) laissée(s) de côté (trop à la fois)" % self.unread
         if self.waiting:
             text += ", %d à confirmer" % len(self.waiting)
         return text + self.trouble()
