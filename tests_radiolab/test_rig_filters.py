@@ -67,8 +67,8 @@ def test_agc_threshold_follows_the_band_and_the_mode():
     for scale in (0.1, 30.0):                                    # bande calme ou très bruyante : même rendu
         voice, hiss = talk_then_silence(20, 10, scale=scale)
         assert abs(hiss - ref[1]) < 0.5 and abs(voice - ref[0]) < (5 if scale < 1 else 2)    # très faible : l'AGC met deux secondes à monter, au début
-    voice, hiss = talk_then_silence(20, 10, mode="AM")
-    assert hiss < voice - 3
+    (voice0, hiss0), (voice, hiss) = talk_then_silence(20, 0, mode="AM"), talk_then_silence(20, 10, mode="AM")
+    assert abs(voice - voice0) < 0.5 and hiss < hiss0 - 4         # en AM aussi : même voix, souffle plus bas
     faint = talk_then_silence(5, 10)
     assert faint[0] > ref[0] - 4                                  # une station faible reste à un niveau confortable
 
