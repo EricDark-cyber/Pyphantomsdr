@@ -211,6 +211,15 @@ class TabWidget(Widget):
             self.currentChanged.emit(i)
 
 
+class Splitter(Widget):
+    """Séparateur : garde les tailles demandées ; 900 points de place en tout, comme une fenêtre déjà dessinée."""
+    def __init__(self, *a, **k):
+        self._sizes, self.splitterMoved = [450, 450], Signal()
+    def sizes(self): return list(self._sizes)
+    def setSizes(self, sizes): self._sizes = [int(v) for v in sizes]
+    def drag(self, sizes): self.setSizes(sizes); self.splitterMoved.emit(sizes[0], 1)
+
+
 class Lcd(Widget):
     def __init__(self, *a, **k):
         self.value = 0
@@ -249,7 +258,7 @@ def install():
         QMainWindow=MainWindowBase, QSpinBox=Valued, QDoubleSpinBox=DoubleValued, QSlider=Valued, QPushButton=Button, QCheckBox=Button,
         QComboBox=Combo, QListWidget=ListWidget, QListWidgetItem=ListItem, QLabel=Label, QRadioButton=Button, QPlainTextEdit=TextEdit, QTextEdit=TextEdit, QLineEdit=LineEdit,
         QFileDialog=FileDialog, QMessageBox=MessageBox,
-        QInputDialog=InputDialog, QTabWidget=TabWidget, QLCDNumber=Lcd, QFrame=Widget, QProgressBar=Valued)
+        QInputDialog=InputDialog, QTabWidget=TabWidget, QLCDNumber=Lcd, QSplitter=Splitter, QFrame=Widget, QProgressBar=Valued)
     qtw_mod = types.ModuleType("PySide6.QtWidgets")
     qtw_mod.__getattr__ = lambda name: getattr(qtw, name) if hasattr(qtw, name) else Widget
     qtc_mod = types.ModuleType("PySide6.QtCore")

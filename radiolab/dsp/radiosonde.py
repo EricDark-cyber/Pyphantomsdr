@@ -336,9 +336,7 @@ class RadiosondeListener(ChannelBank):
         waiting = [ch for ch in self.active if ch.kind is None]
         if waiting:
             text += " ; %d émission(s) à l'étude : %s MHz" % (len(waiting), ", ".join(("%.3f" % (ch.freq / 1e6)).replace(".", ",") for ch in waiting))
-        if self.dropped:
-            text += " ; %d bloc(s) perdu(s) (ordinateur trop lent)" % self.dropped
-        return text
+        return text + self.trouble()
 
 
 def sight(m, here):

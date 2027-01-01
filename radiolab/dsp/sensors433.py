@@ -9,8 +9,8 @@ Un bit est codé par la durée de l'impulsion, par la durée du silence qui la s
     read_pulses(durées)                     lit une émission : liste de mesures (dictionnaires)
     format_sensor(mesure)                   une ligne de texte
 
-RIEN N'EST AFFICHÉ SANS PREUVE : somme de contrôle juste, ou, pour les modèles qui n'en ont pas, le même message reçu
-au moins trois fois de suite.  Les valeurs doivent aussi être plausibles.
+RIEN N'EST AFFICHÉ SANS PREUVE : somme de contrôle juste, ou, pour les modèles qui n'en ont pas (ou une trop courte), le même
+message répété dans l'émission, PUIS une deuxième émission dont les valeurs se suivent.  Les valeurs doivent aussi être plausibles.
 
 SEULS LES CAPTEURS MÉTÉO sont lus.  Alarmes, télécommandes, clés de voiture, détecteurs d'ouverture ou de pression des
 pneus partagent cette bande : ils ne sont ni reconnus, ni signalés.
@@ -150,6 +150,13 @@ def _climate(model, ident, channel=None, battery=None, temperature=None, humidit
     return {k: v for k, v in out.items() if v is not None}
 
 
+def _unsure(found):
+    """Mesure d'un message sans somme de contrôle, ou protégé par trop peu de bits : à confirmer par une autre émission."""
+    if found:
+        found["unsure"] = True
+    return found
+
+
 def nexus_family(rows):
     """Silences de 1 et 2 ms : Rubicson (contrôle CRC) ; Nexus, Auriol, Bresser (aucun contrôle : trois messages identiques)."""
     out = []
@@ -159,9 +166,10 @@ def nexus_family(rows):
             continue
         temperature = signed(row[12:24]) / 10.0
         if not number(row[36:]) and row[8:10] != "00" and row[10] == "0":
-            out.append(_climate("Bresser 3CH", ident, number(row[9] + row[8]), row[11] == "0", temperature, humidity))
+            out.append(_unsure(_climate("Bresser 3CH", ident, number(row[9] + row[8]), row[11] == "0", temperature, humidity)))
         elif row[9] == "0":
-            out.append(_climate("Auriol 4-LD6654", ident, number(row[10:12]) + 1, row[8] == "1", temperature, humidity, rain=round(number(row[36:52]) * 1.16, 1)))
+            out.append(_unsure(_climate("Auriol 4-LD6654", ident, number(row[10:12]) + 1, row[8] == "1", temperature, humidity,
+                                        rain=round(number(row[36:52]) * 1.16, 1))))
     if out:
         return out
     for row in _repeated(rows, 36, 3):
@@ -171,9 +179,9 @@ def nexus_family(rows):
             if crc8(octets(row[:24]) + [0xF0], 0x31, 0x6C) == humidity:
                 out.append(_climate("Rubicson", ident, channel, battery, temperature))
             else:
-                out.append(_climate("Nexus", ident, channel, battery, temperature, humidity or None))
+                out.append(_unsure(_climate("Nexus", ident, channel, battery, temperature, humidity or None)))
         elif row[24:28] == "1010" and 1 <= humidity:
-            out.append(_climate("Auriol AFW 2 A1", ident, channel, battery, temperature, humidity))
+            out.append(_unsure(_climate("Auriol AFW 2 A1", ident, channel, battery, temperature, humidity)))
     return out
 
 
@@ -190,12 +198,13 @@ def prologue_family(rows):
             found = _climate("TFA Twin Plus", number(row[7] + row[6] + row[3::-1]), number(row[4:6]), row[8] == "0",
                              (raw - 512 if row[21] == "1" else raw) / 10.0, number(row[24:31][::-1]) - 28)
             if found:
-                return [found]
+                return [_unsure(found)]
     for row in _repeated(rows, 36, 4):
         if row[:4] in ("1001", "0101"):
             humidity = number(row[28:36])
-            out.append(_climate("Prologue", number(row[4:12]), number(row[14:16]) + 1, None, signed(row[16:28]) / 10.0,
-                                None if humidity == 0xCC else humidity))
+            battery = row[12] == "1" if row[0] == "0" else None   # l'autre genre (ThermoPro TX2) emploie ce bit à l'envers : on ne sait pas
+            out.append(_unsure(_climate("Prologue", number(row[4:12]), number(row[14:16]) + 1, battery, signed(row[16:28]) / 10.0,
+                                        None if humidity == 0xCC else humidity)))
     return out
 
 
@@ -207,7 +216,7 @@ def _long_rows(rows):
         if (b[1] >> 4) == crc4([b[0], (b[1] & 0xF) | (b[4] & 0xF) << 4, b[2], b[3]], 0x3) ^ (b[4] >> 4) and b[4] & 3 and times >= 3:
             tens, unit = b[3] & 0xF, b[4] >> 4
             if unit <= 9 and 10 <= tens * 10 + unit <= 100:
-                return [_climate("inFactory", b[0], b[4] & 3, not b[1] & 4, round(((b[2] << 4 | b[3] >> 4) / 10.0 - 122.0) / 1.8, 1), tens * 10 + unit)]
+                return [_unsure(_climate("inFactory", b[0], b[4] & 3, not b[1] & 4, round(((b[2] << 4 | b[3] >> 4) / 10.0 - 122.0) / 1.8, 1), tens * 10 + unit))]
         if len(row) >= 42 and times >= 2:
             if nibble_sum(row[:36]) & 0x3F == number(row[36:42]):
                 ahfl = row[31:36] == "00100"
@@ -216,10 +225,10 @@ def _long_rows(rows):
             c = octets(row[2:42])
             if row[:2] == "00" and any(c) and crc4(c[:4], 0x3) ^ (c[4] >> 4) == c[4] & 0xF:
                 raw = (c[2] & 0xF) << 8 | c[2] & 0xF0 | c[1] & 0xF
-                return [_climate("Kedsum", c[0], (c[1] >> 4 & 3) + 1, None, round((raw / 10.0 - 122.0) / 1.8, 1), (c[3] & 0xF) << 4 | c[3] >> 4)]
+                return [_unsure(_climate("Kedsum", c[0], (c[1] >> 4 & 3) + 1, None, round((raw / 10.0 - 122.0) / 1.8, 1), (c[3] & 0xF) << 4 | c[3] >> 4))]
     for row in _repeated(rows, 28, 5, 0):
         if (nibble_sum(row[4:28]) - 1) & 0xF == number(row[:4]):
-            return [_climate("TFA piscine", number(row[4:12]), number(row[24:26]), None, signed(row[12:24]) / 10.0)]
+            return [_unsure(_climate("TFA piscine", number(row[4:12]), number(row[24:26]), row[26] == "1", signed(row[12:24]) / 10.0))]
     return []
 
 
@@ -263,17 +272,18 @@ def _alecto(rows):
             humidity = value(24, 28) + 10 * value(28, 32)
             if value(24, 28) > 9 or value(28, 32) > 9:
                 continue
-            found = _climate("Alecto", ident, channel, battery, signed(r[12:24][::-1]) / 10.0, humidity)
+            found = _unsure(_climate("Alecto", ident, channel, battery, signed(r[12:24][::-1]) / 10.0, humidity))
             if found and n >= 3:
                 out.append(found)
         elif r[12:16] == "1100":
-            out.append(_climate("Alecto pluie", ident, channel, battery, rain=value(16, 32) * 0.25))
+            out.append(_unsure(_climate("Alecto pluie", ident, channel, battery, rain=value(16, 32) * 0.25)))
         elif r[12:24] == "100000000000":
             wind.update(ident=ident, channel=channel, battery=battery, speed=value(24, 32) * 0.2)
         elif r[12:15] == "111":
             wind.update(ident=ident, channel=channel, battery=battery, gust=value(24, 32) * 0.2, direction=value(15, 24))
     if "speed" in wind and "gust" in wind and wind["direction"] <= 360:
-        out.append(_climate("Alecto vent", wind["ident"], wind["channel"], wind["battery"], wind=wind["speed"], gust=wind["gust"], direction=wind["direction"]))
+        out.append(_unsure(_climate("Alecto vent", wind["ident"], wind["channel"], wind["battery"], wind=wind["speed"], gust=wind["gust"],
+                                    direction=wind["direction"])))
     return out
 
 
@@ -282,16 +292,18 @@ def short_pulses(rows):
     rows = [r.translate(str.maketrans("01", "10")) for r in rows]
     for row in dict.fromkeys(rows):
         n, times, b = len(row), rows.count(row), octets(row)
+        # une seule ligne et huit bits de contrôle : trop peu (certains capteurs ajoutent un ou deux bits de fin, sans valeur)
+        sure = (lambda found: found) if sum(r[:40] == row[:40] for r in rows if 40 <= len(r) <= 42) >= 2 else _unsure
         if n < 33 or not any(b[:4]):
             continue
         if n in (40, 41):
             low = signed(row[12:24])
             if digest(b[:4], 0x31, 0xF4) == b[4] and b[0] and 1 <= b[3] <= 100:
-                return [_climate("LaCrosse TX141TH", b[0], number(row[10:12]) + 1, row[8] == "0", round(number(row[12:24]) / 10.0 - 50.0, 1), b[3])]
+                return [sure(_climate("LaCrosse TX141TH", b[0], number(row[10:12]) + 1, row[8] == "0", round(number(row[12:24]) / 10.0 - 50.0, 1), b[3]))]
             if _rolled(b[:4]) ^ 0x2D == b[4] and (20 <= b[1] <= 95 or b[1] in (10, 110)) and (b[0] or b[2]):
-                return [_climate("GT-WT-03", b[0], number(row[18:20]) + 1, row[16] == "0", signed(row[20:32]) / 10.0, {10: None, 110: None}.get(b[1], b[1]))]
+                return [sure(_climate("GT-WT-03", b[0], number(row[18:20]) + 1, row[16] == "0", signed(row[20:32]) / 10.0, {10: None, 110: None}.get(b[1], b[1])))]
             if crc8([b[0] ^ b[1] ^ b[2] ^ b[3]], 0x31, 0x53) == b[4] and 1 <= b[1] <= 100:
-                return [_climate("Auriol HG02832", b[0], number(row[18:20]) + 1, row[16] == "0", signed(row[20:32]) / 10.0, b[1])]
+                return [sure(_climate("Auriol HG02832", b[0], number(row[18:20]) + 1, row[16] == "0", signed(row[20:32]) / 10.0, b[1]))]
             if times >= 2 and sum(b[:4]) & 0xFF == b[4] and low:
                 return [_climate("Bresser 3CH", b[0], number(row[10:12]), row[8] == "0", round((number(row[12:24]) / 10.0 - 122.0) / 1.8, 1), b[3])]
         if n in (33, 37) and times >= 3 and (sum(b[:3]) + 0x56 - b[3]) % 255 == 0 and b[0]:
@@ -561,7 +573,7 @@ UNITS = (("temperature", "%.1f °C"), ("humidity", "%d %% d'humidité"), ("rain"
 
 def format_sensor(m):
     """Mesure -> une ligne de texte."""
-    name = "%s n° %d" % (m["model"], m["id"])
+    name = "%s n° %d" % (m["model"], m["id"]) + (" (%d)" % m["twin"] if m.get("twin") else "")
     if m.get("channel"):
         name += ", canal %d" % m["channel"]
     text = name + " : " + ", ".join(("%s" % form) % m[key] for key, form in UNITS if key in m).replace(".", ",")
@@ -572,29 +584,55 @@ def format_sensor(m):
     return text
 
 
+def _close(a, b):
+    """Deux mesures du même numéro peuvent-elles venir du même capteur ?  La température et l'humidité bougent lentement."""
+    minutes = abs(a["time"] - b["time"]) / 60.0
+    near = lambda key, step, drift: key not in a or key not in b or abs(a[key] - b[key]) <= step + drift * minutes
+    return near("temperature", 1.5, 0.1) and near("humidity", 8, 1.0)
+
+
+class _Burst:
+    """Une émission en cours : sa tranche de fréquence, son premier et son dernier pas, la puissance reçue sur toute la bande."""
+    __slots__ = ("k", "first", "last", "power")
+
+    def __init__(self, k, first, power):
+        self.k, self.first, self.last, self.power = k, first, first, power.copy()
+
+
 class SensorListener(ChannelBank):
     """Écoute d'un coup 433,92 MHz ± 200 kHz dans la bande reçue (même usage que ChannelBank, voir channels.py).
 
-    Un spectre rapide surveille toute la bande.  Quand une émission dépasse le bruit, le signal est gardé jusqu'à sa fin, puis
-    lu à travers un filtre étroit posé sur sa fréquence : le bruit du reste de la bande ne gêne pas, et deux capteurs qui
-    émettent en même temps sur des fréquences un peu différentes sont lus tous les deux.
+    Un spectre rapide surveille la bande, tranche par tranche.  Chaque émission est suivie SUR SA FRÉQUENCE, du premier au dernier
+    dépassement du bruit, puis lue à travers un filtre étroit : en ville, il y a toujours quelqu'un qui émet, et attendre
+    que la bande entière se taise ne marche pas.
+
+    Un modèle sans vraie somme de contrôle (« unsure ») n'est montré qu'à sa deuxième émission, si les deux mesures se suivent.
+
+    Chaque mesure porte aussi : heard, first (première et dernière réceptions), received (émissions reçues), gaps (secondes entre
+    deux émissions), past (instant, température) : voir radiolab/sensors_view.py.
     """
+    QUEUE = 96                                                    # une lecture longue ne doit pas faire perdre de signal
     FRAME_US = 256.0                                              # surveillance : tranches de 6 kHz
     FRAMES = 32                                                   # 4 ms : pas de la recherche d'émissions
     HOLD = 6                                                      # 24 ms de silence : l'émission est finie
     LONGEST_S = 4.0
-    # filtre de lecture (largeur en microsecondes), puis moyenne : du plus rapide au plus sensible
-    TRIES = ((128.0, 0.0), (256.0, 130.0), (400.0, 260.0))
+    ABOVE = 2.4                                                   # une tranche est occupée à 2,4 fois son bruit (4 dB)
+    TRIES = ((128.0, 0.0), (256.0, 130.0), (400.0, 260.0))        # filtre puis moyenne (microsecondes) : du rapide au sensible
+    APART_S = 5.0                                                 # deux émissions d'un même capteur : au moins 5 s entre elles
+    FORGET_S = 1200.0                                             # une mesure non confirmée est oubliée après 20 minutes
 
     def __init__(self, fs, center_hz, emit=None):
         self.kind, self.fs, self.center_hz, self.emit = "METEO433", float(fs), float(center_hz), emit
         self.outside, self.skipped, self.dropped, self.count = [], 0, 0, 0
-        self.sensors = {}                                         # (modèle, identité, canal) -> dernière mesure
+        self.sensors = {}                                         # (modèle, identité, canal) -> dernière mesure ; voir _owner
+        self.waiting = {}                                         # même clé -> mesures pas encore confirmées
         self.messages = collections.deque(maxlen=200)
+        self.journal = collections.deque(maxlen=5000)             # mesures retenues, pour le fichier journal
         self.history = collections.deque(maxlen=400)
-        self.thr_db = None
+        self.thr_db = 10 * np.log10(self.ABOVE)
         self._queue = self._thread = None
         self.now = 0.0                                            # temps du signal, en secondes
+        self.alive = time.time()                                  # heure du dernier bloc reçu
         offset = CENTER_HZ - self.center_hz
         self.channels = [CENTER_HZ] if abs(offset) <= 0.45 * self.fs else []
         if not self.channels:
@@ -612,15 +650,20 @@ class SensorListener(ChannelBank):
         self.freqs = freqs[self.bins]
         self.block = self.FRAMES * self.size // 2                 # trames à demi recouvertes
         self.span = self.block / self.fs_mid
+        self.longest = int(self.LONGEST_S / self.span)
         self.left = np.zeros(0, np.complex64)
         self.floor = None                                         # bruit de chaque tranche
-        self.quiet = collections.deque(maxlen=64)
-        self.keep = collections.deque(maxlen=4)                   # un peu de signal avant l'émission
-        self.burst, self.still, self.fresh = [], 0, 0
+        self.calm = []                                            # derniers niveaux calmes : d'abord une liste, puis un tableau
+        self.at = np.zeros(len(self.bins), int)                   # prochaine case de `calm`, pour chaque tranche
+        self.tape = collections.deque(maxlen=self.longest + self.HOLD + 8)      # signal et niveaux des dernières secondes
+        self.beat = 0                                             # numéro du pas en cours
+        self.bursts = []                                          # émissions en cours
+        self.peak = 0.0
 
     def process_iq(self, iq):
         if not self.channels or iq is None or len(iq) == 0:
             return
+        self.alive = time.time()
         z = np.concatenate([self.left, self.ddc.process(np.asarray(iq))])
         half = self.size // 2
         n = max((len(z) - half) // self.block, 0)
@@ -628,81 +671,178 @@ class SensorListener(ChannelBank):
             part = z[k * self.block:(k + 1) * self.block + half]
             frames = np.lib.stride_tricks.sliding_window_view(part, self.size)[::half]
             spec = np.fft.fft(frames * self.window, axis=1)[:, self.bins]
-            self._block(part[: self.block].copy(), (spec.real ** 2 + spec.imag ** 2).astype(np.float32))
+            self._block(part[: self.block].copy(), (spec.real ** 2 + spec.imag ** 2).mean(axis=0).astype(np.float32))
         self.left = z[n * self.block:].copy()
 
-    def _block(self, z, power):
+    def _block(self, z, level):
+        """Un pas de 4 ms : le signal, et la puissance moyenne de chaque tranche."""
         self.now += self.span
-        mean = power.mean(axis=0)
+        self.beat += 1
+        self.tape.append((z, level))
         if self.floor is None:                                    # d'abord, un dixième de seconde pour connaître le bruit
-            self.quiet.append(mean)
-            if len(self.quiet) >= 24:
-                self.floor = np.median(np.array(self.quiet), axis=0)
+            self.calm.append(level)
+            if len(self.calm) >= 24:
+                self.floor = np.median(np.array(self.calm), axis=0)
+                self.calm = np.tile(self.floor, (64, 1))
             return
-        ratio = float((mean / (self.floor + 1e-30)).max())
-        self.history.append(10 * np.log10(ratio + 1e-20))
-        if ratio > 2.4:
-            if not self.burst:
-                self.burst = list(self.keep)
-            self.still = 0
-        elif self.burst:
-            self.still += 1
-        if self.burst:
-            self.burst.append((z, power))
-            endless = len(self.burst) * self.span > self.LONGEST_S
-            if self.still >= self.HOLD or endless:
-                burst, self.burst, self.still = self.burst, [], 0
-                self._read(np.concatenate([b[0] for b in burst]), np.concatenate([b[1] for b in burst]))
-                if endless:                                       # une porteuse s'est installée : c'est le nouveau fond
-                    self.quiet.clear()
-                    self.quiet.extend(b[1].mean(axis=0) for b in burst[-self.quiet.maxlen:])
-                    self.floor = np.median(np.array(self.quiet), axis=0)
-        else:
-            self.quiet.append(mean)
-            self.fresh += 1
-            if self.fresh % 16 == 0:
-                self.floor = np.median(np.array(self.quiet), axis=0)
-        self.keep.append((z, power))
+        ratio = level / (self.floor + 1e-30)
+        hot = ratio > self.ABOVE
+        self.peak = max(self.peak, float(ratio.max()))
+        if self.beat % 12 == 0:                                   # tracé du niveau : un point toutes les 50 ms
+            self.history.append(10 * np.log10(self.peak + 1e-20))
+            self.peak = 0.0
+        quiet = np.flatnonzero(~hot)
+        self.calm[self.at[quiet] % 64, quiet] = level[quiet]
+        self.at[quiet] += 1
+        if self.beat % 16 == 0:
+            self.floor = np.median(self.calm, axis=0)
+        if hot.any():
+            self._follow(level, hot)
+        for b in [b for b in self.bursts if self.beat - b.last >= self.HOLD or self.beat - b.first >= self.longest]:
+            self.bursts.remove(b)
+            self._read(b)
+            if self.beat - b.last < self.HOLD:                    # une porteuse s'est installée : c'est le nouveau fond de ces tranches
+                near = slice(max(b.k - 2, 0), b.k + 3)
+                self.calm[:, near] = np.array([t[1][near] for t in list(self.tape)[-64:]])
+                self.floor[near] = np.median(self.calm[:, near], axis=0)
 
-    def _track(self, z, freq, width):
-        """Puissance du signal toutes les 16 microsecondes, à travers un filtre de `width` microsecondes posé sur `freq`."""
+    def _follow(self, level, hot):
+        """Rattache chaque bosse du spectre à une émission en cours, ou en ouvre une."""
+        left, right = np.append(0.0, level[:-1]), np.append(level[1:], 0.0)
+        seen = set()
+        for k in np.flatnonzero(hot & (level >= left) & (level > right)):
+            b = min(self.bursts, key=lambda b: abs(b.k - k), default=None)
+            if b is None or abs(b.k - k) > 1:
+                self.bursts.append(_Burst(int(k), self.beat, level))
+            elif id(b) not in seen:
+                b.last = self.beat
+                b.power += level
+                near = max(b.k - 1, 0)
+                b.k = near + int(np.argmax(b.power[near:b.k + 2]))
+            seen.add(id(b))
+        for b in self.bursts:                                     # cachée un instant par une voisine plus forte : elle dure encore
+            if hot[b.k]:
+                b.last = self.beat
+
+    def _track(self, z, freq):
+        """Signal ramené à la fréquence zéro et filtré sur 64 microsecondes, un point toutes les 16 microsecondes."""
         hop = max(int(round(self.fs_mid * TICK_US * 1e-6)), 1)
-        n = max(int(round(self.fs_mid * width * 1e-6)), 4)
+        n = 4 * hop
         taps = (np.hanning(n + 2)[1:-1] * np.exp(-2j * np.pi * freq / self.fs_mid * np.arange(n))).astype(np.complex64)
         out = np.lib.stride_tricks.sliding_window_view(z, n)[::hop] @ taps
-        return out.real ** 2 + out.imag ** 2, hop / self.fs_mid * 1e6
+        out = out * np.exp(-2j * np.pi * freq / self.fs_mid * hop * np.arange(len(out))).astype(np.complex64)
+        return out, hop / self.fs_mid * 1e6
 
-    def _read(self, z, power):
-        """Une salve : la lire sur les fréquences où elle dépasse, la plus forte d'abord."""
-        if len(z) < 0.02 * self.fs_mid:
+    def _read(self, b):
+        """Une émission finie : la lire sur sa fréquence."""
+        if (b.last - b.first + 1) * self.span < 0.02:
             return
-        top = np.percentile(power, 95, axis=0)
-        strength = top / (self.floor + 1e-30)
-        order = [i for i in np.argsort(-top) if strength[i] > 4.0
-                 and top[i] >= top[max(i - 1, 0)] and top[i] >= top[min(i + 1, len(top) - 1)]]
-        for i in order[:4]:
-            near = slice(max(i - 1, 0), i + 2)                    # fréquence exacte : entre deux tranches
-            freq = float(np.sum(self.freqs[near] * top[near]) / np.sum(top[near]))
-            for width, smooth in self.TRIES:
-                track, tick = self._track(z, freq, width)
-                found = read_pulses(pulses_of(np.sqrt(_average(track, int(round(smooth / tick)))), tick))
-                if found:
-                    break
-            for m in found:
-                self._found(m, 10 * np.log10(float(strength[i])), freq)
+        start = self.beat - len(self.tape) + 1                    # numéro du plus ancien pas gardé
+        tape = list(self.tape)[max(b.first - 4 - start, 0): b.last + 3 - start]
+        power = np.mean([t[1] for t in tape], axis=0)
+        k = b.k
+        strength = float(np.percentile([t[1][k] for t in tape], 80) / (self.floor[k] + 1e-30))
+        near = slice(max(k - 1, 0), k + 2)
+        if power[k] < power[near].max() or strength < 2.0:        # le flanc d'une émission plus forte
+            return
+        freq = float(np.sum(self.freqs[near] * power[near]) / np.sum(power[near]))      # entre deux tranches
+        base, tick = self._track(np.concatenate([t[0] for t in tape]), freq)
+        late = self._queue is not None and self._queue.qsize() > self.QUEUE // 2
+        for width, smooth in self.TRIES[:1] if late else self.TRIES:
+            taps = np.hanning(int(round(width / tick)) + 2)[1:-1].astype(np.float32)
+            out = np.convolve(base, taps, "same")
+            track = out.real ** 2 + out.imag ** 2
+            found = read_pulses(pulses_of(np.sqrt(_average(track, int(round(smooth / tick)))), tick))
+            if found:
+                break
+        for m in found:
+            self._found(m, 10 * np.log10(strength), freq)
 
     def _found(self, m, level, offset):
-        key = (m["model"], m["id"], m.get("channel"))
+        m = dict(m, time=self.now, clock=time.time(), level_db=float(level), offset_hz=float(offset))
+        key, before = self._owner(m, m.pop("unsure", False))
+        if key is None:
+            return
+        if before is not None and key not in self.sensors:        # enfin confirmé : la première émission compte aussi
+            self.sensors[key] = dict(before, heard=before["time"], received=1, first=before["clock"], gaps=collections.deque(maxlen=8),
+                                     past=collections.deque([(before["time"], before["temperature"])] if "temperature" in before else [], maxlen=720))
+            before = key
         old = self.sensors.get(key)
-        m = dict(m, time=self.now, level_db=float(level), offset_hz=float(offset), received=(old["received"] if old else 0) + 1)
+        same = old is not None and all(old.get(k) == m.get(k, old.get(k)) for k, _ in UNITS)
+        gap = self.now - old["heard"] if old else 0.0             # depuis la dernière réception, répétitions comprises
+        again = same and gap < self.APART_S                       # répétition de la même émission
+        m.update(heard=self.now, received=(old["received"] if old else 0) + (0 if again else 1), first=old["first"] if old else m["clock"],
+                 gaps=old["gaps"] if old else collections.deque(maxlen=8), past=old["past"] if old else collections.deque(maxlen=720))
+        if old and not again and gap >= self.APART_S:
+            m["gaps"].append(gap)
+        if "temperature" in m and not again:
+            m["past"].append((self.now, m["temperature"]))
+        if len(key) > 3:
+            m["twin"] = key[3]
+        if "rain" in m:
+            m["rain_first"] = (old or {}).get("rain_first", m["rain"])
+        for field in UNITS:                                       # température et humidité envoyées tour à tour (LaCrosse TX)
+            if old and field[0] in old:
+                m.setdefault(field[0], old[field[0]])
         self.sensors[key] = m
-        same = old is not None and self.now - old["time"] < 10.0 and all(old.get(k) == m.get(k) for k, _ in UNITS)
-        if same:                                                  # répétition de la même émission
+        held = [w for w in self.waiting.get(key[:3], ()) if not _close(w, m)]
+        if held:                                                  # ce qui attendait et ressemble à cette mesure n'attend plus
+            self.waiting[key[:3]] = collections.deque(held, maxlen=6)
+        else:
+            self.waiting.pop(key[:3], None)
+        if again:
             return
         self.count += 1
         self.messages.append(m)
-        if self.emit is not None:
+        self.journal.append(m)
+        if self.emit is not None and (not same or before == key):
             self.emit("%s  %s\n" % (time.strftime("%H:%M:%S"), format_sensor(m)))
+
+    def _owner(self, m, unsure):
+        """(clé du capteur qui a envoyé cette mesure, mesure qui la confirme) ; (None, None) s'il faut attendre une confirmation.
+
+        Le numéro est tiré au hasard sur huit bits : en ville, deux capteurs du même modèle portent parfois le même.  Une mesure
+        très différente de la dernière attend donc d'être confirmée ; si l'ancien capteur s'est fait entendre entre-temps,
+        ils sont deux, et le second est rangé à part (« n° 165 (2) »).
+        """
+        base = (m["model"], m["id"], m.get("channel"))
+        known = [k for k in (base,) + tuple(base + (n,) for n in range(2, 5)) if k in self.sensors]
+        for k in known:
+            if _close(self.sensors[k], m):
+                return k, None
+        if not known and not unsure:
+            return base, None
+        first = self._confirmed(base, m)
+        if first is None:
+            return None, None
+        for k in known:
+            if self.sensors[k]["time"] < first["time"]:           # il s'est tu depuis : c'est le même, et sa mesure a vraiment sauté
+                return k, first
+        return (base if not known else base + (len(known) + 1,) if len(known) < 4 else known[-1]), first
+
+    def _confirmed(self, key, m):
+        """La mesure d'une émission précédente qui ressemble à celle-ci, ou None (elle est alors gardée pour la prochaine fois)."""
+        for k in [k for k, seen in self.waiting.items() if self.now - seen[-1]["time"] > self.FORGET_S]:
+            del self.waiting[k]
+        seen = self.waiting.setdefault(key, collections.deque(maxlen=6))
+        for w in seen:
+            if m["time"] - w["time"] >= self.APART_S and _close(w, m):
+                seen.remove(w)
+                if not seen:
+                    del self.waiting[key]
+                return w
+        if not any(m["time"] - w["time"] < self.APART_S and _close(w, m) for w in seen):
+            seen.append(m)
+        return None
+
+    def clear(self):
+        """Repart de zéro (bouton « Effacer »)."""
+        self.sensors, self.waiting, self.count = {}, {}, 0
+
+    def carry(self, old):
+        """Reprend les capteurs d'une écoute précédente : changer de fréquence ou de débit ne vide pas le tableau."""
+        self.now = old.now + max(time.time() - old.alive, 0.0)
+        self.sensors, self.waiting, self.count, self.journal = dict(old.sensors), dict(old.waiting), old.count, old.journal
 
     def describe(self):
         return "Capteurs météo sur 433,92 MHz ± %d kHz" % (self.half / 1e3)
@@ -710,7 +850,7 @@ class SensorListener(ChannelBank):
     def status(self):
         if not self.channels:
             return "Capteurs météo : 433,92 MHz n'est pas dans la bande reçue (accorder vers 433,900 MHz)"
-        text = "%s. %d mesure(s), %d capteur(s)" % (self.describe(), self.count, len(self.sensors))
-        if self.dropped:
-            text += " ; %d bloc(s) perdu(s) (ordinateur trop lent)" % self.dropped
-        return text
+        text = "%d capteur(s), %d mesure(s)" % (len(self.sensors), self.count)
+        if self.waiting:
+            text += ", %d à confirmer" % len(self.waiting)
+        return text + self.trouble()

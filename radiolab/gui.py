@@ -23,6 +23,7 @@ from .dsp.olivia import FORMATS as OLIVIA_FORMATS
 from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .dsp.radiosonde import RadiosondeListener
 from .dsp.sensors433 import SensorListener
+from .sensors_view import BATTERY, SENSOR_COLUMNS, SensorLog, sensor_rows
 from .dsp.vdl2 import Vdl2Listener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -483,10 +484,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.panels = SidePanel(side_layout, cfg)
 
         # Contenu central (spectre, cascade, etc.)
-        center = QtWidgets.QWidget()
-        left = QtWidgets.QVBoxLayout(center)
+        # en haut le décodeur, en bas le spectre : la barre entre les deux se déplace aussi à la souris
+        self.center_split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
+        self.center_split.setChildrenCollapsible(False)
+        self.center_split.setHandleWidth(6)
+        self.center_split.setMinimumWidth(320)                 # sans cela, un texte long impose sa largeur à toute la fenêtre
+        self.decoder_area = QtWidgets.QWidget()
+        above = QtWidgets.QVBoxLayout(self.decoder_area)
+        above.setContentsMargins(0, 0, 0, 0)
+        below = QtWidgets.QWidget()
+        left = QtWidgets.QVBoxLayout(below)
         left.setContentsMargins(0, 0, 0, 0)
-        self.splitter.addWidget(center)
+        self.center_split.addWidget(self.decoder_area)
+        self.center_split.addWidget(below)
+        self.center_split.setStretchFactor(0, 0)
+        self.center_split.setStretchFactor(1, 1)
+        self.center_split.splitterMoved.connect(self.on_area_moved)
+        self._area_shown = {"digi": False, "meter": False}     # bandeaux visibles au-dessus du spectre
+        self._area_key = None                                  # décodeur pour lequel la hauteur a été réglée
+        self.decoder_area.setVisible(False)
+        self.splitter.addWidget(self.center_split)
 
         # ---- barre du haut : panneau, marche/arrêt, fichier, volume, fréquence, pas
         self.btn_side = QtWidgets.QPushButton("☰ Réglages")
@@ -580,9 +597,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_title = QtWidgets.QLabel("Décodeur")
         f = self.digi_title.font(); f.setBold(True); self.digi_title.setFont(f)
         self.digi_status = QtWidgets.QLabel("")
+        self.digi_status.setWordWrap(True)                     # l'état peut être long : il passe à la ligne, il n'élargit pas la fenêtre
+        self.digi_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.sensor_log = QtWidgets.QCheckBox("Journal")
+        self.sensor_log.setChecked(bool(cfg.get("sensor_log", True)))
+        self.sensor_log.setToolTip("Écrit les mesures dans un fichier Capteurs433_AAAAMMJJ.csv par jour, sur le Bureau (à défaut : dossier personnel).\n"
+                                   "Il s'ouvre dans un tableur.  Une ligne quand la mesure d'un capteur change, et au moins une toutes les dix minutes.")
+        self.sensor_log.toggled.connect(self.on_sensor_log)
+        self.sensor_log.setVisible(False)
         self.digi_clear = QtWidgets.QPushButton("Effacer le texte")
         self.digi_clear.clicked.connect(lambda *_: self.on_digi_clear())
-        head.addWidget(self.digi_title); head.addWidget(self.digi_status, 1); head.addWidget(self.digi_clear)
+        head.addWidget(self.digi_title); head.addWidget(self.digi_status, 1); head.addWidget(self.sensor_log); head.addWidget(self.digi_clear)
         self.digi_mode_info = QtWidgets.QLabel("")
         self.digi_mode_info.setWordWrap(True)
         self.digi_mode_info.setVisible(False)
@@ -606,7 +631,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_out.setWordWrapMode(QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.digi_out.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.digi_out.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont))
-        self.digi_out.setFixedHeight(180)
+        self.digi_out.setMinimumHeight(60)                     # la hauteur se règle avec la barre au-dessus du spectre
         self.const_plot = pg.PlotWidget()
         self.const_plot.setFixedSize(110, 110)
         self.const_plot.setToolTip("Constellation : deux taches nettes à gauche et à droite = signal PSK propre")
@@ -617,7 +642,34 @@ class MainWindow(QtWidgets.QMainWindow):
         self.const_plot.setVisible(False)
         graphs = QtWidgets.QHBoxLayout()
         graphs.addWidget(self.level_plot, 1); graphs.addWidget(self.const_plot)
-        dlay.addLayout(head); dlay.addWidget(self.digi_mode_info); dlay.addLayout(graphs); dlay.addWidget(self.digi_out)
+        dlay.addLayout(head); dlay.addWidget(self.digi_mode_info); dlay.addLayout(graphs); dlay.addWidget(self.digi_out, 1)
+        # capteurs météo 433 MHz : une ligne par capteur, mise à jour sur place
+        self.sensor_table = QtWidgets.QTableWidget(0, len(SENSOR_COLUMNS))
+        self.sensor_table.setHorizontalHeaderLabels(list(SENSOR_COLUMNS))
+        self.sensor_table.verticalHeader().setVisible(False)
+        self.sensor_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.sensor_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.sensor_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        self.sensor_table.horizontalHeader().setStretchLastSection(True)
+        self.sensor_table.horizontalHeader().setSectionsClickable(True)
+        self.sensor_table.horizontalHeader().sectionClicked.connect(self.on_sensor_sort)
+        self.sensor_table.setMinimumHeight(80)
+        self.sensor_table.setToolTip("Clic sur un titre de colonne : tri (un second clic l'inverse).\n"
+                                     "N° : tiré au hasard par le capteur, il change avec les piles.  « 165 (2) » : un second capteur au même numéro.\n"
+                                     "Niveau : en dB au-dessus du bruit ; le tien est sans doute parmi les plus forts.\n"
+                                     "Point de rosée, tendance, mini et maxi sont calculés depuis le début de l'écoute ; la tendance demande un quart d'heure.\n"
+                                     "« À confirmer » : modèle sans somme de contrôle, montré à sa deuxième émission (une minute environ).\n"
+                                     "Ligne grise : plus rien reçu depuis dix minutes.")
+        self.sensor_table.setVisible(False)
+        self._sensor_bank = None                               # dernière écoute des capteurs : le tableau survit à un changement de fréquence
+        self._sensor_sort = (None, False)                      # colonne de tri, sens inversé
+        self._sensor_seen = None                               # (écoute, compteurs, tri, instant) du dernier remplissage
+        self._sensor_shown = []                                # lignes affichées : (textes, pile faible, muet)
+        self._sensor_lines = SensorLog()
+        self._sensor_pending = {}                              # jour -> lignes de journal pas encore écrites
+        self._sensor_log_next = 0.0
+        self.sensor_log_path = None                            # dernier fichier journal écrit
+        dlay.addWidget(self.sensor_table, 1)
         # Fenêtre FT8/FT4 style cartes
         self.ft8_frame = QtWidgets.QFrame()
         self.ft8_frame.setVisible(False)
@@ -642,12 +694,11 @@ class MainWindow(QtWidgets.QMainWindow):
             QListWidget::item { background: #252a33; border-radius: 4px; margin: 2px 0; padding: 6px 8px; }
             QListWidget::item:selected { background: #2d3748; }
         """)
-        self.ft8_list.setMinimumHeight(120)
-        self.ft8_list.setMaximumHeight(220)
+        self.ft8_list.setMinimumHeight(80)
         self.ft8_list.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.ft8_list.itemClicked.connect(self.on_ft8_locator_click)
         ft8_lay.addWidget(self.ft8_list)
-        dlay.addWidget(self.ft8_frame)
+        dlay.addWidget(self.ft8_frame, 1)
 
         # Affichage des METAR extraits
         self.metar_list = QtWidgets.QListWidget()
@@ -759,7 +810,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mesh_map_seen = None                             # (carnet de nœuds, compteur) déjà repris
         if self.mesh_places.points():
             self.mesh_map_button.setText("Carte (%d)" % len(self.mesh_places.points()))
-        self.mesh_tabs.setMaximumHeight(250)
+        self.mesh_tabs.setMinimumHeight(140)
         self.mesh_tabs.setVisible(False)
         self._mesh_seen = None                                 # (décodeur, compteur, tri, dizaine de secondes) du dernier remplissage
         self._mesh_sort = (None, False)                        # colonne de tri du tableau des nœuds, sens inversé
@@ -769,8 +820,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._mesh_chat_busy = False                           # la liste des canaux est en train d'être refaite
         self._mesh_chat_serial = (None, 0)                     # (journal, numéro du dernier message déjà annoncé)
         self._mesh_logged = (None, 0)                          # (décodeur, nombre de trames déjà écrites au journal)
-        dlay.addWidget(self.mesh_tabs)
-        left.addWidget(self.digi_panel)
+        dlay.addWidget(self.mesh_tabs, 1)
+        above.addWidget(self.digi_panel)
         self.digi_panel.setVisible(False)
 
         # ---- bandeau « Compteurs » : les trames de MON compteur (jamais celles des autres émetteurs)
@@ -778,6 +829,8 @@ class MainWindow(QtWidgets.QMainWindow):
         mlay = QtWidgets.QVBoxLayout(self.meter_panel)
         mlay.setContentsMargins(0, 0, 0, 0)
         self.meter_title = QtWidgets.QLabel("Compteurs — mon compteur")
+        self.meter_title.setWordWrap(True)
+        self.meter_title.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         self.meter_table = QtWidgets.QTableWidget(0, len(METER_COLUMNS))
         self.meter_table.setHorizontalHeaderLabels(list(METER_COLUMNS))
         self.meter_table.verticalHeader().setVisible(False)
@@ -786,7 +839,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.meter_table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
         self.meter_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.meter_table.horizontalHeader().setStretchLastSection(True)
-        self.meter_table.setMaximumHeight(170)
+        self.meter_table.setMinimumHeight(80)
         self.meter_table.itemSelectionChanged.connect(self.on_meter_select)
         self.meter_detail = QtWidgets.QPlainTextEdit()
         self.meter_detail.setReadOnly(True)
@@ -802,7 +855,7 @@ class MainWindow(QtWidgets.QMainWindow):
         mrow.addWidget(self.meter_title, 1); mrow.addWidget(self.meter_copy_hex)
         mrow.addWidget(self.meter_copy_cmd); mrow.addWidget(self.meter_clear)
         mlay.addLayout(mrow); mlay.addWidget(self.meter_table); mlay.addWidget(self.meter_detail)
-        left.addWidget(self.meter_panel)
+        above.addWidget(self.meter_panel)
         self.meter_panel.setVisible(False)
 
         # ---- Panneau TETRA amélioré (dockable)
@@ -2463,7 +2516,7 @@ class MainWindow(QtWidgets.QMainWindow):
         iq_analysis = self.current_mode() in IQ_ANALYSIS_MODES   # TETRA, VDL2, LORA, ADSB978
         kind = self.digi_kind.currentData()
         self._update_js8_info()
-        self.digi_panel.setVisible(iq_analysis or ((not tetra) and kind is not None))
+        self._show_area("digi", iq_analysis or ((not tetra) and kind is not None))
         # Visibilité par mode : ne montrer que ce qui concerne le décodeur actif
         is_ft = kind in ("FT8", "FT4")
         is_wspr = kind == "WSPR"
@@ -2478,7 +2531,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.ft8_title.setText("Balises WSPR (heure UTC)" if is_wspr else f"{kind} Messages")
         # Texte de decodage (miroir aussi pour FT8/FT4)
         mesh = self.current_mode() == "LORA_MESH"
-        self.digi_out.setVisible(not is_image and not tetra and not mesh)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
+        sensors = kind == "METEO433" and not iq_analysis
+        self.sensor_table.setVisible(sensors)
+        self.sensor_log.setVisible(sensors)
+        self.level_plot.setVisible(not sensors)                # la cascade montre déjà les émissions : la place va au tableau
+        self.digi_clear.setText("Effacer le tableau" if sensors else "Effacer le texte")
+        self.digi_out.setVisible(not is_image and not tetra and not mesh and not sensors)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
         self.mesh_tabs.setVisible(mesh)
         self._show_aviation()                                  # METAR, SIGMET, AIRMET : visibles dès qu'il y en a
         # TETRA dock — forcer l'affichage
@@ -2487,7 +2545,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.tetra_dock.setVisible(True)
                 self.tetra_dock.show()
                 self.tetra_dock.raise_()
-                self.digi_panel.setVisible(True)  # garder le panneau digi pour les contrôles
+                self._show_area("digi", True)     # garder le panneau digi pour les contrôles
             else:
                 self.tetra_dock.hide()
                 self.tetra_dock.setVisible(False)
@@ -2573,8 +2631,107 @@ class MainWindow(QtWidgets.QMainWindow):
         self.digi_out.clear()
         self.digi_out.setPlainText("")
         self.mesh_out.setPlainText("")
+        if self._sensor_bank is not None and self.digi_kind.currentData() == "METEO433":
+            self._sensor_bank.clear()
+            self._sensor_seen = None
+            self._fill_sensor_table()
         if hasattr(self, "ft8_list"):
             self.ft8_list.clear()
+
+    # ------------------------------------------------------------ place du décodeur au-dessus du spectre
+    def _show_area(self, name, on):
+        """Montre ou cache un bandeau (« digi » : décodeur, « meter » : compteur) au-dessus du spectre."""
+        self._area_shown[name] = bool(on)
+        {"digi": self.digi_panel, "meter": self.meter_panel}[name].setVisible(bool(on))
+        self.decoder_area.setVisible(any(self._area_shown.values()))
+
+    def _area_name(self):
+        """Ce qui occupe la place du haut, pour retenir une hauteur par décodeur ; None si elle est vide."""
+        kind = self.current_mode() if self.current_mode() in IQ_ANALYSIS_MODES else self.digi_kind.currentData()
+        names = [str(kind)] * self._area_shown["digi"] + ["COMPTEUR"] * self._area_shown["meter"]
+        return "+".join(names) or None
+
+    def _fit_area(self):
+        """Décodeur changé : lui donner la hauteur choisie la dernière fois à la souris, ou à défaut celle qui lui convient."""
+        name = self._area_name()
+        if name == self._area_key:
+            return
+        total = sum(self.center_split.sizes())
+        if name is not None and total < 200:                   # fenêtre pas encore dessinée : au prochain passage
+            return
+        self._area_key = name
+        if name is None:
+            return
+        chosen = (self.cfg.get("decoder_heights") or {}).get(name)
+        high = int(chosen) if isinstance(chosen, (int, float)) and chosen > 0 else min(max(int(self.decoder_area.sizeHint().height()), 100), 420, total // 2)
+        high = min(high, total - 100)
+        self.center_split.setSizes([high, total - high])
+
+    def on_area_moved(self, *_):
+        """Barre déplacée à la souris : la hauteur est retenue pour ce décodeur."""
+        if self._area_key is not None and self._area_key == self._area_name():
+            self.cfg.setdefault("decoder_heights", {})[self._area_key] = int(self.center_split.sizes()[0])
+
+    # ------------------------------------------------------------ capteurs météo 433 MHz
+    def on_sensor_sort(self, column):
+        """Clic sur un titre de colonne : tri sur cette colonne ; un second clic inverse le sens."""
+        column = int(column)
+        self._sensor_sort = (column, not self._sensor_sort[1]) if self._sensor_sort[0] == column else (column, False)
+        self._fill_sensor_table()
+
+    def on_sensor_log(self, *_):
+        self.cfg["sensor_log"] = self.sensor_log.isChecked()
+
+    def _fill_sensor_table(self):
+        """Tableau des capteurs : refait quand une mesure arrive, quand le tri change, et toutes les deux secondes (« vu il y a »).
+        Seules les cases qui changent sont touchées."""
+        bank = self._sensor_bank
+        if bank is None:
+            return
+        seen = (id(bank), bank.count, len(bank.sensors), self._sensor_sort, int(time.time() // 2))
+        if seen == self._sensor_seen:
+            return
+        self._sensor_seen = seen
+        rows = sensor_rows(list(bank.sensors.values()), *self._sensor_sort)
+        if len(rows) != len(self._sensor_shown):
+            self.sensor_table.setRowCount(len(rows))
+        for n, (texts, weak, silent) in enumerate(rows):
+            old = self._sensor_shown[n] if n < len(self._sensor_shown) else None
+            for col, text in enumerate(texts):
+                if old is not None and old[0][col] == text and old[1:] == (weak, silent):
+                    continue
+                item = QtWidgets.QTableWidgetItem(text)
+                if col:
+                    item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+                if silent:
+                    item.setForeground(QtGui.QColor("#718096"))
+                elif weak and col == BATTERY:
+                    item.setForeground(QtGui.QColor("#f6ad55"))
+                self.sensor_table.setItem(n, col, item)
+        self._sensor_shown = rows
+
+    def _sensor_journal(self, now=False):
+        """Journal des capteurs, toutes les cinq secondes.  Un fichier ouvert dans un tableur est verrouillé par Windows : les lignes
+        attendent alors qu'il soit refermé."""
+        bank = self._sensor_bank
+        if bank is None:
+            return
+        fresh = []
+        while bank.journal:
+            fresh.append(bank.journal.popleft())
+        if self.sensor_log.isChecked():
+            for day, text in self._sensor_lines.lines(fresh).items():
+                self._sensor_pending[day] = (self._sensor_pending.get(day, "") + text)[-4_000_000:]
+        if not self._sensor_pending or (time.time() < self._sensor_log_next and not now):
+            return
+        self._sensor_log_next = time.time() + 5.0
+        for day in sorted(self._sensor_pending):
+            path = self._append_log("Capteurs433_%s.csv" % day, self._sensor_pending[day], SensorLog.HEADER)
+            if path:
+                del self._sensor_pending[day]
+                if path != self.sensor_log_path:
+                    self.sensor_log_path = path
+                    self.note("Journal des capteurs : %s" % path, 8.0)
 
     def signal_to_vfo(self, hz):
         """Fréquence à afficher pour qu'un signal vu à `hz` tombe sur la fréquence audio du décodeur HF."""
@@ -3189,6 +3346,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._fill_mesh_chat(rx.digi)
             self._fill_mesh_levels(rx.digi)
             self._mesh_journal(rx.digi)
+        self._fit_area()
+        if self.digi_kind.currentData() == "METEO433":
+            self._fill_sensor_table()
+            self._sensor_journal()
         new = ""
         while rx.digi_text:
             piece = rx.digi_text.popleft()
@@ -3279,7 +3440,7 @@ class MainWindow(QtWidgets.QMainWindow):
                         if self.current_mode() in ("LORA", "LORA_MESH"):       # l'état est déjà affiché à côté du titre
                             self.digi_title.setText("Décodeur LoRa MeshCore" if self.current_mode() == "LORA_MESH" else "Décodeur LoRa")
                         else:
-                            self.digi_title.setText(f"Décodeur {'VDL2' if rx.mode == 'VDL2' else kind} — {st}")
+                            self.digi_title.setText("Décodeur " + ("VDL2" if rx.mode == "VDL2" else kind))
                 except Exception:
                     pass
             if hasattr(d, "status"):                             # TETRA, NAVTEX, fax, SSTV
@@ -3572,6 +3733,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if kind in self.BANKS:
             bank = self.BANKS[kind](r.sample_rate, r.center_hz, rx.digi_text.append)
             bank.here = self._my_place
+            if kind == "METEO433" and bank.channels:          # autre fréquence, autre débit : le tableau continue
+                if self._sensor_bank is not None:
+                    bank.carry(self._sensor_bank)
+                self._sensor_bank = bank
         else:
             bank = ChannelBank(kind, r.sample_rate, r.center_hz, rx.digi_text.append, extra)
         if not bank.channels:                                 # aucun canal connu dans la bande : écoute de la seule fréquence affichée
@@ -3587,7 +3752,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def on_meter(self, on):
         """Lecture de MON compteur : le décodeur wireless M-Bus reçoit les blocs I/Q dans un fil à part."""
         self._meter_stop()
-        self.meter_panel.setVisible(bool(on))
+        self._show_area("meter", bool(on))
         if not on:
             if self.finder is None:
                 self.meter_status.setText("—")
@@ -4228,18 +4393,21 @@ class MainWindow(QtWidgets.QMainWindow):
         lines = "".join("%s  %s  %s\n" % (stamp, mhz, e["message"].strip()) for e in digi.events[-(total - done):])
         self.mesh_log_path = self._append_log("MeshCore_%s.log" % datetime.datetime.now().strftime("%Y%m%d"), lines) or self.mesh_log_path
 
-    def _append_log(self, name, text):
+    def _append_log(self, name, text, head=""):
         """Ajoute du texte à un journal : sur le Bureau, à défaut dans le dossier personnel, à défaut ici.  Rend le
-        chemin du fichier écrit, ou None."""
+        chemin du fichier écrit, ou None.  `head` : ligne de titres d'un fichier pour tableur, écrite à sa création."""
         for folder in (os.path.join(os.path.expanduser("~"), "Desktop"), os.path.expanduser("~"), os.getcwd()):
             if not os.path.isdir(folder):
                 continue
             try:
                 path = os.path.join(folder, name)
+                new = not os.path.exists(path)
                 with open(path, "a", encoding="utf-8") as f:
-                    f.write(text)
+                    f.write(("\ufeff" + head if head and new else "") + text)      # cette marque dit au tableur que les accents sont en UTF-8
                 return path
             except OSError:
+                if head and not new:                           # déjà commencé, et ouvert dans un tableur : réessayer plus tard
+                    return None
                 continue
         return None
 
@@ -4356,6 +4524,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cfg["mesh_places"] = self.mesh_places.saved() if self.cfg.get("mesh_keep", True) else []
         self.mesh_map.close()
         self.adsb_map.close()
+        self._sensor_journal(now=True)
         try:
             self.cfg["panel_sizes"] = self.splitter.sizes()
         except Exception:
