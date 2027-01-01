@@ -237,7 +237,7 @@ def test_repeated_frame_names_the_relay_and_weather_is_translated():
     lines, d = decode_audio(np.concatenate([np.zeros(2000), 0.3 * np.asarray(afsk_audio([bytes(frame) + bytes([fcs & 0xFF, fcs >> 8])], 1200, 1200.0, 2200.0, fs=AUDIO_FS)), np.zeros(2000)]))
     assert lines == ["F4WX-13>APRS,F1ZZZ-3*,WIDE2-1:!4331.20N/00556.40E_220/004g005t045h65b10132\n"
                      "    météo : 7,2 °C, 65 % d'humidité, 1013,2 hPa, vent sud-ouest 6 km/h, rafales 8"]
-    assert d.book.entries["F4WX-13"]["via"] == "F1ZZZ-3" and d.stations["F4WX-13"]["lat"] == 43.52
+    assert d.aprs_book.entries["F4WX-13"]["via"] == "F1ZZZ-3" and d.stations["F4WX-13"]["lat"] == 43.52
 
 
 def test_aprs_stations_for_the_map():

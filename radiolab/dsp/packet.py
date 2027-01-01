@@ -115,7 +115,7 @@ class AFSKDecoder:
         self._recent = collections.deque(maxlen=16)       # (trame, instant) : dédoublonnage entre trancheurs
         self.messages = []
         self.stations = {}              # indicatif -> dernière position APRS reçue (lat, lon, symbole, commentaire)
-        self.book = StationBook()       # toutes les stations entendues : position, météo, télémétrie, relais
+        self.aprs_book = StationBook()       # toutes les stations entendues : position, météo, télémétrie, relais
         self.frames = 0                 # trames HDLC valides (FCS ok)
         self.history = collections.deque(maxlen=1500)   # niveaux en dB, pour l'affichage
         self.thr_db = None
@@ -217,7 +217,7 @@ class AFSKDecoder:
         self._recent.append((frame, when))
         self._last_frame_n = when
         self.frames += 1
-        st = self.book.add(text)
+        st = self.aprs_book.add(text)
         if st is not None and "lat" in st and st["fresh"]:    # station APRS avec position : pour la carte
             self.stations[st["call"]] = {k: st[k] for k in ("call", "lat", "lon", "symbol", "comment")}
             while len(self.stations) > 500:
@@ -225,7 +225,7 @@ class AFSKDecoder:
         self.messages.append(text)
         del self.messages[:-200]
         if self.emit:
-            self.emit(text + "\n" + (self.book.explain(st) if st is not None else ""))
+            self.emit(text + "\n" + (self.aprs_book.explain(st) if st is not None else ""))
 
 
 PacketDecoder = AFSKDecoder             # ancien nom

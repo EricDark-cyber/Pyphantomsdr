@@ -1425,6 +1425,49 @@ def test_capteurs_meteo_433_in_gui(window, tmp_path, monkeypatch):
     assert win.bank is None and r.iq_taps == [] and win.digi_clear.text_ == "Effacer le texte"
 
 
+def test_lora_aprs_button(window):
+    """Bouton LORA APRS : règle la fréquence, lit une trame SF12, remplit le tableau et la carte."""
+    from radiolab.dsp.lora import encode_lora_packet
+    win, fs = window, 625_000.0
+    r = win.radio
+
+    class DummySource:
+        kind = "file"
+        sample_rate = fs
+        sample_rates = [fs]
+        center_hz = 433_700_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source, r.decimation, r.rx = DummySource(), 1, Receiver(fs)
+    r.center_hz = r.vfo_hz = 433_700_000.0
+    win._map_points.clear()
+    win.mode_buttons["LORA_APRS"].clicked.emit(False)
+    assert r.rx.mode == "LORA_APRS" and r.vfo_hz == 433_775_000.0 and r.rx.digi.sf == 12 and r.rx.digi.aprs_book is not None
+    frame = encode_lora_packet(b"<\xff\x01F4WX-13>APLRG1,F5LHI-4*:!4331.20N/00556.40E_220/004g005t045h65b10132", fs, 125_000, 12, 1, True, 8)
+    z = np.concatenate([np.zeros(200_000), 0.1 * frame, np.zeros(700_000)]).astype(np.complex64)
+    z *= np.exp(2j * np.pi * 75_000.0 / fs * np.arange(len(z)))
+    z += (1e-4 * np.random.default_rng(2).standard_normal(len(z))).astype(np.complex64)
+    for i in range(0, len(z), 32768):
+        r.rx.process(z[i:i + 32768].astype(np.complex64))
+    win.update_info()
+    assert win.digi_title.text_ == "Décodeur LoRa APRS" and "1 trame lue" in win.digi_status.text_ and "météo : 7,2 °C" in win._digi_buf
+    row = win._aprs_shown[0][0]
+    assert row[0:2] == ["F4WX-13", "station météo"] and "F5LHI-4" in row and any(text.endswith(" dB") for text in row)
+    assert win._map_points["aprs:F4WX-13"][1]["callsign"].startswith("F4WX-13 7,2 °C")
+    win.on_digi_clear()
+    assert win._aprs_shown == [] and r.rx.digi.aprs_book.entries == {}
+    # un fichier qui ne contient pas 433,775 MHz : la fréquence ne bouge pas
+    r.center_hz = r.vfo_hz = 868_000_000.0
+    win.mode_buttons["LORA_APRS"].clicked.emit(False)
+    assert r.vfo_hz == 868_000_000.0
+    # retour à MeshCore : ses onglets, pas le tableau APRS
+    win.mode_buttons["LORA_MESH"].clicked.emit(False)
+    win.update_info()
+    assert not win._aprs_mode() and win.digi_title.text_ == "Décodeur LoRa MeshCore"
+
+
 def test_decoder_area_height_is_kept_for_each_decoder(window):
     """La barre entre le décodeur et le spectre se déplace à la souris, et chaque décodeur retrouve sa hauteur."""
     win = window
@@ -1590,16 +1633,16 @@ def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
     assert points()["aprs:F4ABC-9"]["callsign"] == "F4ABC-9 <b>en route</b>" and points()["aprs:F4ABC-9"]["lat"] == 49.44
 
     # station météo : ses mesures sur la carte et dans le tableau ; la liste survit à un décodeur refait
-    st = r.rx.digi.book.add("F4WX-13>APRS:!4331.20N/00556.40E_220/004g005t045h65b10132")
+    st = r.rx.digi.aprs_book.add("F4WX-13>APRS:!4331.20N/00556.40E_220/004g005t045h65b10132")
     r.rx.digi.stations["F4WX-13"] = {k: st[k] for k in ("call", "lat", "lon", "symbol", "comment")}
     win._show_positions("APRS1200")
     assert win._map_points["aprs:F4WX-13"][1]["callsign"] == "F4WX-13 7,2 °C, 65 % d'humidité, 1013,2 hPa, vent sud-ouest 6 km/h"
     win._fill_aprs_table(r.rx.digi)
     assert [row[0][0] for row in win._aprs_shown] == ["F4WX-13"]
     r.rx.set_digi(None); r.rx.set_digi("APRS1200")
-    assert r.rx.digi.book.entries == {}
+    assert r.rx.digi.aprs_book.entries == {}
     win._fill_aprs_table(r.rx.digi)
-    assert list(r.rx.digi.book.entries) == ["F4WX-13"]
+    assert list(r.rx.digi.aprs_book.entries) == ["F4WX-13"]
     del win._map_points["aprs:F4WX-13"]
 
     class FakeHFDL:

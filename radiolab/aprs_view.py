@@ -8,7 +8,7 @@ from .dsp.aprs import bearing, rain_text, wind_text
 from .sensors_view import dew_point, since
 
 APRS_COLUMNS = ("Station", "Type", "Distance", "Azimut", "Température", "Humidité", "Point de rosée", "Pression", "Vent", "Pluie", "Télémétrie, texte",
-                "Reçue par", "Vu il y a", "Reçues")
+                "Niveau", "Reçue par", "Vu il y a", "Reçues")
 SILENT_S = 3600.0                                                 # au-delà, la ligne est grisée (une station émet toutes les 10 à 30 minutes)
 
 
@@ -38,7 +38,7 @@ def _cells(st, book, here, now):
             ("" if "pressure" not in w else "%s hPa" % _dec(w["pressure"]), w.get("pressure")),
             (wind_text(w), w.get("wind")),
             (rain_text(w), w.get("rain_24h", w.get("rain_day", w.get("rain_1h")))),
-            (text, text or None), (heard, heard), (since(age), age), ("%d" % st["received"], st["received"]))
+            (text, text or None), ("" if "snr" not in st else "%+.0f dB" % st["snr"], st.get("snr")), (heard, heard), (since(age), age), ("%d" % st["received"], st["received"]))
 
 
 def aprs_rows(book, here=None, column=None, reverse=False, now=None):

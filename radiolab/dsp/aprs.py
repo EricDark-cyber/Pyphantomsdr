@@ -222,6 +222,13 @@ def parse(text):
                     wind = (c * 4, (1.08 ** s - 1) * 1.852 / 1.609344)
             out["weather"], out["comment"] = weather(out["comment"], wind)
         else:
+            body = where[1:] if where[0] in "!=" else where[8:]
+            if not body[0].isdigit():                             # compressée : cap et vitesse, ou altitude, en deux caractères
+                c, s, t = (ord(v) - 33 for v in body[10:13])
+                if t >= 0 and c >= 0 and t & 0x18 == 0x10:
+                    out["altitude"] = round(1.002 ** (c * 91 + s) * 0.3048)
+                elif 0 <= c <= 89 and s > 0:
+                    out.update(course=c * 4, speed=round((1.08 ** s - 1) * 1.852))
             found = re.match(r"(\d{3})/(\d{3})", out["comment"])
             if found:
                 if int(found[2]):
@@ -314,7 +321,7 @@ class StationBook:
     def __init__(self):
         self.entries, self.notices, self.changes = {}, {}, 0
 
-    def add(self, text, now=None):
+    def add(self, text, now=None, snr=None):
         """Trame en clair -> fiche mise à jour, ou None si elle n'apprend rien.  `fresh` : cette trame donnait une position."""
         m = parse(text)
         if m is None:
@@ -339,6 +346,8 @@ class StationBook:
             st["comment"] = comment or ""
         st.update(m, clock=now, received=st["received"] + 1, fresh="lat" in m, news=tuple(k for k in ("weather", "telemetry") if k in m))
         st["via"] = m.get("via")
+        if snr is not None:
+            st["snr"] = float(snr)
         if name:
             st["sender"] = sender
         if "weather" in m:
@@ -355,7 +364,11 @@ class StationBook:
     def kind(self, st):
         if "weather" in st:
             return "station météo"
-        return SYMBOLS.get(st["symbol"][1:2], "") if st["symbol"] else ""
+        table, code = st["symbol"][:1], st["symbol"][1:2]
+        if code == "_":
+            return "station météo"
+        name = "passerelle" if code == "a" and table not in "/" else SYMBOLS.get(code, "")
+        return name + " LoRa" if table == "L" and name in ("relais", "passerelle") else name      # « L » en surimpression
 
     def telemetry(self, st):
         return telemetry_text(st["telemetry"], self.notices.get(st["call"], {})) if "telemetry" in st else ""
