@@ -133,8 +133,8 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
 - **Commande à distance** (section Outils) : **Commande réseau** = rigctl texte sur 127.0.0.1:4532
   (Gpredict, WSJT-X « NET rigctl ») ; **CAT série** = mêmes commandes sur un port COM (Gpredict en
   série, OmniRig) : régler le port COM et le baud.
-- **Anti-bruit** : NB (impulsions), NR spectrale (MMSE-LSA/Wiener), ANF (notch auto des porteuses), AGC à trois
-  vitesses — voir « Filtres anti-parasites » plus bas.
+- **Anti-bruit** : NB (claquements), NB secteur (bouffées à 100 Hz), NR spectrale (MMSE-LSA/Wiener), ANF (notch auto des
+  porteuses), AM « côté le plus propre », AGC à trois vitesses — voir « Filtres anti-parasites » plus bas.
 - **Mémoires** : import/export CSV (nom ; fréquence Hz ; mode ; groupe).
 
 ### Zoom : spectre et cascade
@@ -865,6 +865,8 @@ qui ressemble à la voix contre tout le reste (parasites restants ET voix abîm�
 | Filtre | Ce qu'il fait | Mesuré |
 |---|---|---|
 | **NB**, noise blanker | Efface les parasites brefs avant le filtre étroit. Compare chaque échantillon à son voisinage (1,6 ms), cherche les impulsions dans l'erreur de prédiction quand une station forte est proche, rebouche les trous par prédiction. | Parasites à 100/s : voix de 6,6 à 26,5 dB (27,1 sans parasite). Station AM 30 dB plus forte à 6 kHz : de 6,6 à 20,4 dB. Sans parasite : rien de changé. |
+| **NB secteur** | Efface les bouffées de 0,3 à 2 ms des alimentations, variateurs et lignes, puis rebouche les trous par prédiction. Les repère hors du canal écouté, sur les fréquences les plus calmes du moment : une voix, même forte, ne le déclenche pas. Se met en veille si la bande est trop pleine pour juger. AM, BLU, CW. Son retardé de 10 ms. | Bouffées de 1,2 ms à 100/s : voix BLU de 0 à 18 dB, AM de -1 à 12 dB (le NB ordinaire n'y change rien). Entre deux stations AM 40 dB plus fortes à 9 kHz : de 0 à 14 dB. Sans bouffée : rien de changé. |
+| **AM : côté le plus propre** | Une émission AM porte deux fois la même voix. Pour chaque fréquence, garde le côté de la porteuse le moins parasité ; additionne les deux quand ils disent la même chose. Son retardé de 80 ms. | Voix 10 dB plus forte qui déborde d'un côté : de -7 à 22 dB. Sifflement d'un côté : de -7 à 24 dB. Station AM à 5 kHz, 10 dB plus forte : de 2 à 23 dB. Souffle égal des deux côtés : aucun gain. |
 | **ANF**, notch automatique | Retire toute porteuse fixe et permanente (une demi-seconde suffit pour la reconnaître) ; affiche les fréquences retirées. | Sifflement 10 dB plus fort que la voix : affaibli de 38 dB, voix de -10 à 15 dB. Voix seule ou morse : rien de changé. |
 | **NR**, réduction de bruit | Gain par fréquence (MMSE-LSA, Wiener ou soustraction spectrale). Inchangée. | +5,7 dB sur une voix à 0 dB de rapport signal/bruit, +11,5 dB sur du morse. |
 | **Notch AGC (profond)** | Deux coupe-bande manuels à la suite, avant l'AGC. Largeur = fréquence / Q. | Q = 30 à 1000 Hz : 29 dB à 3 Hz, 3 dB à 25 Hz, rien à 100 Hz. |
@@ -882,6 +884,10 @@ Ce que ces filtres remplacent, et pourquoi (mêmes mesures, version précédente
   retirés. Les deux premiers étaient un même passe-bas coupant à 305 Hz, mélangé au signal (-3,6 dB sur
   une voix à 12 dB) ; le troisième n'avait rien de neuronal : un passe-bas coupant à 110 Hz (-12 dB).
   La méthode « Adaptatif LMS » de la NR (+0,6 dB, -1,6 dB sur un bon signal) a quitté le menu.
+
+« Anti-fading » (section Radio) fait le contraire de « côté le plus propre » : il garde la bande latérale la plus **forte**.
+C'est utile quand l'une s'évanouit, mais si une station déborde d'un côté, c'est elle qu'il choisit (voix de -7 à -12 dB).
+L'un exclut donc l'autre.
 
 Limites : les parasites très denses (1000 par seconde) ne sont retirés qu'en partie (voix de -3 à 19 dB) ;
 avec une station 40 dB plus forte à 3,5 kHz le gain tombe à 10 dB (de 7 à 17 dB) ; sur un signal très fort

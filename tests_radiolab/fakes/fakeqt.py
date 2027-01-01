@@ -149,6 +149,7 @@ class PlotWidget(Widget):
 
 class Label(Widget):
     def __init__(self, text="", *a, **k): self.text_ = text
+    def text(self): return self.text_
     def setText(self, t): self.text_ = t
 
 

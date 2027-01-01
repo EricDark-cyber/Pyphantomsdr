@@ -1427,6 +1427,44 @@ def test_capteurs_meteo_433_in_gui(window, tmp_path, monkeypatch):
     assert win.bank is None and r.iq_taps == [] and win.digi_clear.text_ == "Effacer le texte"
 
 
+def test_noise_panel(window, tmp_path):
+    """Panneau anti-bruit : valeur à côté des curseurs, état des filtres, et réglages gardés au changement de mode."""
+    win = window
+    assert win.nb_thr.value_label.text() == "x 4,0" and win.nr_level.value_label.text() == "18 dB"
+    win.nb_thr.setValue(55); win.nr_level.setValue(12)
+    assert win.nb_thr.value_label.text() == "x 5,5" and win.nr_level.value_label.text() == "12 dB"
+    assert "Anti-bruit" in win.panels.headers and "Tonalité (voix et morse)" in win.panels.headers
+    path = tmp_path / "RadioLab_20260101_000000Z_7100000Hz_IQ.wav"
+    make_iq_file(path, seconds=1.0)
+    FileDialog.path = str(path)
+    win.open_file()
+    rx = win.radio.rx
+    win.on_mode("LSB")
+    win.deep_notch_on.setChecked(True); win.contour_on.setChecked(True); win.bursts.setChecked(True)
+    for mode in ("USB", "AM"):
+        win.on_mode(mode)
+        assert rx.deep_notch.enabled and rx.contour.enabled and rx.bursts_enabled, mode
+    win.am_sync.setChecked(True); win.anti_fading.setChecked(True)
+    win.clean_side.setChecked(True)                               # l'un garde le côté le plus fort, l'autre le plus propre
+    assert rx.clean_side and not win.anti_fading.isChecked() and win.cfg["clean_side"] and win.cfg["bursts"]
+    win.anti_fading.setChecked(True)
+    assert not win.clean_side.isChecked() and not rx.clean_side
+    win.clean_side.setChecked(True)
+    rx.sync_locked, rx.clean.excess_db = True, 9.0
+    assert win._noise_status(rx)[1] == "Parasite au-dessus de la porteuse (9 dB de plus)"
+    rx.sync_locked = False
+    assert "Porteuse introuvable" in win._noise_status(rx)[1]
+    win.on_mode("USB")
+    assert win._noise_status(rx)[1] == "Ne sert qu'en AM"
+    if rx.bursts.enabled:
+        rx.bursts.share = 0.16
+        assert win._noise_status(rx)[0] == "Bouffées : 16 % du temps effacé"
+        rx.bursts.crowded = True
+        assert "En veille" in win._noise_status(rx)[0]
+    win.on_mode("NFM")
+    assert win._noise_status(rx)[0] == "Sans effet dans ce mode"
+
+
 def test_diagnostic_button_writes_a_report(window, tmp_path, monkeypatch):
     """Bouton « Diagnostic de lenteur » : un fichier de durées et de noms de fonctions, rien de ce qui est reçu."""
     monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
