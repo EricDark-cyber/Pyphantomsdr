@@ -1224,7 +1224,7 @@ def test_ebauches_et_decodeur_arrete_in_gui(window):
     labels = dict((it[1], it[0]) for it in win.digi_kind.items)
     for kind in ("DSTAR", "C4FM", "DMR", "FLEX", "GOLAY"):
         assert kind in DRAFTS and "ébauche" in labels[kind], kind
-    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17", "METEO433"):
+    for kind in ("RTTY45", "PSK31", "CW", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "WSPR", "ALS162", "OLIVIA", "CONTESTIA", "M17", "METEO433", "SONDE"):
         assert "ébauche" not in labels[kind], kind
     assert set(gui.DRAFTS) == set(DRAFTS) and {"VDL2", "LORA", "ADSB978"} <= set(win.mode_buttons)
 
@@ -1396,6 +1396,47 @@ def test_capteurs_meteo_433_in_gui(window):
         bank.wait()
     win.update_info()
     assert "Fine Offset n° 151 : -3,4 °C, 62 % d'humidité" in win._digi_buf and "1 capteur(s)" in win.digi_title.text_
+    win.digi_kind.setCurrentIndex(0)
+    win._bank_sync()
+    assert win.bank is None and r.iq_taps == []
+
+
+def test_radiosondes_in_gui(window):
+    """Radiosonde : lue où qu'elle soit dans la bande reçue, avec sa distance, et placée sur la carte."""
+    import test_radiosonde as tr
+    win = window
+    r = win.radio
+    fs = 200_000.0
+
+    class DummySource:
+        kind = "file"
+        sample_rate = fs
+        sample_rates = [fs]
+        center_hz = 403_000_000.0
+        def start(self, cb): pass
+        def stop(self): pass
+        def close(self): pass
+
+    r.source = DummySource()
+    r.decimation = 1
+    r.rx = Receiver(fs)
+    r.center_hz = r.vfo_hz = 403_000_000.0
+    r.rx.set_mode("NFM")
+    win.my_place.setText("43.1, 5.9")
+    win.on_my_place()
+    win.digi_kind.setCurrentIndex([it[1] for it in win.digi_kind.items].index("SONDE"))
+    win._bank_sync()
+    bank = win.bank
+    assert bank is not None and r.rx.digi is bank and bank.here["lat"] == 43.1
+    z = tr.scene([(0.2 + s, "M20", tr.modem_frame("M20", 20 + s, 43200 + s), 403.04e6, 0.5) for s in range(5)], 5.0, fs, 403.0e6)
+    for i in range(0, len(z), 32768):
+        for tap in r.iq_taps:
+            tap(z[i:i + 32768])
+        bank.wait()
+    win.update_info()
+    assert "M20 n° 905-2-00269" in win._digi_buf and "à 147 km, azimut 305°" in win._digi_buf and "1 sonde(s)" in win.digi_title.text_
+    point = win._map_points["sonde:905-2-00269"][1]
+    assert abs(point["lat"] - tr.LAT) < 1e-4 and "12345 m" in point["callsign"] and point["altitude"] == 0
     win.digi_kind.setCurrentIndex(0)
     win._bank_sync()
     assert win.bank is None and r.iq_taps == []

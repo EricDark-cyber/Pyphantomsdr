@@ -12,7 +12,7 @@ from .filters import StreamFIR
 from .psk31 import VARICODE, PSKDecoder  # noqa: F401  (VARICODE : repris par les tests)
 from .rtty import FIGURES as _FIGURES, LETTERS as _LETTERS, RTTYDecoder  # noqa: F401  (tables : reprises par les tests)
 
-KINDS = ("RTTY", "RTTY45", "RTTY50", "RTTY75", "PSK", "PSK31", "PSK63", "PSK125", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "METEO433")      # FLEX, GOLAY : ébauches (voir DRAFTS)
+KINDS = ("RTTY", "RTTY45", "RTTY50", "RTTY75", "PSK", "PSK31", "PSK63", "PSK125", "CW", "PACKET300", "APRS1200", "AIS", "ACARS", "HFDL", "NAVTEX", "FAX", "SSTV", "WSPR", "FT8", "FT4", "JS8", "JS8FAST", "JS8TURBO", "JS8SLOW", "JS8ULTRA", "JT65", "OLIVIA", "CONTESTIA", "M17", "GOLAY", "HELL", "DCF77", "ALS162", "FLEX", "METEO433", "SONDE")      # FLEX, GOLAY : ébauches (voir DRAFTS)
 RTTY_BAUDS, RTTY_SHIFTS = (45.45, 50.0, 75.0), (170.0, 450.0, 850.0)
 PSK_BAUDS = {"PSK": (31.25, 62.5, 125.0), "PSK31": 31.25, "PSK63": 62.5, "PSK125": 125.0}
 JS8_SUBMODES = {"JS8": "Normal", "JS8FAST": "Fast", "JS8TURBO": "Turbo", "JS8SLOW": "Slow", "JS8ULTRA": "Ultra"}
@@ -97,6 +97,9 @@ def make_decoder(kind, fs, center, emit, mark_high=True, shift=170.0, fmt="auto"
     if kind == "METEO433":                        # le travail se fait sur le flux I/Q (voir gui._bank_sync) ; ici, il dit s'accorder
         from .sensors433 import SensorListener
         return SensorListener(fs, 0.0, emit)
+    if kind == "SONDE":
+        from .radiosonde import RadiosondeListener
+        return RadiosondeListener(fs, 0.0, emit)
     if kind == "HFDL":                            # avions en ondes courtes : audio BLU supérieure, calcul dans un fil à part
         from .hfdl import HFDLDecoder, format_hfdl
         return HFDLDecoder(fs, lambda m: emit(format_hfdl(m) + "\n"))

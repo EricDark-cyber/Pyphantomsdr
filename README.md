@@ -330,6 +330,34 @@ Vérifié sur les enregistrements réels du projet rtl_433 (non copiés ici) : 5
 valeur fausse ; 878 enregistrements d'autres appareils n'ont rien affiché, sauf cinq où un vrai capteur météo passait en
 même temps. Code : `radiolab/dsp/sensors433.py`.
 
+## Radiosondes : les ballons météo (400 à 406 MHz)
+
+Les services météo lâchent des ballons une ou deux fois par jour. Leur sonde envoie en clair, chaque seconde, sa position GPS
+et ses mesures, jusque vers 30 km d'altitude. En métropole, les stations connues sont Trappes, Brest, Bordeaux, Nîmes et
+Ajaccio (liste publiée sur data.gouv.fr en 2013, à vérifier), pour des mesures à 0 h et 12 h UTC : le départ a lieu un peu avant.
+
+S'accorder vers **403 MHz** et choisir « Radiosondes » dans les décodeurs numériques. Il n'y a rien d'autre à régler : le
+programme cherche lui-même les sondes dans toute la bande reçue, quels que soient le mode et la fréquence affichée, et en suit
+jusqu'à cinq à la fois. Avec l'Airspy à 2,5 MS/s, trois positions couvrent toute la bande : 401,3, 403,5 et 405 MHz.
+
+    21:07:16  RS41 n° K1930308 : 45,6683° 15,8595° ; altitude 29 305 m, monte à 7,2 m/s, dérive de 55 km/h vers 277°, ...
+
+Une ligne par sonde toutes les dix secondes, avec distance, azimut et hauteur depuis « Ma position ». Les sondes sont aussi
+placées sur la carte commune. « DESCEND » veut dire que le ballon a éclaté.
+
+| Modèle | Position | Mesures | Vérifié sur de vrais signaux |
+|---|---|---|---|
+| Vaisala RS41 | oui | température, humidité, pression (SGP) | oui : trois sondes, dont deux en vol |
+| Meteomodem M20 | oui | température, humidité, pression | oui |
+| Meteomodem M10 | oui | température, humidité | trames, numéro et mesures oui ; **position non** (la sonde enregistrée n'avait pas encore son GPS) |
+| Graw DFM-06, 09, 17 | oui | température (si la sonde envoie ses canaux) | oui, une au sol et une en vol ; température non |
+
+Rien n'est affiché sans contrôle juste : correction Reed-Solomon et CRC pour la RS41, somme de contrôle pour les M10 et M20.
+Les DFM n'ont pas de somme de contrôle : il faut deux positions de suite cohérentes. Les RS41 militaires chiffrent leurs
+mesures : elles sont signalées, et rien n'est lu. Les autres modèles (iMet, LMS6...) ne sont pas lus.
+
+Code : `radiolab/dsp/radiosonde.py` (réception), `radiolab/dsp/sonde_frames.py` (trames).
+
 ## Compteurs : lire son propre compteur d'eau (wireless M-Bus, 868,95 MHz)
 
 Un compteur « radio » (eau, chaleur, gaz) envoie tout seul son index, toutes les 8 à 30 secondes,

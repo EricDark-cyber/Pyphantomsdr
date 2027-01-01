@@ -383,7 +383,7 @@ class Receiver:
             wanted = ("AM",)
         if self.digi_kind == "HFDL":                          # HFDL : en bande latérale supérieure seulement
             wanted = ("USB",)
-        if self.digi_kind == "METEO433":                      # ne se sert pas du son : quel que soit le mode, il dit où s'accorder
+        if self.digi_kind in ("METEO433", "SONDE"):           # ne se servent pas du son : quel que soit le mode, ils disent où s'accorder
             wanted = (self.mode,)
         if self.digi_kind == "SSTV":                          # la SSTV existe aussi en FM (station spatiale, relais)
             wanted += ("NFM",)
