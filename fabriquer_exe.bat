@@ -24,6 +24,8 @@ if errorlevel 1 goto erreur
 :compiler
 cmake --build cpp_dsp\build --config Release --parallel 1
 if errorlevel 1 goto erreur
+cmake --build cpp_dsp\build --config Release --target sdr_dsp_tetra --parallel 1
+if errorlevel 1 goto erreur
 set "PYTHONPATH=%~dp0cpp_dsp\build\Release;%~dp0cpp_dsp\build"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >nul
