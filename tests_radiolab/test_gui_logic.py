@@ -1589,6 +1589,19 @@ def test_map_keeps_every_point_and_shows_aprs_hfdl_positions(window):
     assert set(points()) == {"adsb:4D2023", "adsb:3944E8", "aprs:F4ABC-9"}
     assert points()["aprs:F4ABC-9"]["callsign"] == "F4ABC-9 <b>en route</b>" and points()["aprs:F4ABC-9"]["lat"] == 49.44
 
+    # station météo : ses mesures sur la carte et dans le tableau ; la liste survit à un décodeur refait
+    st = r.rx.digi.book.add("F4WX-13>APRS:!4331.20N/00556.40E_220/004g005t045h65b10132")
+    r.rx.digi.stations["F4WX-13"] = {k: st[k] for k in ("call", "lat", "lon", "symbol", "comment")}
+    win._show_positions("APRS1200")
+    assert win._map_points["aprs:F4WX-13"][1]["callsign"] == "F4WX-13 7,2 °C, 65 % d'humidité, 1013,2 hPa, vent sud-ouest 6 km/h"
+    win._fill_aprs_table(r.rx.digi)
+    assert [row[0][0] for row in win._aprs_shown] == ["F4WX-13"]
+    r.rx.set_digi(None); r.rx.set_digi("APRS1200")
+    assert r.rx.digi.book.entries == {}
+    win._fill_aprs_table(r.rx.digi)
+    assert list(r.rx.digi.book.entries) == ["F4WX-13"]
+    del win._map_points["aprs:F4WX-13"]
+
     class FakeHFDL:
         positions = {"3944E8": {"id": "3944E8", "flight": "AFR066", "icao": "3944E8", "lat": 48.8566, "lon": -12.3456, "utc": "13:37:42"}}
         ground = {7: {"id": "sol-7", "name": "Station HFDL Shannon (Irlande)", "lat": 52.73, "lon": -8.93}}

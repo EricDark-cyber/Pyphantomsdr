@@ -24,6 +24,7 @@ from .dsp.channels import ChannelBank, KINDS as CHANNEL_KINDS
 from .dsp.radiosonde import RadiosondeListener
 from .dsp.sensors433 import SensorListener
 from .sensors_view import BATTERY, SENSOR_COLUMNS, SensorLog, sensor_rows
+from .aprs_view import APRS_COLUMNS, aprs_rows
 from .dsp.vdl2 import Vdl2Listener
 from .sources.iqfile import IQFileSource
 from .scanner import Scanner
@@ -644,23 +645,26 @@ class MainWindow(QtWidgets.QMainWindow):
         graphs.addWidget(self.level_plot, 1); graphs.addWidget(self.const_plot)
         dlay.addLayout(head); dlay.addWidget(self.digi_mode_info); dlay.addLayout(graphs); dlay.addWidget(self.digi_out, 1)
         # capteurs météo 433 MHz : une ligne par capteur, mise à jour sur place
-        self.sensor_table = QtWidgets.QTableWidget(0, len(SENSOR_COLUMNS))
-        self.sensor_table.setHorizontalHeaderLabels(list(SENSOR_COLUMNS))
-        self.sensor_table.verticalHeader().setVisible(False)
-        self.sensor_table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.sensor_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
-        self.sensor_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
-        self.sensor_table.horizontalHeader().setStretchLastSection(True)
-        self.sensor_table.horizontalHeader().setSectionsClickable(True)
-        self.sensor_table.horizontalHeader().sectionClicked.connect(self.on_sensor_sort)
-        self.sensor_table.setMinimumHeight(80)
+        def station_table(columns, on_sort):
+            table = QtWidgets.QTableWidget(0, len(columns))
+            table.setHorizontalHeaderLabels(list(columns))
+            table.verticalHeader().setVisible(False)
+            table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+            table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setStretchLastSection(True)
+            table.horizontalHeader().setSectionsClickable(True)
+            table.horizontalHeader().sectionClicked.connect(on_sort)
+            table.setMinimumHeight(80)
+            table.setVisible(False)
+            return table
+        self.sensor_table = station_table(SENSOR_COLUMNS, self.on_sensor_sort)
         self.sensor_table.setToolTip("Clic sur un titre de colonne : tri (un second clic l'inverse).\n"
                                      "N° : tiré au hasard par le capteur, il change avec les piles.  « 165 (2) » : un second capteur au même numéro.\n"
                                      "Niveau : en dB au-dessus du bruit ; le tien est sans doute parmi les plus forts.\n"
                                      "Point de rosée, tendance, mini et maxi sont calculés depuis le début de l'écoute ; la tendance demande un quart d'heure.\n"
                                      "« À confirmer » : modèle sans somme de contrôle, montré à sa deuxième émission (une minute environ).\n"
                                      "Ligne grise : plus rien reçu depuis dix minutes.")
-        self.sensor_table.setVisible(False)
         self._sensor_bank = None                               # dernière écoute des capteurs : le tableau survit à un changement de fréquence
         self._sensor_sort = (None, False)                      # colonne de tri, sens inversé
         self._sensor_seen = None                               # (écoute, compteurs, tri, instant) du dernier remplissage
@@ -670,6 +674,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self._sensor_log_next = 0.0
         self.sensor_log_path = None                            # dernier fichier journal écrit
         dlay.addWidget(self.sensor_table, 1)
+        # APRS : une ligne par station, au-dessus du texte des trames
+        self.aprs_table = station_table(APRS_COLUMNS, self.on_aprs_sort)
+        self.aprs_table.setToolTip("Clic sur un titre de colonne : tri (un second clic l'inverse).  Double-clic sur une station : la carte.\n"
+                                   "Distance et azimut : depuis « Ma position ».\n"
+                                   "« Reçue par » : directe, ou le relais que l'on entend répéter la station.\n"
+                                   "Télémétrie : les noms et les unités n'arrivent qu'avec la notice de la station, envoyée de temps en temps.\n"
+                                   "Ligne grise : plus rien reçu depuis une heure.  La liste n'est pas enregistrée.")
+        self.aprs_table.cellDoubleClicked.connect(lambda *_: self.open_common_map())
+        self._aprs_sort = (None, False)
+        self._aprs_book = None                                 # stations entendues : gardées quand le décodeur est refait
+        self._aprs_seen = None                                 # (carnet, compteur, tri, instant) du dernier remplissage
+        self._aprs_shown = []
+        dlay.insertWidget(dlay.indexOf(self.digi_out), self.aprs_table, 2)
         # Fenêtre FT8/FT4 style cartes
         self.ft8_frame = QtWidgets.QFrame()
         self.ft8_frame.setVisible(False)
@@ -2535,6 +2552,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sensor_table.setVisible(sensors)
         self.sensor_log.setVisible(sensors)
         self.level_plot.setVisible(not sensors)                # la cascade montre déjà les émissions : la place va au tableau
+        self.aprs_table.setVisible(kind in ("APRS1200", "PACKET300") and not iq_analysis)
         self.digi_clear.setText("Effacer le tableau" if sensors else "Effacer le texte")
         self.digi_out.setVisible(not is_image and not tetra and not mesh and not sensors)      # TETRA a son dock, MeshCore ses onglets ; VDL2/LORA/ADSB978 : ici
         self.mesh_tabs.setVisible(mesh)
@@ -2635,6 +2653,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self._sensor_bank.clear()
             self._sensor_seen = None
             self._fill_sensor_table()
+        book = getattr(self.radio.rx.digi, "book", None) if self.ready() else None
+        if hasattr(book, "telemetry") and self.digi_kind.currentData() in ("APRS1200", "PACKET300"):
+            book.clear()
+            self._fill_aprs_table(self.radio.rx.digi)
         if hasattr(self, "ft8_list"):
             self.ft8_list.clear()
 
@@ -2693,22 +2715,51 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._sensor_seen = seen
         rows = sensor_rows(list(bank.sensors.values()), *self._sensor_sort)
-        if len(rows) != len(self._sensor_shown):
-            self.sensor_table.setRowCount(len(rows))
+        self._fill_rows(self.sensor_table, self._sensor_shown, rows, BATTERY)
+        self._sensor_shown = rows
+
+    def _fill_rows(self, table, shown, rows, weak_column=None, left=(0,)):
+        """Tableau des capteurs ou des stations : `rows` et `shown` (ce qui est affiché) sont des listes de (textes, à signaler, grisé)."""
+        if len(rows) != len(shown):
+            table.setRowCount(len(rows))
         for n, (texts, weak, silent) in enumerate(rows):
-            old = self._sensor_shown[n] if n < len(self._sensor_shown) else None
+            old = shown[n] if n < len(shown) else None
             for col, text in enumerate(texts):
                 if old is not None and old[0][col] == text and old[1:] == (weak, silent):
                     continue
                 item = QtWidgets.QTableWidgetItem(text)
-                if col:
+                if col not in left:
                     item.setTextAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
                 if silent:
                     item.setForeground(QtGui.QColor("#718096"))
-                elif weak and col == BATTERY:
+                elif weak and col == weak_column:
                     item.setForeground(QtGui.QColor("#f6ad55"))
-                self.sensor_table.setItem(n, col, item)
-        self._sensor_shown = rows
+                table.setItem(n, col, item)
+
+    def on_aprs_sort(self, column):
+        """Clic sur un titre de colonne : tri sur cette colonne ; un second clic inverse le sens."""
+        column = int(column)
+        self._aprs_sort = (column, not self._aprs_sort[1]) if self._aprs_sort[0] == column else (column, False)
+        if self.ready():
+            self._fill_aprs_table(self.radio.rx.digi)
+
+    def _fill_aprs_table(self, digi):
+        """Tableau des stations APRS : refait quand une trame arrive, quand le tri change, et toutes les dix secondes."""
+        book = getattr(digi, "book", None)
+        if not hasattr(book, "telemetry"):                     # pas de décodeur APRS en service
+            return
+        if self._aprs_book is None:
+            self._aprs_book = book
+        elif book is not self._aprs_book:                      # décodeur refait (fréquence, débit, réglage) : la liste continue
+            book = digi.book = self._aprs_book
+        here = self._my_place
+        seen = (id(book), book.changes, self._aprs_sort, int(time.time() // 10), (here["lat"], here["lon"]) if here else None)
+        if seen == self._aprs_seen:
+            return
+        self._aprs_seen = seen
+        rows = aprs_rows(book, here, *self._aprs_sort)
+        self._fill_rows(self.aprs_table, self._aprs_shown, rows, left=(0, 10))
+        self._aprs_shown = rows
 
     def _sensor_journal(self, now=False):
         """Journal des capteurs, toutes les cinq secondes.  Un fichier ouvert dans un tableur est verrouillé par Windows : les lignes
@@ -3350,6 +3401,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.digi_kind.currentData() == "METEO433":
             self._fill_sensor_table()
             self._sensor_journal()
+        elif self.digi_kind.currentData() in ("APRS1200", "PACKET300"):
+            self._fill_aprs_table(rx.digi)
         new = ""
         while rx.digi_text:
             piece = rx.digi_text.popleft()
@@ -3956,7 +4009,7 @@ class MainWindow(QtWidgets.QMainWindow):
         la liste ENTIÈRE des points (elle efface ceux qui n'y sont plus), si bien qu'un nouvel avion n'efface
         plus les autres."""
         key = "%s:%s" % (source, ident)
-        point = {"icao": key, "callsign": str(label)[:60], "lat": float(lat), "lon": float(lon), "altitude": int(altitude or 0)}
+        point = {"icao": key, "callsign": str(label)[:90], "lat": float(lat), "lon": float(lon), "altitude": int(altitude or 0)}
         old = self._map_points.get(key)
         if old is None or old[1] != point:
             self._map_dirty = True
@@ -3997,8 +4050,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if d is None:
             return
         if kind in ("APRS1200", "PACKET300"):
+            book = getattr(d, "book", None)
             for st in list(getattr(d, "stations", {}).values()):
-                self._map_put("aprs", st["call"], (st["call"] + " " + st.get("comment", "")).strip(), st["lat"], st["lon"])
+                known = book.entries.get(st["call"]) if book is not None else None
+                label = book.label(known) if known else (st["call"] + " " + st.get("comment", "")).strip()      # météo : les mesures
+                self._map_put("aprs", st["call"], label, st["lat"], st["lon"])
         elif kind == "LORA_MESH":
             for node in list(getattr(d, "nodes", {}).values()):
                 if node["lat"] is not None:

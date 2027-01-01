@@ -349,6 +349,28 @@ valeur fausse ; 878 enregistrements d'autres appareils n'ont rien affiché, sauf
 même temps. Sur un vrai enregistrement de 77 secondes dans une bande très chargée, 58 capteurs différents ont été entendus.
 Code : `radiolab/dsp/sensors433.py` (écoute), `radiolab/sensors_view.py` (tableau et journal).
 
+## APRS : stations et météo des radioamateurs (144,800 MHz)
+
+Contrairement aux capteurs du commerce, une station APRS donne son **indicatif et sa position**. S'accorder sur
+**144,800 MHz** en NFM et choisir « APRS / packet VHF 1200 bauds ». Une station n'émet que toutes les 10 à 30 minutes : laisser
+tourner.
+
+Un tableau donne une ligne par station : type, distance et azimut depuis « Ma position », température, humidité, point de
+rosée, pression, vent, pluie, télémétrie ou texte, et le relais qui nous l'a transmise. Double-clic : la carte. Sous chaque
+trame météo ou de télémétrie, la fenêtre de texte ajoute sa traduction :
+
+    F4WX-13>APRS,F1ZZZ-3*:!4331.20N/00556.40E_220/004g005t045r000p000P000h65b10132
+        météo : 7,2 °C, 65 % d'humidité, 1013,2 hPa, vent sud-ouest 6 km/h, rafales 8, pluie 0 mm
+
+- **Lus** : positions en clair, compressées et Mic-E (portatifs Kenwood, Yaesu...), objets, météo avec ou sans position,
+  télémétrie, notices de télémétrie, états.
+- **Télémétrie** : les voies d'un relais (`T#004,128,000,...`) sont de simples nombres tant que la station n'a pas envoyé sa
+  notice (noms, unités, calculs). Elle est gardée dès qu'elle passe.
+- L'étoile suit le relais que l'on entend vraiment.
+- Une valeur impossible (capteur en panne) n'est pas affichée. La liste n'est pas enregistrée.
+
+Formats vérifiés sur les exemples de la spécification APRS 1.0.1. Code : `radiolab/dsp/aprs.py`, `radiolab/aprs_view.py`.
+
 ## Radiosondes : les ballons météo (400 à 406 MHz)
 
 Les services météo lâchent des ballons une ou deux fois par jour. Leur sonde envoie en clair, chaque seconde, sa position GPS
@@ -775,8 +797,8 @@ erreur dans la minute : un message réparé ne fait jamais apparaître un avion 
 **APRS / packet.** Le décodeur travaille en flux (charge constante, quelle que soit la durée
 d'écoute), suit l'horloge de chaque station (±2 %) et compare les deux notes avec trois réglages
 pour s'accommoder d'une note aiguë plus faible ou plus forte que la grave.
-Les stations qui donnent leur position (en clair `!4925.00N/00105.00E-` ou compressée) sont
-placées sur la carte. Non lues : les positions « Mic-E » des appareils portatifs et les objets.
+Les stations qui donnent leur position sont placées sur la carte, avec leurs mesures s'il s'agit de
+stations météo (voir la section « APRS »).
 
 **PSK31 / PSK63 : squelch.** Rien n'est écrit tant qu'un signal PSK n'est pas reconnu (la ligne
 d'état dit « Pas de signal PSK » ou « Signal PSK reconnu »). Le décodeur juge sur la régularité
