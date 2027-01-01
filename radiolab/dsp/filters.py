@@ -57,6 +57,13 @@ class StreamFIR:
         self.hist = np.zeros(len(taps) - 1, dtype=np.float32)
         self.phase = 0
 
+    def replace(self, taps):
+        """Change les coefficients sans interrompre le signal : les échantillons passés sont gardés."""
+        taps = np.asarray(taps)
+        self.taps = taps.astype(np.complex64 if np.iscomplexobj(taps) else np.float32)
+        keep = len(self.taps) - 1
+        self.hist = np.concatenate([np.zeros(max(keep - len(self.hist), 0), self.hist.dtype), self.hist])[-keep:] if keep else self.hist[:0]
+
     def process(self, x):
         if len(x) == 0:
             return x[:0]

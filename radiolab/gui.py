@@ -1053,6 +1053,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                         hoverBrush=(255, 255, 255, 70), pen=pg.mkPen((255, 255, 255, 110)))
         self.band.sigRegionChangeFinished.connect(lambda *_: self.on_band_signal())
         self.plot.addItem(self.band)
+        self.notch_marks = []                                  # notchs posés : une bande rouge sur le spectre et sur la cascade
         self.mem_labels = []
         for _ in range(MEM_LABELS):
             item = pg.TextItem("", color="#ffd866", anchor=(0, 0))
@@ -1273,7 +1274,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cw_pitch = QtWidgets.QSpinBox(); self.cw_pitch.setRange(300, 1200); self.cw_pitch.setSingleStep(50)
         self.cw_pitch.setSuffix(" Hz"); self.cw_pitch.setValue(int(cfg.get("cw_pitch", 700)))
         self.cw_pitch.setKeyboardTracking(False); self.cw_pitch.valueChanged.connect(self.on_audio)
-        form.addRow("Largeur du filtre", self.bw); form.addRow(self.agc); form.addRow("Vitesse de l'AGC", self.agc_speed); form.addRow(self.stereo)
+        form.addRow("Largeur du filtre", self.bw); form.addRow(self.agc); form.addRow("Vitesse de l'AGC", self.agc_speed)
+        self.agc_quiet = self.slider(0, 30, int(cfg.get("agc_quiet", 10)), self.on_audio)
+        self.agc_quiet.setToolTip("Seuil de l'AGC.  Quand personne ne parle, le souffle de la bande reste au moins à tant de décibels sous la voix,\n"
+                                  "au lieu de remonter au même niveau.  Le programme mesure lui-même ce souffle à côté du signal.\n"
+                                  "Station très faible qui sort trop bas : diminuer.  0 : pas de seuil.")
+        form.addRow("Souffle sous la voix", self.valued(self.agc_quiet, lambda v: "-%d dB" % v if v else "aucun"))
+        form.addRow(self.stereo)
         self.edge_lo = QtWidgets.QSpinBox(); self.edge_hi = QtWidgets.QSpinBox()
         for w in (self.edge_lo, self.edge_hi):
             w.setRange(-250000, 250000); w.setSuffix(" Hz"); w.setSingleStep(50); w.setKeyboardTracking(False)
@@ -1406,6 +1413,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.anf = QtWidgets.QCheckBox("ANF : notch automatique (porteuses)"); self.anf.toggled.connect(self.on_noise)
         self.anf.setToolTip("Retire les sifflements : toute porteuse fixe et permanente disparaît en une demi-seconde.\n"
                             "La voix, le morse et les modes numériques ne sont pas touchés.  Le son est retardé de 60 ms.")
+        self.anf_keyed = QtWidgets.QCheckBox("ANF morse : morse sur une voix")
+        self.anf_keyed.setChecked(bool(cfg.get("anf_keyed", False)))
+        self.anf_keyed.toggled.connect(self.on_noise)
+        self.anf_keyed.setToolTip("Retire une ou plusieurs émissions de morse posées sur une voix, en BLU et en AM.  Reconnues à leur phase, toujours\n"
+                                  "celle du même oscillateur ; il faut une à deux secondes.  À couper sur de la musique ou du chant : une note tenue\n"
+                                  "plus d'une seconde serait prise pour du morse.  Le son est retardé de 60 ms.")
         self.anf_info = QtWidgets.QLabel("")
         self.anf_info.setWordWrap(True)
         self.bursts = QtWidgets.QCheckBox("NB secteur : bouffées à 100 Hz")
@@ -1428,7 +1441,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.nb); form.addRow(self.bursts); form.addRow("Seuil des NB", self.valued(self.nb_thr, lambda v: "x " + ("%.1f" % (v / 10.0)).replace(".", ",")))
         form.addRow(self.bursts_info)
         form.addRow(self.nr); form.addRow("Méthode", self.nr_method); form.addRow("Réduction", self.valued(self.nr_level, lambda v: "%d dB" % v))
-        form.addRow(self.anf); form.addRow(self.anf_info)
+        form.addRow(self.anf); form.addRow(self.anf_keyed); form.addRow(self.anf_info)
         form.addRow(self.clean_side); form.addRow(self.clean_info)
         noise_form = form
 
@@ -1479,6 +1492,22 @@ class MainWindow(QtWidgets.QMainWindow):
         noise_form.addRow(self.deep_notch_on)
         noise_form.addRow("Fréquence Notch AGC", self.deep_notch_freq)
         noise_form.addRow("Q Notch AGC", self.deep_notch_q)
+        self.rf_notch_width = QtWidgets.QSpinBox(); self.rf_notch_width.setRange(50, 2000); self.rf_notch_width.setSuffix(" Hz")
+        self.rf_notch_width.setSingleStep(50); self.rf_notch_width.setValue(int(cfg.get("rf_notch_width", 100)))
+        self.rf_notch_width.valueChanged.connect(lambda v: self.cfg.__setitem__("rf_notch_width", int(v)))
+        self.rf_notch_width.setToolTip("Maj + clic sur le spectre ou la cascade pose un notch sur la raie visée ; Maj + clic dessus le retire.\n"
+                                       "Il reste attaché à cette fréquence quand on change d'accord, et il est gardé d'une fois à l'autre.\n"
+                                       "Il agit avant la démodulation et l'AGC, en AM, BLU et CW.")
+        self.rf_notch_info = QtWidgets.QLabel("")
+        self.rf_notch_info.setWordWrap(True)
+        clear = QtWidgets.QPushButton("Retirer les notchs de la cascade")
+        clear.clicked.connect(lambda *_: self.on_rf_notch_clear())
+        self.filters_reset = QtWidgets.QPushButton("Remise à zéro des filtres")
+        self.filters_reset.setToolTip("Coupe tous les filtres de ce panneau et de « Tonalité », et remet la largeur normale du mode.\n"
+                                      "Les notchs posés sur la cascade restent : ils ont leur propre bouton.")
+        self.filters_reset.clicked.connect(lambda *_: self.on_filters_reset())
+        noise_form.addRow("Notch : Maj + clic", self.rf_notch_width); noise_form.addRow(self.rf_notch_info); noise_form.addRow(clear)
+        noise_form.addRow(self.filters_reset)
 
         box = Section("Enregistrement"); lay = QtWidgets.QHBoxLayout(box); panel.addWidget(box)
         self.rec_audio = QtWidgets.QPushButton("● Audio"); self.rec_audio.setCheckable(True)
@@ -1906,6 +1935,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.mode_buttons[cfg["mode"] if cfg["mode"] in MODES else "USB"].setChecked(True)
         self._set_freq_display(cfg["vfo_hz"])
         self.freq_digits.set_value(cfg["vfo_hz"])
+        try:
+            self.radio.notches = [(float(hz), float(width)) for hz, width in cfg.get("rf_notches", [])]
+        except (TypeError, ValueError):
+            self.radio.notches = []
+        self._show_notches()
         self.status.showMessage("Cliquer sur « ▶ Airspy » ou ouvrir un fichier I/Q.")
 
     # ------------------------------------------------------------ utilitaires
@@ -2325,11 +2359,54 @@ class MainWindow(QtWidgets.QMainWindow):
         vb = widget.getViewBox()
         if vb.sceneBoundingRect().contains(pos):
             hz = vb.mapSceneToView(pos).x()
+            if ev.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier:
+                x0, x1 = vb.viewRange()[0]
+                self.on_rf_notch(hz, 4.0 * (x1 - x0) / max(widget.width(), 100))
+                return
             exact = self.signal_to_vfo(hz) if self.ready() else None
             if exact is not None:                                  # décodeur HF actif : on vise le signal cliqué
                 self.tune(round(exact))
             else:
                 self.tune(snap(hz, self.step.currentData() or 1) if self.snap_box.isChecked() else round(hz))
+
+    # -------------------------------------------- notchs posés sur la cascade, remise à zéro
+    def on_rf_notch(self, hz, reach_hz):
+        """Maj + clic : pose un notch sur la raie la plus proche, ou retire celui qui est là.  `reach_hz` : imprécision du clic."""
+        if not self.ready():
+            return
+        what, at = self.radio.toggle_notch(hz, self.rf_notch_width.value(), float(np.clip(reach_hz, 30.0, 2000.0)))
+        self.note("Notch %s : %s kHz" % (what, ("%.3f" % (at / 1e3)).replace(".", ",")))
+        self._show_notches()
+
+    def on_rf_notch_clear(self):
+        self.radio.notches = []
+        if self.radio.rx is not None:
+            self.radio.place_notches()
+        self._show_notches()
+
+    def _show_notches(self):
+        """Dessine les notchs, en donne la liste et les mémorise."""
+        notches = self.radio.notches
+        self.cfg["rf_notches"] = [[hz, width] for hz, width in notches]
+        for plot, mark in self.notch_marks:
+            plot.removeItem(mark)
+        self.notch_marks = []
+        for hz, width in notches:
+            for plot in (self.plot, self.wf_plot):
+                mark = pg.LinearRegionItem(values=(hz - width / 2, hz + width / 2), movable=False, brush=(255, 60, 60, 70), pen=pg.mkPen((255, 90, 90, 170)))
+                plot.addItem(mark, ignoreBounds=True)
+                self.notch_marks.append((plot, mark))
+        shown = ", ".join(("%.3f" % (hz / 1e3)).rstrip("0").rstrip(".").replace(".", ",") for hz, _ in notches[:6])
+        self.rf_notch_info.setText("" if not notches else "%d notch%s (kHz) : %s%s" % (len(notches), "s" if len(notches) > 1 else "", shown, "..." if len(notches) > 6 else ""))
+
+    def on_filters_reset(self):
+        """Tous les filtres coupés, réglages d'origine, largeur normale du mode (comme le « DSP RESET » des postes récents)."""
+        for box in (self.nb, self.bursts, self.nr, self.anf, self.anf_keyed, self.clean_side, self.deep_notch_on, self.contour_on, self.apf_on):
+            box.setChecked(False)
+        self.nb_thr.setValue(40); self.nr_level.setValue(18); self.agc_quiet.setValue(10)
+        if self.ready():
+            self.on_mode(self.radio.rx.mode)
+        self.note("Filtres coupés, largeur normale du mode")
 
     def on_mode(self, mode):
         self.mode_buttons[mode].setChecked(True)
@@ -2460,12 +2537,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def on_audio(self, *_):
         self.cfg["volume"] = self.volume.value() / 100.0
-        self.cfg["agc_speed"] = self.agc_speed.currentData()
+        self.cfg["agc_speed"], self.cfg["agc_quiet"] = self.agc_speed.currentData(), self.agc_quiet.value()
         if self.ready():
             rx = self.radio.rx
             rx.volume = 0.0 if self.mute.isChecked() else self.volume.value() / 100.0
             rx.squelch_db = float(self.squelch.value())
             rx.set_agc(self.agc.isChecked(), self.agc_speed.currentData())
+            rx.set_agc_quiet(self.agc_quiet.value())
             rx.stereo_enabled = self.stereo.isChecked()
             rx.set_am_sync(self.am_sync.isChecked(), self.anti_fading.isChecked())
             rx.set_binaural(self.binaural.isChecked())
@@ -3202,8 +3280,9 @@ class MainWindow(QtWidgets.QMainWindow):
             rx = self.radio.rx
             rx.set_nb(self.nb.isChecked(), self.nb_thr.value() / 10.0)
             rx.set_nr(self.nr.isChecked(), self.nr_method.currentData(), float(self.nr_level.value()))
-            rx.set_anf(self.anf.isChecked())
+            rx.set_anf(self.anf.isChecked(), self.anf_keyed.isChecked())
             rx.set_bursts(self.bursts.isChecked())
+            self.cfg["anf_keyed"] = self.anf_keyed.isChecked()
             rx.set_clean_side(self.clean_side.isChecked())
             self.cfg["bursts"], self.cfg["clean_side"] = self.bursts.isChecked(), self.clean_side.isChecked()
 
@@ -3500,6 +3579,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.anf_info.setText("Porteuses retirées : " + ", ".join("%.0f Hz" % f for f in found) if found else "Aucune porteuse fixe pour l'instant")
         else:
             self.anf_info.setText("")
+        keys = anf.tones if anf is not None and anf.keyed else []
+        if keys:
+            self.anf_info.setText((self.anf_info.text() + "\n" if anf.enabled else "") + "Morse retiré : " + ", ".join("%.0f Hz" % f for f in keys))
         for label, text in zip((self.bursts_info, self.clean_info), self._noise_status(rx)):
             if label.text() != text:
                 label.setText(text)

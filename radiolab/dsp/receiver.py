@@ -21,7 +21,7 @@ from .tetra_voice_pipeline import TetraVoicePipeline
 
 
 from .noise import NoiseBlanker, AutoNotch, SpectralNR
-from .parasites import BurstBlanker, CleanSideband
+from .parasites import BurstBlanker, CleanSideband, NoiseFloor
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 try:
@@ -82,6 +82,7 @@ class AGC:
     def __init__(self, fs, target=0.25, speed="medium", max_gain=1e4):
         self.fs, self.target, self.max_gain = fs, target, max_gain
         self.step = max(int(fs * 0.004), 1)                  # le gain est recalculé toutes les 4 ms
+        self.ceiling = np.inf                                # gain à ne pas dépasser : réglé sur le bruit de la bande
         self.gain = 1.0                                      # gain soutenu (celui du signal, hors claquements)
         self.enabled = True
         self.set_speed(speed)
@@ -117,7 +118,7 @@ class AGC:
         for i, pk in enumerate(peaks):
             sustained = min(pk, self.recent[0], self.recent[1])                # niveau tenu pendant trois pas
             self.recent = [self.recent[1], float(pk)]
-            want = min(self.target / max(float(sustained), 1e-9), self.max_gain)
+            want = min(self.target / max(float(sustained), 1e-9), self.max_gain, self.ceiling)
             if want < g:
                 g, hang = want, self.hang_steps
             elif hang > 0:
@@ -156,8 +157,10 @@ class Receiver:
         self.level_db = -150.0
         self.nr_method = "lsa"
         self.nr_enabled = self.anf_enabled = False
+        self.anf_keyed = False           # retire aussi le morse posé sur une voix
         self.nr_reduction_db = 18.0
         self.agc_enabled = True
+        self.agc_quiet_db = 10.0         # seuil de l'AGC : le bruit seul sort au moins à tant de dB sous la voix (0 = pas de seuil)
         self.agc_speed = "medium"        # "fast" (morse), "medium" ou "slow" (voix)
         self.stereo_enabled = True
         self.rds_enabled = True
@@ -191,6 +194,7 @@ class Receiver:
         self.contour_cfg = (False, 1500.0, 0.0, 800.0)         # en service, fréquence, gain, largeur
         self.apf_cfg = (False, 100.0, 12.0)                    # en service, largeur, gain ; toujours centré sur la note CW
         self.deep_notch_cfg = (False, 1000.0, 30.0)            # en service, fréquence, Q
+        self.rf_notches = []               # notchs posés sur la cascade : (écart à la fréquence d'accord en Hz, largeur)
         self.am_sync = False               # AM synchrone : démodulation par la porteuse reconstituée
         self.digi = None
         self.digi_error = ""                                   # pourquoi le décodeur a été arrêté (erreur, lenteur)
@@ -277,9 +281,12 @@ class Receiver:
                 self.nr_reduction_db = float(reduction_db)
             self._apply_audio_options()
 
-    def set_anf(self, enabled):
+    def set_anf(self, enabled, keyed=None):
+        """Notch automatique des porteuses ; `keyed` : aussi celui du morse qui brouille une voix."""
         with self.lock:
             self.anf_enabled = bool(enabled)
+            if keyed is not None:
+                self.anf_keyed = bool(keyed)
             self._apply_audio_options()
 
     def set_digi(self, kind, center=None, reverse=None, shift=None, fmt=None):
@@ -466,6 +473,23 @@ class Receiver:
                 self.agc.set_speed(self.agc_speed)
             self.agc.enabled = self.agc_enabled and self.mode not in ("NFM", "WFM")
 
+    def set_agc_quiet(self, db):
+        """Seuil de l'AGC : de combien de dB le bruit de la bande, seul, reste sous le niveau d'une station.  0 : pas de seuil."""
+        with self.lock:
+            self.agc_quiet_db = float(max(db, 0.0))
+
+    # Crête soutenue du bruit à l'entrée de l'AGC, pour un bruit de 1 par hertz et un filtre de 1 Hz (mesuré, mode par mode)
+    NOISE_PEAK, NOISE_PEAK_AM = 3.4, 1.5
+
+    def _agc_threshold(self):
+        """Gain au-delà duquel l'AGC ne ferait plus qu'amplifier le bruit de la bande."""
+        d = self.floor.density
+        if self.agc_quiet_db <= 0 or d is None or d <= 0:
+            self.agc.ceiling = np.inf
+            return
+        peak = (self.NOISE_PEAK_AM if self.mode == "AM" else self.NOISE_PEAK) * np.sqrt(d * max(self.hi - self.lo, 50.0))
+        self.agc.ceiling = self.agc.target * 10 ** (-self.agc_quiet_db / 20.0) / peak
+
     def set_contour(self, enabled, freq=1500.0, gain_db=0.0, width_hz=800.0):
         with self.lock:
             self.contour_cfg = (bool(enabled), float(freq), float(gain_db), float(width_hz))
@@ -560,6 +584,7 @@ class Receiver:
         m, fs1, fs2 = self.mode, self.fs1, self.fs2
         trans = MODES[m][2]
         self.bursts = None
+        self.floor = NoiseFloor(fs1, min(self.lo, self.hi), max(self.lo, self.hi))
         self.deemph = None
         if m in ("TETRA", "LORA_MESH", "LORA_APRS"):
             self.chan = self.post = None
@@ -589,8 +614,7 @@ class Receiver:
                                                   taps_for_transition(fs1, max(fs2 - 2 * edge, 500.0))), self.M2)
             else:
                 self.pre = None
-            ntaps = self.filter_order or taps_for_transition(fs2, trans)
-            self.chan = StreamFIR(bandpass_taps(self.lo, self.hi, fs2, ntaps, window=self.filter_window))
+            self.chan = StreamFIR(self._channel_taps())
             self.post = None
             # anti-fading : une voie par bande latérale, de part et d'autre de la porteuse
             n_sb = taps_for_transition(fs2, 150.0)
@@ -605,6 +629,44 @@ class Receiver:
             self.carrier = StreamFIR(lowpass_taps(25.0, fs2, taps_for_transition(fs2, 60.0)).astype(np.complex64))
             self.carrier_delay = np.zeros((len(self.carrier.taps) - 1) // 2, dtype=np.complex64)
             self.sync_locked = False
+
+    def _channel_taps(self):
+        """Filtre de canal, notchs compris (AM, BLU, CW).
+
+        Les notchs posés sur la cascade sont taillés dans le filtre lui-même : ils agissent avant la démodulation et l'AGC, d'un
+        seul côté de la porteuse en AM, et leur nombre ne coûte rien.  Un notch étroit demande un filtre plus long : le son est
+        alors retardé de 60 ms au plus."""
+        fs2 = self.fs2
+        ntaps = self.filter_order or taps_for_transition(fs2, MODES[self.mode][2])
+        cut = self._cuts()
+        if cut:
+            ntaps = max(ntaps, taps_for_transition(fs2, max(0.8 * min(w for _, w in cut), 42.0)))
+        taps = bandpass_taps(self.lo, self.hi, fs2, ntaps, window=self.filter_window)
+        for f, w in cut:
+            lo, hi = max(f - w / 2, self.lo), min(f + w / 2, self.hi)
+            taps = taps - bandpass_taps(lo, hi, fs2, ntaps, window=self.filter_window)
+        return taps
+
+    def _cuts(self):
+        """Notchs qui touchent le filtre actuel, en fréquence de canal ; ceux qui se chevauchent sont réunis."""
+        note = self.cw_pitch if self.mode == "CW" else 0.0
+        out = []
+        for f, w in sorted((f + note, w) for f, w in self.rf_notches):
+            if f + w / 2 <= self.lo or f - w / 2 >= self.hi:
+                continue
+            if out and f - w / 2 < out[-1][1]:
+                out[-1][1] = max(out[-1][1], f + w / 2)
+            else:
+                out.append([f - w / 2, f + w / 2])
+        return [((a + b) / 2, b - a) for a, b in out]
+
+    def set_rf_notches(self, notches):
+        """Notchs attachés à des fréquences reçues : liste de (écart à la fréquence d'accord en Hz, largeur en Hz)."""
+        with self.lock:
+            before = self._cuts()
+            self.rf_notches = [(float(f), float(w)) for f, w in notches]
+            if self.mode in ("AM", "LSB", "USB", "CW", "DSB") and self._cuts() != before:
+                self.chan.replace(self._channel_taps())
 
     def _apply_offset(self):
         shift = self.offset - (self.cw_pitch if self.mode == "CW" else 0.0)
@@ -622,10 +684,13 @@ class Receiver:
     def _apply_audio_options(self):
         narrow = self.mode != "WFM"
         self._apply_bursts()
-        had = self.anf.enabled
+        had = self.anf.enabled, self.anf.keyed
         self.anf.enabled = self.anf_enabled and self.mode in ("AM", "LSB", "USB", "DSB", "NFM")
-        if self.anf.enabled and not had:
+        self.anf.keyed = self.anf_keyed and self.mode in ("AM", "LSB", "USB", "DSB")
+        if (self.anf.enabled or self.anf.keyed) and had == (False, False):
             self.anf.reset()
+        elif not self.anf.keyed:
+            self.anf.forget_keys()
         was = self.nr.enabled
         self.nr.enabled = self.nr_enabled and narrow
         self.nr.method = self.nr_method if self.nr_method in SpectralNR.METHODS else "lsa"
@@ -659,6 +724,8 @@ class Receiver:
                 else:
                     self._feed_digi(z, self.fs1)
                 return self.resampler.process(np.zeros(len(z), dtype=np.float32))
+            if self.agc.enabled and self.agc_quiet_db > 0:
+                self.floor.update(z)
             bursts = self.bursts if self.bursts is not None and self.bursts.enabled else None
             if bursts is not None:
                 z, mark = bursts.mark(z)
@@ -730,6 +797,7 @@ class Receiver:
             a = self.deep_notch.process(a)          # notch profond avant AGC
             if self.level_db < self.squelch_db:
                 a = a * 0.0
+            self._agc_threshold()
             a = self.agc.process(a)
             a = np.clip(a * self.volume * (1.0 if self.agc.enabled else 0.5), -1.0, 1.0)
             return self.resampler.process(a.astype(np.float32))

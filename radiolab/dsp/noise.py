@@ -213,6 +213,15 @@ class AutoNotch:
     ON_DB, OFF_DB = 10.0, 6.0      # écart au voisinage pour retenir une porteuse, puis pour la garder
     STEADY = 0.4                   # le minimum doit atteindre 40 % de la moyenne : niveau constant
 
+    # Morse posé sur une voix (`keyed`) : la note s'interrompt sans cesse, mais elle sort toujours du même oscillateur.  Suivie
+    # pendant 2,5 s, sa phase reste celle d'une onde pure : ramenée à zéro hertz, elle s'additionne.  Celle d'une voix tourne au gré
+    # de l'intonation et s'annule.  La part qui s'additionne vaut, pour du morse, la part du temps où la clé est baissée (près de
+    # la moitié) ; pour une voix, quelques centièmes.
+    KEYED_S = 2.5
+    KEYED_ON, KEYED_OFF = 0.30, 0.20
+    KEYED_HOLD_S = 1.5             # une note reconnue le reste ce temps après le dernier signe
+    KEYED_REACH = 10               # le rabot s'étend au plus à ce nombre de points (12 Hz) de part et d'autre
+
     def __init__(self, fs):
         self.fs = float(fs)
         self.nfft = 1 << int(round(np.log2(self.fs * self.FRAME_S)))
@@ -222,7 +231,8 @@ class AutoNotch:
         self.norm = 0.5
         self.frames = max(int(round(self.MEMORY_S * self.fs / self.hop)), 4)
         self.half = max(int(round(self.WIDTH_HZ / (self.fs / self.nfft))), 4)
-        self.enabled = False
+        self.enabled = self.keyed = False
+        self.keyed_frames = int(round(self.KEYED_S * self.fs / self.hop))
         self.reset()
 
     def reset(self):
@@ -231,6 +241,8 @@ class AutoNotch:
         self.ola = np.zeros(self.nfft)
         self.pending = np.zeros(0)
         self.smooth = None
+        self.past = np.zeros((self.keyed_frames, nb), np.complex64)        # trames récentes, pour suivre la phase
+        self.forget_keys()                                         # keys : point de la FFT -> [trames restantes, Hz] ; tones : pour l'affichage
         self.ring = np.full((self.frames, nb), np.inf)             # puissances récentes : une ligne par trame
         self.at = 0
         self.seen = 0
@@ -242,6 +254,67 @@ class AutoNotch:
         h = self.half
         padded = np.concatenate([v[h:0:-1], v, v[-2:-h - 2:-1]])
         return np.median(np.lib.stride_tricks.sliding_window_view(padded, 2 * h + 1), axis=1)
+
+    def forget_keys(self):
+        self.past_at = self.past_seen = 0
+        self.past[:] = 0
+        self.keys, self.tones = {}, []
+
+    def coherence(self, k):
+        """Part de l'énergie récente des points `k` qui tient à une onde pure, et sa fréquence : (part, Hz)."""
+        n = self.keyed_frames
+        rows = np.roll(self.past, -self.past_at, axis=0)[:, k]
+        size = 4 * n
+        S = np.abs(np.fft.fft(rows, size, axis=0)) ** 2
+        best = S.argmax(axis=0)
+        part = S[best, np.arange(len(k))] / (n * np.sum(np.abs(rows) ** 2, axis=0) + 1e-30)
+        turn = best / size - k * self.hop / self.nfft              # tours par pas, comptés depuis le centre du point
+        turn -= np.round(turn)
+        return part, (k + turn * self.nfft / self.hop) * self.fs / self.nfft
+
+    def _find_keys(self):
+        """Cherche les notes de morse parmi les fréquences les plus fortes des dernières secondes."""
+        power = np.mean(np.abs(self.past) ** 2, axis=0)
+        ref = self._neighbourhood(power) + 1e-30
+        k = np.flatnonzero((power[1:-1] > 4.0 * ref[1:-1]) & (power[1:-1] >= power[:-2]) & (power[1:-1] > power[2:])) + 1
+        k = k[np.argsort(-power[k])][:12]
+        if len(k):
+            part, hz = self.coherence(k)
+            for i, p, f in zip(k, part, hz):
+                known = [j for j in self.keys if abs(j - i) <= 2]
+                if p > (self.KEYED_OFF if known else self.KEYED_ON):
+                    for j in known:
+                        del self.keys[j]
+                    self.keys[int(i)] = [int(self.KEYED_HOLD_S * self.fs / self.hop), float(f)]
+
+    def _keyed_gain(self, X, P):
+        """Gain qui rabote les notes de morse, ou None."""
+        self.past[self.past_at] = X
+        self.past_at = (self.past_at + 1) % self.keyed_frames
+        self.past_seen += 1
+        for j in [j for j, v in self.keys.items() if v[0] <= 0]:
+            del self.keys[j]
+        for v in self.keys.values():
+            v[0] -= 1
+        if self.past_seen >= self.keyed_frames // 2 and self.past_seen % 5 == 0:
+            self._find_keys()
+        self.tones = sorted(v[1] for v in self.keys.values())
+        if not self.keys:
+            return None
+        spots = list(self.keys)
+        mask = np.zeros(len(P), dtype=bool)
+        for s in spots:
+            mask[max(s - self.KEYED_REACH, 0):s + self.KEYED_REACH + 1] = True
+        now = self._neighbourhood(np.where(mask, 0.0, P)) * 2.0 + 1e-30
+        G = np.ones(len(P))
+        for s in spots:                                            # depuis la note, tant que ça dépasse du voisinage
+            for step in (-1, 1):
+                for j in range(self.KEYED_REACH + 1):
+                    i = s + step * j
+                    if not 0 <= i < len(P) or (j > 2 and P[i] <= now[i]):
+                        break
+                    G[i] = min(1.0, np.sqrt(now[i] / (P[i] + 1e-30)))
+        return G
 
     def _gain(self, P):
         self.smooth = P.copy() if self.smooth is None else 0.5 * self.smooth + 0.5 * P
@@ -267,7 +340,7 @@ class AutoNotch:
         return G
 
     def process(self, x):
-        if not self.enabled or len(x) == 0:
+        if not (self.enabled or self.keyed) or len(x) == 0:
             return x
         data = np.concatenate([self.pending, np.asarray(x, dtype=np.float64)])
         nframes = len(data) // self.hop
@@ -276,7 +349,11 @@ class AutoNotch:
             frame = np.concatenate([self.inbuf, data[f * self.hop:(f + 1) * self.hop]])
             self.inbuf = frame[self.hop:]
             X = np.fft.rfft(frame * self.win)
-            G = self._gain(X.real ** 2 + X.imag ** 2)
+            P = X.real ** 2 + X.imag ** 2
+            K = self._keyed_gain(X, P) if self.keyed else None
+            G = self._gain(P) if self.enabled else None
+            if K is not None:
+                G = K if G is None else np.minimum(G, K)
             self.ola += np.fft.irfft(X if G is None else X * G, self.nfft) * self.win
             out[f * self.hop:(f + 1) * self.hop] = self.ola[:self.hop] * self.norm
             self.ola = np.concatenate([self.ola[self.hop:], np.zeros(self.hop)])

@@ -1465,6 +1465,31 @@ def test_noise_panel(window, tmp_path):
     assert win._noise_status(rx)[0] == "Sans effet dans ce mode"
 
 
+def test_cascade_notches_and_filter_reset(window, tmp_path):
+    """Maj + clic pose un notch et le mémorise ; « Remise à zéro » coupe tous les filtres sauf ceux-là."""
+    win = window
+    path = tmp_path / "RadioLab_20260101_000000Z_7100000Hz_IQ.wav"
+    make_iq_file(path, seconds=1.0)
+    FileDialog.path = str(path)
+    win.open_file()
+    win.on_mode("USB")
+    win.on_rf_notch(7_101_500, 50)
+    assert len(win.cfg["rf_notches"]) == 1 and len(win.notch_marks) == 2 and "1 notch (kHz) : 7101" in win.rf_notch_info.text()
+    win.rf_notch_width.setValue(200)
+    win.on_rf_notch(7_102_200, 50)
+    assert [w for _, w in win.cfg["rf_notches"]] == [100.0, 200.0] and "2 notchs" in win.rf_notch_info.text()
+    rx = win.radio.rx
+    for box in (win.nb, win.nr, win.anf, win.anf_keyed, win.deep_notch_on, win.contour_on):
+        box.setChecked(True)
+    win.agc_quiet.setValue(0); win.bw.setValue(1500)
+    assert rx.anf.keyed and rx.agc_quiet_db == 0 and win.agc_quiet.value_label.text() == "aucun"
+    win.on_filters_reset()
+    assert not any((rx.nb.enabled, rx.nr.enabled, rx.anf.enabled, rx.anf.keyed, rx.deep_notch.enabled, rx.contour.enabled))
+    assert rx.agc_quiet_db == 10 and (rx.lo, rx.hi) == (100.0, 2800.0) and len(win.radio.notches) == 2
+    win.on_rf_notch_clear()
+    assert win.cfg["rf_notches"] == [] and win.notch_marks == [] and win.rf_notch_info.text() == "" and not rx.rf_notches
+
+
 def test_diagnostic_button_writes_a_report(window, tmp_path, monkeypatch):
     """Bouton « Diagnostic de lenteur » : un fichier de durées et de noms de fonctions, rien de ce qui est reçu."""
     monkeypatch.setattr(gui.os.path, "expanduser", lambda path: str(tmp_path))
@@ -1494,7 +1519,8 @@ def test_diagnostic_button_writes_a_report(window, tmp_path, monkeypatch):
     text = path.read_text(encoding="utf-8")
     for label in ("Calcul : interface", "Calcul : réception", "Minuterie de l'interface", "Mémoire", "airspy, 2.500 MS/s", "Fil « MainThread »"):
         assert label in text, text
-    assert "secret" not in text and str(tmp_path) not in text and "433" not in text
+    assert "secret" not in text and str(tmp_path) not in text
+    assert not any(f in text for f in ("433.9", "433,9", "433900"))                       # ni la fréquence écoutée
 
 
 def test_display_gives_way_to_reception(window):
