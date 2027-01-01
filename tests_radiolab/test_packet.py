@@ -229,6 +229,17 @@ def test_aprs_positions():
         assert aprs_position(info) is None, info
 
 
+def test_repeated_frame_names_the_relay_and_weather_is_translated():
+    """Le relais que l'on entend porte une étoile, et la météo est écrite en clair sous la trame."""
+    frame = bytearray(ax25_frame("F4WX-13", "APRS", ["F1ZZZ-3", "WIDE2-1"], "!4331.20N/00556.40E_220/004g005t045h65b10132")[:-2])
+    frame[20] |= 0x80                                                                            # bit « déjà répétée » de F1ZZZ-3
+    fcs = crc16_x25(bytes(frame))
+    lines, d = decode_audio(np.concatenate([np.zeros(2000), 0.3 * np.asarray(afsk_audio([bytes(frame) + bytes([fcs & 0xFF, fcs >> 8])], 1200, 1200.0, 2200.0, fs=AUDIO_FS)), np.zeros(2000)]))
+    assert lines == ["F4WX-13>APRS,F1ZZZ-3*,WIDE2-1:!4331.20N/00556.40E_220/004g005t045h65b10132\n"
+                     "    météo : 7,2 °C, 65 % d'humidité, 1013,2 hPa, vent sud-ouest 6 km/h, rafales 8"]
+    assert d.book.entries["F4WX-13"]["via"] == "F1ZZZ-3" and d.stations["F4WX-13"]["lat"] == 43.52
+
+
 def test_aprs_stations_for_the_map():
     """Le décodeur retient la dernière position de chaque station ; un paquet sans position n'y change rien."""
     frames = [ax25_frame("F4ABC-9", "APRS", ["WIDE1-1"], "!4925.00N/00105.00E>en route"),

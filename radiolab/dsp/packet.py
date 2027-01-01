@@ -19,6 +19,8 @@ import collections
 
 import numpy as np
 
+from .aprs import StationBook, aprs_position            # noqa: F401  (aprs_position : employé aussi sous ce nom)
+
 FLAG = [0, 1, 1, 1, 1, 1, 1, 0]      # 0x7E, transmis bit de poids faible d'abord
 
 
@@ -45,80 +47,33 @@ FCS_RESIDUE = 0xF0B8                   # crc16_x25 sans xorout sur trame + FCS v
 
 
 def parse_ax25(frame):
-    """Trame AX.25 (sans FCS) -> "SRC>DEST,PATH:info", ou None si malformée."""
+    """Trame AX.25 (sans FCS) -> "SRC>DEST,PATH:info", ou None si malformée.
+
+    Un « * » suit le dernier relais qui a déjà répété la trame : c'est lui que l'on entend."""
     if frame is None or len(frame) < 16:
         return None
-    addrs, i, saw_last = [], 0, False
+    addrs, i, saw_last, repeated = [], 0, False, 0
     while i + 7 <= len(frame):
         a = frame[i:i + 7]
         call = bytes((b >> 1) & 0x7F for b in a[:6]).decode("ascii", "replace").strip()
         ssid = (a[6] >> 1) & 0x0F
         addrs.append(call + ("-%d" % ssid if ssid else ""))
+        if len(addrs) > 2 and a[6] & 0x80:
+            repeated = len(addrs) - 1
         i += 7
         if a[6] & 1:
             saw_last = True
             break
     if not saw_last or len(addrs) < 2 or i + 2 > len(frame):
         return None
+    if repeated:
+        addrs[repeated] += "*"
     dest, src = addrs[0], addrs[1]
     path = addrs[2:]
     if frame[i] != 0x03:               # trame UI (APRS)
         return None
     info = frame[i + 2:].decode("latin-1")
     return "%s>%s%s:%s" % (src, dest, ("," + ",".join(path)) if path else "", info)
-
-
-def _base91(text):
-    value = 0
-    for ch in text:
-        if not 33 <= ord(ch) <= 124:
-            return None
-        value = value * 91 + ord(ch) - 33
-    return value
-
-
-def aprs_position(info):
-    """Position contenue dans un paquet APRS -> (latitude, longitude, symbole, commentaire), ou None.
-
-    Deux écritures sont lues :
-      - en clair :      « !4925.00N/00105.00E-texte »  degrés et minutes (ddmm.mmN, dddmm.mmE), encadrant
-                        les deux caractères du symbole ; un chiffre remplacé par une espace (position floue)
-                        est lu comme 0 ;
-      - compressée :    « !/5L!!<*e7>7P[texte »  4 caractères pour la latitude et 4 pour la longitude, en
-                        base 91 : lat = 90 - n / 380926, lon = -180 + n / 190463.
-    Le paquet commence par « ! » ou « = », ou par « / » ou « @ » suivi d'une heure de 7 caractères.
-    Non lues : les positions Mic-E (appareils portatifs), les objets et les trames météo sans position.
-    """
-    if not info or info[0] not in "!=/@":
-        return None
-    body = info[1:] if info[0] in "!=" else info[8:]
-    if len(body) >= 19 and body[0].isdigit():                # en clair
-        lat, table, lon, code = body[0:8], body[8], body[9:18], body[18]
-        try:
-            la = lat[:7].replace(" ", "0")
-            lo = lon[:8].replace(" ", "0")
-            if la[4] != "." or lo[5] != "." or lat[7] not in "NS" or lon[8] not in "EW":
-                return None
-            latitude = int(la[0:2]) + float(la[2:7]) / 60.0
-            longitude = int(lo[0:3]) + float(lo[3:8]) / 60.0
-        except ValueError:
-            return None
-        if lat[7] == "S":
-            latitude = -latitude
-        if lon[8] == "W":
-            longitude = -longitude
-        comment = body[19:]
-    elif len(body) >= 13 and (body[0] in "/\\" or "A" <= body[0] <= "Z" or "a" <= body[0] <= "j"):     # compressée
-        y, x = _base91(body[1:5]), _base91(body[5:9])
-        if y is None or x is None:
-            return None
-        latitude, longitude = 90.0 - y / 380926.0, -180.0 + x / 190463.0
-        table, code, comment = body[0], body[9], body[13:]
-    else:
-        return None
-    if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0) or (latitude == 0.0 and longitude == 0.0):
-        return None
-    return round(latitude, 5), round(longitude, 5), table + code, comment.strip()
 
 
 class _Slicer:
@@ -160,6 +115,7 @@ class AFSKDecoder:
         self._recent = collections.deque(maxlen=16)       # (trame, instant) : dédoublonnage entre trancheurs
         self.messages = []
         self.stations = {}              # indicatif -> dernière position APRS reçue (lat, lon, symbole, commentaire)
+        self.book = StationBook()       # toutes les stations entendues : position, météo, télémétrie, relais
         self.frames = 0                 # trames HDLC valides (FCS ok)
         self.history = collections.deque(maxlen=1500)   # niveaux en dB, pour l'affichage
         self.thr_db = None
@@ -261,17 +217,15 @@ class AFSKDecoder:
         self._recent.append((frame, when))
         self._last_frame_n = when
         self.frames += 1
-        head, _, info = text.partition(":")
-        where = aprs_position(info)
-        if where is not None:                                 # station APRS avec position : pour la carte
-            call = head.split(">")[0]
-            self.stations[call] = {"call": call, "lat": where[0], "lon": where[1], "symbol": where[2], "comment": where[3]}
+        st = self.book.add(text)
+        if st is not None and "lat" in st and st["fresh"]:    # station APRS avec position : pour la carte
+            self.stations[st["call"]] = {k: st[k] for k in ("call", "lat", "lon", "symbol", "comment")}
             while len(self.stations) > 500:
                 self.stations.pop(next(iter(self.stations)))
         self.messages.append(text)
         del self.messages[:-200]
         if self.emit:
-            self.emit(text + "\n")
+            self.emit(text + "\n" + (self.book.explain(st) if st is not None else ""))
 
 
 PacketDecoder = AFSKDecoder             # ancien nom
