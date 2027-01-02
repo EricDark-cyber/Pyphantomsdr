@@ -60,6 +60,8 @@ class Radio:
     RING_SAMPLES = 1 << 22                                # 1,7 s à 2,5 MS/s, 0,42 s à 10 MS/s : mémoire de la loupe du spectre
     HISTORY_BYTES = 512 * 1024 * 1024                     # mémoire maximale du TimeShift
 
+    MAX_NOTCHES = 64
+
     def __init__(self, audio_factory=None):
         self.audio_factory = audio_factory or NullAudio
         self.source = None
@@ -76,6 +78,7 @@ class Radio:
         self.delay_s = 0.0
         self.history = collections.deque()
         self.history_samples = 0
+        self.notches = []                 # notchs posés sur la cascade : (fréquence reçue en Hz, largeur en Hz)
         self.invert_iq = False            # spectre inversé (certains convertisseurs retournent la bande)
         self.remove_dc = False            # supprime la raie parasite au centre du spectre
         self._dc = 0j
@@ -122,7 +125,8 @@ class Radio:
                       "raw_output", "notches", "bass_db", "treble_db", "pocsag_messages",
                       "digi_kind", "digi_center", "digi_reverse", "digi_shift", "digi_text", "cw_wpm", "cw_threshold_db",
                       "cw_pitch", "am_sync", "anti_fading", "binaural", "filter_window", "filter_order",
-                      "clean_side", "bursts_enabled", "contour_cfg", "apf_cfg", "deep_notch_cfg"):
+                      "clean_side", "bursts_enabled", "contour_cfg", "apf_cfg", "deep_notch_cfg",
+                      "anf_keyed", "agc_quiet_db"):
                 setattr(self.rx, k, getattr(old, k))
             self.rx.nb.enabled, self.rx.nb.threshold = old.nb.enabled, old.nb.threshold
             try:
@@ -132,6 +136,7 @@ class Radio:
                 self.rx.set_mode("USB")
         self.center_hz = float(source.center_hz)
         self.vfo_hz = self.center_hz
+        self.place_notches()
         self.clear_history()
         if self.rx2 is not None:
             mode2 = self.rx2.mode
@@ -177,6 +182,7 @@ class Radio:
             self.set_source(src)
             self.center_hz, self.vfo_hz = center, vfo
             self.rx.set_offset(vfo - center)
+            self.place_notches()
 
     def start(self):
         if self.running or self.source is None:
@@ -383,8 +389,31 @@ class Radio:
             self.clear_history()                          # l'ancien enregistrement n'est plus à la bonne fréquence
         self.vfo_hz = float(vfo_hz)
         self.rx.set_offset(self.vfo_hz - self.center_hz)
+        self.place_notches()
         if self.rx2 is not None:
             self.tune2(self.vfo2_hz)
+
+    # ----------------------------------------------- notchs posés sur la cascade
+    def place_notches(self):
+        """Donne au récepteur les notchs, attachés à des fréquences reçues, pour l'accord du moment."""
+        self.rx.set_rf_notches([(hz - self.vfo_hz, width) for hz, width in self.notches])
+
+    def toggle_notch(self, hz, width_hz=100.0, reach_hz=50.0):
+        """Pose un notch sur la raie la plus nette à moins de reach_hz de `hz`, ou retire celui qui s'y trouve.
+
+        Rend ("posé" ou "retiré", fréquence en Hz)."""
+        near = [n for n in self.notches if abs(n[0] - hz) <= max(0.5 * n[1], reach_hz)]
+        if near:
+            gone = min(near, key=lambda n: abs(n[0] - hz))
+            self.notches.remove(gone)
+            self.place_notches()
+            return "retiré", gone[0]
+        found = self.measure_carrier(hz, max(reach_hz, 30.0))
+        if found is not None and found[1] >= 10.0:
+            hz = found[0]
+        self.notches = sorted(self.notches + [(float(hz), float(width_hz))])[:self.MAX_NOTCHES]
+        self.place_notches()
+        return "posé", float(hz)
 
     def set_center(self, center_hz):
         if self.source.kind != "file":

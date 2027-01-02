@@ -122,6 +122,8 @@ se donne avec `--rate` (un .cf32 n'a pas d'en-tête) ou est demandé à l'ouvert
   (largeur), et entre le décodeur et le spectre (hauteur). La hauteur est retenue pour chaque décodeur.
 - **▶ Airspy** : démarre le récepteur (ctypes sur `airspy.dll`). **Ouvrir un fichier I/Q…** : rejoue un
   enregistrement WAV I/Q ou **.cf32 de SDR#** (le débit est demandé à l'ouverture d'un .cf32).
+- **Maj + clic sur le spectre/cascade** : pose un notch sur la raie visée, ou le retire (bande rouge). Il reste attaché à sa
+  fréquence et il est mémorisé.
 - **Clic sur le spectre/cascade** : accorde. **Molette** : pas ; **Ctrl+molette** : zoom. Le plan de
   bandes colore le spectre (amateur/radio/aéro/divers).
 - **Modes** : AM, NFM, WFM, USB, LSB, CW, DSB, RAW, TETRA ; AM synchrone + anti-fading, binaural, note CW.
@@ -868,9 +870,12 @@ qui ressemble à la voix contre tout le reste (parasites restants ET voix abîm�
 | **NB secteur** | Efface les bouffées de 0,3 à 2 ms des alimentations, variateurs et lignes, puis rebouche les trous par prédiction. Les repère hors du canal écouté, sur les fréquences les plus calmes du moment : une voix, même forte, ne le déclenche pas. Se met en veille si la bande est trop pleine pour juger. AM, BLU, CW. Son retardé de 10 ms. | Bouffées de 1,2 ms à 100/s : voix BLU de 0 à 18 dB, AM de -1 à 12 dB (le NB ordinaire n'y change rien). Entre deux stations AM 40 dB plus fortes à 9 kHz : de 0 à 14 dB. Sans bouffée : rien de changé. |
 | **AM : côté le plus propre** | Une émission AM porte deux fois la même voix. Pour chaque fréquence, garde le côté de la porteuse le moins parasité ; additionne les deux quand ils disent la même chose. Son retardé de 80 ms. | Voix 10 dB plus forte qui déborde d'un côté : de -7 à 22 dB. Sifflement d'un côté : de -7 à 24 dB. Station AM à 5 kHz, 10 dB plus forte : de 2 à 23 dB. Souffle égal des deux côtés : aucun gain. |
 | **ANF**, notch automatique | Retire toute porteuse fixe et permanente (une demi-seconde suffit pour la reconnaître) ; affiche les fréquences retirées. | Sifflement 10 dB plus fort que la voix : affaibli de 38 dB, voix de -10 à 15 dB. Voix seule ou morse : rien de changé. |
+| **ANF morse** | Retire le morse posé sur une voix, en BLU et en AM. Le reconnaît à sa phase : suivie 2,5 s, celle d'un oscillateur s'additionne, celle d'une voix s'annule. Ne rabote que ce qui dépasse du voisinage : la voix passe entre les signes. Son retardé de 60 ms. | Morse 16 dB plus fort que la voix : de -12 à 11 dB ; deux stations : de -8 à 7 dB ; 35 mots/min : de -6 à 18 dB. Voix seule : rien de changé. À couper sur du chant ou de la musique (note tenue plus d'une seconde) ; sans effet si l'émission dérive de 1 Hz par seconde ou plus. |
+| **Notchs de la cascade** | Maj + clic. Autant qu'on veut, taillés dans le filtre de canal : avant la démodulation et l'AGC, d'un seul côté de la porteuse en AM. Son retardé de 60 ms au plus. | Largeur 100 Hz : plus de 75 dB à 10 Hz du centre, rien à 80 Hz. Trois sifflements : voix de -14 à 10 dB. |
 | **NR**, réduction de bruit | Gain par fréquence (MMSE-LSA, Wiener ou soustraction spectrale). Inchangée. | +5,7 dB sur une voix à 0 dB de rapport signal/bruit, +11,5 dB sur du morse. |
 | **Notch AGC (profond)** | Deux coupe-bande manuels à la suite, avant l'AGC. Largeur = fréquence / Q. | Q = 30 à 1000 Hz : 29 dB à 3 Hz, 3 dB à 25 Hz, rien à 100 Hz. |
 | **AGC** | Suit le niveau soutenu, maintient le gain puis le remonte à vitesse constante ; trois vitesses (rapide, moyenne, lente). Un claquement est écrêté sans faire baisser le gain. Son retardé de 4 ms : aucun dépassement. | Remontée du bruit entre deux mots : 5,6 dB (moyenne), 3,8 dB (lente). |
+| **Souffle sous la voix** (seuil de l'AGC, section Radio) | Mesure le bruit de la bande à côté du canal, et empêche l'AGC de l'amplifier jusqu'au niveau d'une station quand personne ne parle. 10 dB au départ, 0 pour l'ancien comportement. | Deux secondes après la voix, souffle par rapport à elle : de +4 à -5 dB ; avec la NR, de +3 à -21 dB (l'AGC annulait la NR dans les silences). Voix à 5 dB du bruit : 1 dB de moins. |
 
 Ce que ces filtres remplacent, et pourquoi (mêmes mesures, version précédente) :
 
@@ -884,6 +889,16 @@ Ce que ces filtres remplacent, et pourquoi (mêmes mesures, version précédente
   retirés. Les deux premiers étaient un même passe-bas coupant à 305 Hz, mélangé au signal (-3,6 dB sur
   une voix à 12 dB) ; le troisième n'avait rien de neuronal : un passe-bas coupant à 110 Hz (-12 dB).
   La méthode « Adaptatif LMS » de la NR (+0,6 dB, -1,6 dB sur un bon signal) a quitté le menu.
+
+« Remise à zéro des filtres » coupe d'un coup tout ce panneau et « Tonalité » (l'équivalent du DSP RESET des postes Yaesu).
+
+Comparaison avec un FT-710, d'après le rapport de mesures d'Adam Farson (VA7OJ), <https://www.qsl.net/ab4oj/test/docs/ft710notes.pdf> :
+
+| | FT-710 | PyPhantom |
+|---|---|---|
+| Flancs du filtre BLU 2,4 kHz (largeur à -60 dB / à -6 dB) | 1,29 | 1,08 |
+| Filtre CW 500 Hz / 250 Hz | 1,46 / 1,40 | 1,19 / 1,38 |
+| Notch : atténuation | 85 dB (large de 340 Hz), 59 dB (80 Hz) | plus de 75 dB (100 Hz) |
 
 « Anti-fading » (section Radio) fait le contraire de « côté le plus propre » : il garde la bande latérale la plus **forte**.
 C'est utile quand l'une s'évanouit, mais si une station déborde d'un côté, c'est elle qu'il choisit (voix de -7 à -12 dB).

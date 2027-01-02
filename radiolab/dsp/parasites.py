@@ -189,6 +189,38 @@ class BurstBlanker:
         return out
 
 
+class NoiseFloor:
+    """Bruit de la bande, mesuré en continu à côté du canal écouté, sur les fréquences les plus calmes.
+
+    Sert à l'AGC : elle sait ainsi ce qui n'est que du bruit, même quand une station parle sans arrêt."""
+    SIZE, EVERY_S, KEEP = 1024, 0.08, 25                          # une mesure toutes les 80 ms, médiane sur 2 s
+    REACH_HZ, CALM = 15e3, 0.3
+
+    def __init__(self, fs, lo, hi):
+        self.fs = float(fs)
+        f = np.fft.fftfreq(self.SIZE, 1 / self.fs)
+        margin = 4 * self.fs / self.SIZE
+        self.bins = np.flatnonzero((np.abs(f) < min(self.REACH_HZ, 0.3 * self.fs)) & ((f < lo - margin) | (f > hi + margin)))
+        self.win = np.hanning(self.SIZE + 1)[:-1].astype(np.float32)
+        self.scale = 1.0 / (-np.log(1.0 - self.CALM) * self.fs * np.sum(self.win ** 2))       # quantile d'une loi exponentielle -> puissance par hertz
+        self.reset()
+
+    def reset(self):
+        self.recent, self.since = [], 1e9
+        self.density = None                                       # puissance par hertz, ou None tant que rien n'est mesuré
+
+    def update(self, z):
+        self.since += len(z) / self.fs
+        if self.since < self.EVERY_S or len(z) < self.SIZE or len(self.bins) < 40:
+            return
+        self.since = 0.0
+        X = np.fft.fft(z[-self.SIZE:] * self.win)[self.bins]
+        P = X.real ** 2 + X.imag ** 2
+        k = int(self.CALM * len(P))
+        self.recent = (self.recent + [float(np.partition(P, k)[k])])[-self.KEEP:]
+        self.density = float(np.median(self.recent)) * self.scale
+
+
 class CleanSideband:
     """AM : pour chaque fréquence audio, garde la bande latérale la moins parasitée.
 
@@ -255,4 +287,4 @@ class CleanSideband:
         return out.astype(np.float32)
 
 
-__all__ = ["BurstBlanker", "CleanSideband", "interpolate"]
+__all__ = ["BurstBlanker", "CleanSideband", "NoiseFloor", "interpolate"]
