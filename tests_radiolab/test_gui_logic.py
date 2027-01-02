@@ -124,8 +124,8 @@ def test_gui_with_file(window, tmp_path):
     win.freq.setValue(9_000_000); assert win.freq.value() == int(7_100_000 + 0.48 * 250000)   # borné au fichier
     win.nb.setChecked(True); win.nr.setChecked(True); win.anf.setChecked(True); win.nr_level.setValue(24)
     assert r.rx.nb.enabled and r.rx.nr.enabled and r.rx.anf.enabled and r.rx.nr.reduction_db == 24
-    win.nr_method.setCurrentIndex(1); assert r.rx.nr.method == "wiener" and r.rx.nr.enabled
-    assert [key for _, key in win.nr_method.items] == ["lsa", "wiener", "specsub"]
+    win.nr_method.setCurrentIndex(win.nr_method.findData("wiener")); assert r.rx.nr.method == "wiener" and r.rx.nr.enabled
+    assert [key for _, key in win.nr_method.items] == ["lsa", "rnn", "wiener", "specsub"]
     for gone in ("kalman_nr", "ekf_enable", "neural_nr", "kalman_q", "kalman_r"):      # retirés : ils dégradaient la voix (mesuré)
         assert gone not in vars(win), gone
     assert win.agc_speed.currentData() == "medium" and r.rx.agc.speed == "medium"
@@ -1431,6 +1431,7 @@ def test_noise_panel(window, tmp_path):
     """Panneau anti-bruit : valeur à côté des curseurs, état des filtres, et réglages gardés au changement de mode."""
     win = window
     assert win.nb_thr.value_label.text() == "x 4,0" and win.nr_level.value_label.text() == "18 dB"
+    win.nr_method.setCurrentIndex(win.nr_method.findData("rnn"))
     win.nb_thr.setValue(55); win.nr_level.setValue(12)
     assert win.nb_thr.value_label.text() == "x 5,5" and win.nr_level.value_label.text() == "12 dB"
     assert "Anti-bruit" in win.panels.headers and "Tonalité (voix et morse)" in win.panels.headers
@@ -1440,6 +1441,12 @@ def test_noise_panel(window, tmp_path):
     win.open_file()
     rx = win.radio.rx
     win.on_mode("LSB")
+    win.nr.setChecked(True)
+    assert rx.neural is not None and rx.neural.reduction_db == 12 and (win.cfg["nr_method"], win.cfg["nr_level"]) == ("rnn", 12)
+    win.on_mode("CW")
+    assert rx.neural is None and rx.nr.enabled                    # le réseau effacerait le morse
+    win.on_mode("LSB")
+    win.nr.setChecked(False)
     win.deep_notch_on.setChecked(True); win.contour_on.setChecked(True); win.bursts.setChecked(True)
     for mode in ("USB", "AM"):
         win.on_mode(mode)

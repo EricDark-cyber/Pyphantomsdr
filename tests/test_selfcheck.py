@@ -74,7 +74,9 @@ def test_build_script_checks_everything():
     for venv in (".venv", ".venv39"):                      # même Python pour lancer et pour fabriquer
         assert venv + "\\Scripts\\python.exe" in bat and venv + "\\Scripts\\python.exe" in launcher
     assert "*.bat text eol=crlf" in _read(".gitattributes")
-    assert "JS8CALL-COPYING.txt" in _read("PyPhantom.spec")
+    for name in ("JS8CALL-COPYING.txt", "rnnoise_v01.npz", "RNNOISE-COPYING.txt"):
+        assert name in _read("PyPhantom.spec")
+        assert os.path.isfile(os.path.join(REPO, "radiolab", "dsp", name))
 
 
 def test_spec_embeds_the_runtime_airspy_needs(tmp_path, monkeypatch):
