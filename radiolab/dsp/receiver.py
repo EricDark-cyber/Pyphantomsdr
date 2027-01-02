@@ -22,6 +22,7 @@ from .tetra_voice_pipeline import TetraVoicePipeline
 
 from .noise import NoiseBlanker, AutoNotch, SpectralNR
 from .parasites import BurstBlanker, CleanSideband, NoiseFloor
+from .rnnoise import FS as NEURAL_FS, NeuralNR
 from .fmradio import StereoPilot, RDSDecoder, ToneDetector
 from .digital import DCSDetector, Pocsag
 try:
@@ -87,6 +88,11 @@ class AGC:
         self.enabled = True
         self.set_speed(speed)
         self.reset()
+        self.acquire()
+
+    def acquire(self, seconds=0.25):
+        """Nouvelle station : le gain prend tout de suite la valeur qu'il lui faut, au lieu d'y monter à vitesse constante."""
+        self.fresh = int(seconds * self.fs / self.step)
 
     def set_speed(self, speed):
         self.speed = speed if speed in self.SPEEDS else "medium"
@@ -119,7 +125,10 @@ class AGC:
             sustained = min(pk, self.recent[0], self.recent[1])                # niveau tenu pendant trois pas
             self.recent = [self.recent[1], float(pk)]
             want = min(self.target / max(float(sustained), 1e-9), self.max_gain, self.ceiling)
-            if want < g:
+            if self.fresh > 0:
+                self.fresh -= 1
+                g, hang = want, self.hang_steps
+            elif want < g:
                 g, hang = want, self.hang_steps
             elif hang > 0:
                 hang -= 1
@@ -159,6 +168,7 @@ class Receiver:
         self.nr_enabled = self.anf_enabled = False
         self.anf_keyed = False           # retire aussi le morse posé sur une voix
         self.nr_reduction_db = 18.0
+        self.neural = None               # réduction de bruit neuronale, créée quand la méthode « rnn » est choisie
         self.agc_enabled = True
         self.agc_quiet_db = 10.0         # seuil de l'AGC : le bruit seul sort au moins à tant de dB sous la voix (0 = pas de seuil)
         self.agc_speed = "medium"        # "fast" (morse), "medium" ou "slow" (voix)
@@ -249,6 +259,9 @@ class Receiver:
     def set_offset(self, offset_hz):
         """Écart entre la fréquence écoutée et la fréquence centrale du récepteur."""
         with self.lock:
+            if abs(float(offset_hz) - self.offset) > 1000.0:       # autre station : porteuse et gain sont à mesurer de nouveau
+                self.settling = int(0.1 * self.fs2)
+                self.agc.acquire()
             self.offset = float(offset_hz)
             self._apply_offset()
 
@@ -276,7 +289,7 @@ class Receiver:
         with self.lock:
             self.nr_enabled = bool(enabled)
             if method is not None:
-                self.nr_method = method if method in SpectralNR.METHODS else "lsa"
+                self.nr_method = method if method in SpectralNR.METHODS + ("rnn",) else "lsa"
             if reduction_db is not None:
                 self.nr_reduction_db = float(reduction_db)
             self._apply_audio_options()
@@ -542,6 +555,7 @@ class Receiver:
         self.fs2 = self.fs1 / self.M2                       # débit audio interne
         self.prev = np.zeros(1, dtype=np.complex64)         # dernier échantillon (démodulation FM)
         self.dc = 0.0
+        self.settling = int(0.1 * self.fs2)                        # AM : courte mise au silence, le temps de mesurer la porteuse
         self._build_channel()
         self.anf = AutoNotch(self.fs2)
         self.nr = SpectralNR(self.fs2)
@@ -681,6 +695,10 @@ class Receiver:
             b.reset()
         b.enabled, b.threshold = on, self.nb.threshold
 
+    VOICE_MODES = ("AM", "LSB", "USB", "DSB", "NFM")              # modes où le réseau de neurones a un sens : il n'a appris que la voix
+    NEURAL_FIRST_DB = 9.0
+    VOICE_LEVEL = 0.056                                           # niveau efficace d'une voix à la sortie de l'AGC
+
     def _apply_audio_options(self):
         narrow = self.mode != "WFM"
         self._apply_bursts()
@@ -695,6 +713,14 @@ class Receiver:
         self.nr.enabled = self.nr_enabled and narrow
         self.nr.method = self.nr_method if self.nr_method in SpectralNR.METHODS else "lsa"
         self.nr.reduction_db = self.nr_reduction_db
+        if self.nr.enabled and self.nr_method == "rnn" and self.mode in self.VOICE_MODES and self.audio_rate == NEURAL_FS:
+            # Le réseau travaille mieux sur un souffle déjà réduit de moitié (mesuré sur de vraies voix)
+            self.nr.reduction_db = min(self.NEURAL_FIRST_DB, self.nr_reduction_db)
+            if self.neural is None:
+                self.neural = NeuralNR()
+            self.neural.reduction_db = self.nr_reduction_db
+        else:
+            self.neural = None
         if self.nr.enabled and not was:
             self.nr.reset()
         self.fx.configure(self.notches if narrow else (), self.bass_db, self.treble_db)
@@ -777,7 +803,11 @@ class Receiver:
                         a = self._am_clean(z)
                     else:
                         env = self._am_sync(z) if self.am_sync else np.abs(z)
-                        if len(env):
+                        if self.settling > 0 and len(env):    # la porteuse vient d'arriver : l'AGC la prendrait pour un son très
+                            self.settling -= len(env)         # fort et couperait la voix pendant deux secondes
+                            self.dc = float(env[len(env) // 2:].mean())
+                            env = np.full(len(env), self.dc)
+                        elif len(env):
                             self.dc += 0.1 * (float(env.mean()) - self.dc)
                         a = (env - self.dc).astype(np.float32)
                     if self.digi is not None:                # ACARS
@@ -799,7 +829,12 @@ class Receiver:
                 a = a * 0.0
             self._agc_threshold()
             a = self.agc.process(a)
-            a = np.clip(a * self.volume * (1.0 if self.agc.enabled else 0.5), -1.0, 1.0)
+            if not self.agc.enabled:
+                a = a * 0.5
+            if self.neural is not None:                          # après l'AGC : le réseau reçoit toujours la voix au même niveau
+                a = self.neural.process(self.resampler.process(a.astype(np.float32)), self.VOICE_LEVEL if self.agc.enabled else None)
+                return np.clip(a * self.volume, -1.0, 1.0).astype(np.float32)
+            a = np.clip(a * self.volume, -1.0, 1.0)
             return self.resampler.process(a.astype(np.float32))
 
     def _carrier(self, z):

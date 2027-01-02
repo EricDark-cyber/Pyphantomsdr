@@ -22,7 +22,7 @@ def main(argv=None):
     p.add_argument("--mode", default="USB", choices=sorted(MODES))
     p.add_argument("--nb", action="store_true", help="noise blanker")
     p.add_argument("--nr", action="store_true", help="réduction de bruit")
-    p.add_argument("--nr-method", default="lsa", choices=["lsa", "wiener", "specsub", "lms"])
+    p.add_argument("--nr-method", default="lsa", choices=["lsa", "rnn", "wiener", "specsub"])
     p.add_argument("--nr-level", type=float, default=18.0, help="réduction maximale en dB")
     p.add_argument("--anf", action="store_true", help="notch automatique")
     p.add_argument("--rate", type=float, default=None,

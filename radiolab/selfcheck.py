@@ -144,6 +144,13 @@ def check_rest():
     def gui():
         importlib.import_module("radiolab.gui")
 
+    def neural():
+        import numpy as np
+        from radiolab.dsp.rnnoise import NeuralNR
+        hiss = np.convolve(np.random.default_rng(1).standard_normal(72000), np.hanning(32), "same") * 0.01     # grave, comme un souffle de radio
+        left = float(np.std(NeuralNR().process(hiss, 0.056)[48000:]) / np.std(hiss))
+        return None if 0 < left < 0.3 else "ne réduit pas le bruit (%.2f)" % left
+
     def maps():
         from radiolab import mapwindow
         folder = os.path.join(mapwindow.PACKAGE, "assets")
@@ -162,6 +169,7 @@ def check_rest():
             return "airspy.dll ne contient pas airspy_open"
 
     attempt("Interface", gui)
+    attempt("Réduction de bruit neuronale", neural)
     attempt("Cartes : pages", maps)
     attempt("Cartes : navigateur Qt", web)
     attempt("Son (PortAudio)", sound)

@@ -782,6 +782,9 @@ projet JS8Call, distribué sous GNU GPL version 3 ou version ultérieure. Les no
 complet de la licence sont dans `radiolab/dsp/JS8CALL-NOTICE.md` et
 `radiolab/dsp/JS8CALL-COPYING.txt` ; les autres fichiers conservent leur licence d'origine.
 
+**Licence RNNoise.** La réduction de bruit par réseau de neurones est une récriture en NumPy de RNNoise v0.1, dont elle
+reprend le réseau entraîné. Licence BSD à trois clauses, texte dans `radiolab/dsp/RNNOISE-COPYING.txt`.
+
 **Protection du son.** Si un décodeur lève une erreur, ou prend durablement plus de 1,5 fois le
 temps réel, lui seul est arrêté ; la ligne d'état dit pourquoi et la réception continue. Il
 suffit de le resélectionner pour le relancer.
@@ -872,6 +875,7 @@ qui ressemble à la voix contre tout le reste (parasites restants ET voix abîm�
 | **ANF**, notch automatique | Retire toute porteuse fixe et permanente (une demi-seconde suffit pour la reconnaître) ; affiche les fréquences retirées. | Sifflement 10 dB plus fort que la voix : affaibli de 38 dB, voix de -10 à 15 dB. Voix seule ou morse : rien de changé. |
 | **ANF morse** | Retire le morse posé sur une voix, en BLU et en AM. Le reconnaît à sa phase : suivie 2,5 s, celle d'un oscillateur s'additionne, celle d'une voix s'annule. Ne rabote que ce qui dépasse du voisinage : la voix passe entre les signes. Son retardé de 60 ms. | Morse 16 dB plus fort que la voix : de -12 à 11 dB ; deux stations : de -8 à 7 dB ; 35 mots/min : de -6 à 18 dB. Voix seule : rien de changé. À couper sur du chant ou de la musique (note tenue plus d'une seconde) ; sans effet si l'émission dérive de 1 Hz par seconde ou plus. |
 | **Notchs de la cascade** | Maj + clic. Autant qu'on veut, taillés dans le filtre de canal : avant la démodulation et l'AGC, d'un seul côté de la porteuse en AM. Son retardé de 60 ms au plus. | Largeur 100 Hz : plus de 75 dB à 10 Hz du centre, rien à 80 Hz. Trois sifflements : voix de -14 à 10 dB. |
+| **NR, réseau de neurones** | RNNoise (Mozilla, Xiph.Org) : un petit réseau qui a appris ce qu'est une voix. Précédé de la NR classique à 9 dB. AM, BLU et FM étroite ; en CW la NR classique prend le relais, car il efface le morse et la musique. Son retardé de 20 ms. | Neuf vraies voix dans le souffle, BLU : intelligibilité estimée (STOI) de 0,65 à 0,76 à 0 dB, de 0,73 à 0,83 à 6 dB ; la NR classique donne 0,68 et 0,77. Bon signal (20 dB) : rien de perdu. 5 % d'un cœur. |
 | **NR**, réduction de bruit | Gain par fréquence (MMSE-LSA, Wiener ou soustraction spectrale). Inchangée. | +5,7 dB sur une voix à 0 dB de rapport signal/bruit, +11,5 dB sur du morse. |
 | **Notch AGC (profond)** | Deux coupe-bande manuels à la suite, avant l'AGC. Largeur = fréquence / Q. | Q = 30 à 1000 Hz : 29 dB à 3 Hz, 3 dB à 25 Hz, rien à 100 Hz. |
 | **AGC** | Suit le niveau soutenu, maintient le gain puis le remonte à vitesse constante ; trois vitesses (rapide, moyenne, lente). Un claquement est écrêté sans faire baisser le gain. Son retardé de 4 ms : aucun dépassement. | Remontée du bruit entre deux mots : 5,6 dB (moyenne), 3,8 dB (lente). |
@@ -885,10 +889,16 @@ Ce que ces filtres remplacent, et pourquoi (mêmes mesures, version précédente
   rien (-10 dB) ; son essai utilisait du bruit blanc à la place d'une voix, et passait ;
 - l'AGC remontait le gain dès le début d'un silence : +14 dB de bruit entre deux mots, et une pointe à 25
   fois la cible quand un signal montait brusquement ;
-- « Filtre de Kalman », « Filtre de Kalman étendu (EKF) » et « Débruitage neuronal (RNNoise) » ont été
-  retirés. Les deux premiers étaient un même passe-bas coupant à 305 Hz, mélangé au signal (-3,6 dB sur
+- « Filtre de Kalman », « Filtre de Kalman étendu (EKF) » et l'ancien « Débruitage neuronal (RNNoise) » ont été
+  retirés (le réseau proposé aujourd'hui est, lui, le vrai). Les deux premiers étaient un même passe-bas coupant à 305 Hz, mélangé au signal (-3,6 dB sur
   une voix à 12 dB) ; le troisième n'avait rien de neuronal : un passe-bas coupant à 110 Hz (-12 dB).
   La méthode « Adaptatif LMS » de la NR (+0,6 dB, -1,6 dB sur un bon signal) a quitté le menu.
+
+Ces filtres ont aussi été passés sur neuf voix réelles (lecture, discours, chiffres dictés en anglais par six personnes) : sans
+parasite, aucun n'abîme la voix, et les gains sont ceux du tableau.
+
+À chaque changement de station, l'AGC prend tout de suite le bon gain : la voix s'entend dès la première demi-seconde, même si
+la station est 45 dB plus faible que la précédente (il fallait environ deux secondes).
 
 « Remise à zéro des filtres » coupe d'un coup tout ce panneau et « Tonalité » (l'équivalent du DSP RESET des postes Yaesu).
 

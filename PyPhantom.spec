@@ -7,6 +7,8 @@ from PyInstaller.utils.hooks import collect_all
 datas = [(os.path.join("radiolab", "assets"), os.path.join("radiolab", "assets"))]      # pages des cartes
 # le décodeur JS8 est adapté de JS8Call (GPL v3) : sa licence accompagne le programme
 datas += [(os.path.join("radiolab", "dsp", name), os.path.join("radiolab", "dsp")) for name in ("JS8CALL-COPYING.txt", "JS8CALL-NOTICE.md")]
+# réseau de neurones de la réduction de bruit (RNNoise, licence BSD) : ses poids et sa licence
+datas += [(os.path.join("radiolab", "dsp", name), os.path.join("radiolab", "dsp")) for name in ("rnnoise_v01.npz", "RNNOISE-COPYING.txt")]
 binaries = []
 hiddenimports = []
 for pkg in ("pyqtgraph", "sounddevice", "PySide6"):

@@ -49,7 +49,7 @@ class FreqSpin(QtWidgets.QSpinBox):
             self.setValue(snap(self.value(), self.grid, steps))
         else:
             self.setValue(int(round(self.value() + steps * self.grid)))
-NR_METHODS = [("MMSE-LSA (recommandé)", "lsa"), ("Wiener", "wiener"),
+NR_METHODS = [("MMSE-LSA (voix et morse)", "lsa"), ("Réseau de neurones (voix seule)", "rnn"), ("Wiener", "wiener"),
               ("Soustraction spectrale", "specsub")]
 AGC_SPEEDS = [("Rapide (morse)", "fast"), ("Moyenne", "medium"), ("Lente (voix)", "slow")]
 

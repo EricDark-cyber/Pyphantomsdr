@@ -1408,8 +1408,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.nr_method = QtWidgets.QComboBox()
         for label, key in NR_METHODS:
             self.nr_method.addItem(label, key)
+        self.nr_method.setCurrentIndex(max(self.nr_method.findData(cfg.get("nr_method", "lsa")), 0))
+        self.nr_method.setToolTip("MMSE-LSA : calcule le bruit et le retire ; agréable, mais ne rend guère la voix plus compréhensible.\n"
+                                  "Réseau de neurones (RNNoise) : a appris ce qu'est une voix ; le meilleur choix pour une voix noyée dans le souffle.\n"
+                                  "En AM, BLU et FM étroite.  Il efface le morse et la musique.  En mode CW, MMSE-LSA prend le relais.")
         self.nr_method.currentIndexChanged.connect(self.on_noise)
-        self.nr_level = self.slider(6, 30, 18, self.on_noise)
+        self.nr_level = self.slider(6, 30, int(cfg.get("nr_level", 18)), self.on_noise)
         self.anf = QtWidgets.QCheckBox("ANF : notch automatique (porteuses)"); self.anf.toggled.connect(self.on_noise)
         self.anf.setToolTip("Retire les sifflements : toute porteuse fixe et permanente disparaît en une demi-seconde.\n"
                             "La voix, le morse et les modes numériques ne sont pas touchés.  Le son est retardé de 60 ms.")
@@ -3283,6 +3287,7 @@ class MainWindow(QtWidgets.QMainWindow):
             rx.set_anf(self.anf.isChecked(), self.anf_keyed.isChecked())
             rx.set_bursts(self.bursts.isChecked())
             self.cfg["anf_keyed"] = self.anf_keyed.isChecked()
+            self.cfg["nr_method"], self.cfg["nr_level"] = self.nr_method.currentData(), self.nr_level.value()
             rx.set_clean_side(self.clean_side.isChecked())
             self.cfg["bursts"], self.cfg["clean_side"] = self.bursts.isChecked(), self.clean_side.isChecked()
 

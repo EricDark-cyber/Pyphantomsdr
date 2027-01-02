@@ -26,7 +26,7 @@ pyphantom = "pyphantom.__main__:main"
 include = ["pyphantom*", "radiolab*"]
 
 [tool.setuptools.package-data]
-radiolab = ["assets/*", "assets/images/*"]
+radiolab = ["assets/*", "assets/images/*", "dsp/rnnoise_v01.npz", "dsp/*-COPYING.txt", "dsp/*-NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "tests_radiolab"]
